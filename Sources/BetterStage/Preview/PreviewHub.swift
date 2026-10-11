@@ -3,7 +3,7 @@ import CoreVideo
 import QuartzCore
 import WorkspaceCore
 
-/// Capture state of one window, kept separately from its last frame (ADR-0005): a static
+/// Capture state of one window, kept separately from its last frame: a static
 /// window that produces no new frames is still `.live`.
 enum CaptureStatus: Equatable {
     case pending

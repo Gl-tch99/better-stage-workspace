@@ -24,7 +24,7 @@ enum Permissions {
         open("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")
     }
 
-    /// The first version expects the system Stage Manager to be off (ADR-0005).
+    /// The first version expects the system Stage Manager to be off.
     static var systemStageManagerEnabled: Bool {
         UserDefaults(suiteName: "com.apple.WindowManager")?.bool(forKey: "GloballyEnabled") ?? false
     }

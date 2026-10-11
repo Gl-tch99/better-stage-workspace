@@ -91,7 +91,7 @@ extension AXUIElement {
 /// Maps AX window elements to CGWindowIDs, which ScreenCaptureKit and CGWindowList use.
 ///
 /// The only unambiguous mapping is the private `_AXUIElementGetWindow`, resolved at runtime and
-/// isolated here (see docs/technical-feasibility.md). Without it we fall back to matching the
+/// isolated here. Without it we fall back to matching the
 /// owning process and frame against the public window list, which can be ambiguous for
 /// identical overlapping windows of the same app.
 enum WindowIdentity {
