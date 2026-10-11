@@ -108,6 +108,17 @@ public struct WorkspaceState: Sendable {
         return frames
     }
 
+    /// Back-to-front stacking for previews. Minimized windows go behind everything: they have no
+    /// cell and show only a last frame or icon, which must not cover live content. Tiled windows
+    /// come next, floating ones last, each group oldest focus first.
+    public func previewOrder(of workspace: WorkspaceID) -> [WindowID] {
+        guard let ws = self.workspace(workspace) else { return [] }
+        let backToFront = Array(ws.windowOrder.reversed())
+        let minimized = backToFront.filter { windows[$0]?.isMinimized == true }
+        let shown = backToFront.filter { windows[$0]?.isMinimized == false }
+        return minimized + shown.filter(isTiled) + shown.filter { !isTiled($0) }
+    }
+
     /// True for windows placed by their workspace's BSP tree.
     public func isTiled(_ id: WindowID) -> Bool {
         guard let window = windows[id], let ws = workspace(window.workspace) else { return false }

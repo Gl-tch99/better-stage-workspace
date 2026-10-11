@@ -36,10 +36,23 @@ final class Coordinator: WindowTrackerDelegate {
     /// Windows with placer operations still running; their frame notifications are our own echoes.
     private var inFlight: Set<WindowID> = []
     private var pendingFrames: [WindowID: DispatchWorkItem] = [:]
-    /// Windows we just placed; the next settle checks whether the app accepted the frame.
-    private var justPlaced: Set<WindowID> = []
-    /// Windows whose frame changed while the mouse button was down: moved or resized by the user.
+    /// Windows we just placed and when; the next settle checks whether the app accepted the frame.
+    private var justPlaced: [WindowID: Date] = [:]
+    /// Free windows whose frame changed while the mouse button was down: moved or resized by the user.
     private var userTouched: Set<WindowID> = []
+    /// A tiled window the user is dragging, by its title bar or an edge.
+    private struct Interaction {
+        let window: WindowID
+        /// Its cell when the drag began.
+        let start: CGRect
+        var lastFrame: CGRect
+        var resized = false
+    }
+    private var interaction: Interaction?
+    private var interactionTimer: Timer?
+    /// Live reflow placements still running; a newer request waits for them instead of piling up.
+    private var reflowInFlight = false
+    private var reflowPending = false
     private var recoverySnapshot = RecoveryStore.Snapshot()
     private var configWatcher: ConfigWatcher?
     private var saveScheduled = false
@@ -232,7 +245,8 @@ final class Coordinator: WindowTrackerDelegate {
         placer.apply(ops, focus: focus) { [weak self] in
             guard let self else { return }
             self.inFlight.subtract(ids)
-            self.justPlaced.formUnion(shown)
+            let now = Date()
+            for id in shown { self.justPlaced[id] = now }
             // Re-check once AX has caught up, in case an app adjusted the size we asked for.
             for id in ids { self.scheduleSettle(id, after: 0.12) }
         }
@@ -282,8 +296,13 @@ final class Coordinator: WindowTrackerDelegate {
     func trackerWindowDestroyed(_ id: WindowID) {
         placements[id] = nil
         inFlight.remove(id)
-        justPlaced.remove(id)
+        justPlaced[id] = nil
         userTouched.remove(id)
+        if interaction?.window == id {
+            interactionTimer?.invalidate()
+            interactionTimer = nil
+            interaction = nil
+        }
         pendingFrames.removeValue(forKey: id)?.cancel()
         hub.forget(id)
         commit(state.removeWindow(id, now: Date()))
@@ -303,8 +322,105 @@ final class Coordinator: WindowTrackerDelegate {
 
     func trackerWindowFrameChanged(_ id: WindowID) {
         guard !inFlight.contains(id) else { return }
-        if NSEvent.pressedMouseButtons & 1 != 0 { userTouched.insert(id) }
+        let mouseDown = NSEvent.pressedMouseButtons & 1 != 0
+        if mouseDown, state.isTiled(id), state.isVisible(id) {
+            beginInteraction(with: id)
+            return
+        }
+        if interaction?.window == id { return }
+        if mouseDown { userTouched.insert(id) }
         scheduleSettle(id, after: 0.06)
+    }
+
+    // MARK: Dragging tiled windows
+
+    /// Follows a tiled window while the mouse button is down. AX notifications alone arrive too
+    /// irregularly for a live reflow, so the frame is polled until the button is released.
+    private func beginInteraction(with id: WindowID) {
+        if interaction?.window == id {
+            trackInteraction()
+            return
+        }
+        if interaction != nil { finishInteraction() }
+        guard case .shown(let placed) = placements[id] else { return }
+        pendingFrames.removeValue(forKey: id)?.cancel()
+        interaction = Interaction(window: id, start: placed, lastFrame: placed)
+        let timer = Timer(timeInterval: 1.0 / 30, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.trackInteraction() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        interactionTimer = timer
+        trackInteraction()
+    }
+
+    /// While an edge is dragged the split lines follow it and the neighbours resize live. A drag by
+    /// the title bar only moves the window; what happens is decided on release.
+    private func trackInteraction() {
+        guard let current = interaction else { return }
+        guard NSEvent.pressedMouseButtons & 1 != 0 else {
+            finishInteraction()
+            return
+        }
+        guard let frame = tracker.element(for: current.window)?.frame, !frame.isAlmostEqual(to: current.lastFrame) else { return }
+        interaction?.lastFrame = frame
+        let resized = abs(frame.width - current.start.width) > 1 || abs(frame.height - current.start.height) > 1
+        guard resized else { return }
+        interaction?.resized = true
+        // The pointer owns the dragged window; never place it while the button is down.
+        placements[current.window] = .shown(frame)
+        if state.resizeTiledWindow(current.window, to: frame) { reflowLive(around: current.window) }
+    }
+
+    /// Places the other windows of the dragged window's workspace, leaving the dragged one alone.
+    private func reflowLive(around dragged: WindowID) {
+        guard !reflowInFlight else {
+            reflowPending = true
+            return
+        }
+        guard let ws = state.windows[dragged]?.workspace, let order = state.workspace(ws)?.windowOrder else { return }
+        var ops: [WindowPlacer.Operation] = []
+        for id in order where id != dragged {
+            guard let window = state.windows[id], !window.isMinimized, state.isVisible(id),
+                  let frame = state.placedFrame(of: id), placements[id] != .shown(frame),
+                  let element = tracker.element(for: id) else { continue }
+            placements[id] = .shown(frame)
+            ops.append(.init(id: id, pid: window.pid, element: element, action: .show(frame)))
+        }
+        guard !ops.isEmpty else { return }
+        let ids = Set(ops.map(\.id))
+        reflowInFlight = true
+        inFlight.formUnion(ids)
+        placer.apply(ops, focus: nil) { [weak self] in
+            guard let self else { return }
+            self.inFlight.subtract(ids)
+            self.reflowInFlight = false
+            if self.reflowPending, let current = self.interaction?.window {
+                self.reflowPending = false
+                self.reflowLive(around: current)
+            }
+        }
+    }
+
+    /// Mouse released: an edge drag settles the split lines; a title-bar drag swaps with the window
+    /// under the pointer, joins another display or snaps back. Every window involved is placed
+    /// again so each lands exactly in its cell and apps that refuse their cell are noticed.
+    private func finishInteraction() {
+        interactionTimer?.invalidate()
+        interactionTimer = nil
+        guard let done = interaction else { return }
+        interaction = nil
+        reflowPending = false
+        let involved = state.windows[done.window].flatMap { state.workspace($0.workspace)?.windowOrder } ?? []
+        if state.isTiled(done.window), let frame = tracker.element(for: done.window)?.frame {
+            let resized = done.resized || abs(frame.width - done.start.width) > 1 || abs(frame.height - done.start.height) > 1
+            if resized {
+                _ = state.resizeTiledWindow(done.window, to: frame)
+            } else if !frame.isAlmostEqual(to: done.start) {
+                _ = state.dropTiledWindow(done.window, at: ScreenSpace.toAX(NSEvent.mouseLocation))
+            }
+        }
+        for id in involved + [done.window] { placements[id] = nil }
+        commit(.init(layoutChanged: true))
     }
 
     private func scheduleSettle(_ id: WindowID, after delay: TimeInterval) {
@@ -322,12 +438,17 @@ final class Coordinator: WindowTrackerDelegate {
         guard !inFlight.contains(id), state.isVisible(id), case .shown(let placed) = placements[id] else { return }
         if NSEvent.pressedMouseButtons & 1 != 0 {
             // Still dragging or resizing: never fight the pointer.
+            if state.isTiled(id) {
+                beginInteraction(with: id)
+                return
+            }
             userTouched.insert(id)
             scheduleSettle(id, after: 0.08)
             return
         }
         let byUser = userTouched.remove(id) != nil
-        let afterPlacement = justPlaced.remove(id) != nil
+        // Only the settle right after our own placement may conclude that the app refused the frame.
+        let afterPlacement = justPlaced.removeValue(forKey: id).map { Date().timeIntervalSince($0) < 1 } ?? false
         guard let element = tracker.element(for: id), let frame = element.frame, let window = state.windows[id] else { return }
         if frame.isAlmostEqual(to: placed) { return }
         if state.isTiled(id) {
@@ -471,10 +592,7 @@ final class Coordinator: WindowTrackerDelegate {
 
     private func cardModel(for ws: Workspace, in available: CGRect) -> CardModel {
         let frames = state.placedFrames(in: ws.id)
-        // Back to front: tiled windows first, then floating ones by focus order.
-        let backToFront = Array(ws.windowOrder.reversed())
-        let ordered = backToFront.filter { state.isTiled($0) } + backToFront.filter { !state.isTiled($0) }
-        let slots = ordered.compactMap { id -> SlotModel? in
+        let slots = state.previewOrder(of: ws.id).compactMap { id -> SlotModel? in
             guard let window = state.windows[id], let f = frames[id] else { return nil }
             let rect = CGRect(x: (f.minX - available.minX) / available.width, y: (f.minY - available.minY) / available.height,
                               width: f.width / available.width, height: f.height / available.height)

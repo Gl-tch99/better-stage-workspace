@@ -266,6 +266,18 @@ struct TiledMouseTests {
         #expect(abs(state.placedFrame(of: w(2))!.minX - 1044) < 0.001)
     }
 
+    @Test func aLiveEdgeDragIsFollowedStepByStep() throws {
+        var state = try tiledPair()
+        // Successive frames while the right edge of window 1 is dragged right, then back left.
+        for maxX in stride(from: CGFloat(950), through: 1300, by: 50) + [1200, 1100] {
+            let frame = try #require(state.placedFrame(of: w(1)))
+            _ = state.resizeTiledWindow(w(1), to: CGRect(x: frame.minX, y: frame.minY, width: maxX - frame.minX, height: frame.height))
+            #expect(abs(state.placedFrame(of: w(1))!.maxX - maxX) < 0.001)
+            #expect(abs(state.placedFrame(of: w(2))!.minX - (maxX + 8)) < 0.001)
+            #expect(abs(state.placedFrame(of: w(2))!.maxX - area.maxX) < 0.001)
+        }
+    }
+
     @Test func windowsThatRefuseTheirCellBecomeFloating() throws {
         var state = try tiledPair()
         let floated = state.floatWindowRefusingCell(w(2), actualSize: CGSize(width: 900, height: 500))
@@ -298,5 +310,18 @@ struct RestoreLayoutTests {
 
         state.restoreLayout(of: state.id("代码"), mode: .float, tree: tree)
         #expect(state.workspace(state.id("代码"))?.layout == .float)
+    }
+}
+
+@Suite("Preview stacking")
+struct PreviewOrderTests {
+    @Test func minimizedWindowsNeverCoverLiveContent() throws {
+        var state = try tiledPair(extra: #""floatRules": [ { "bundleId": "com.example.palette" } ],"#)
+        _ = state.assignNewWindow(window(3, bundle: "com.example.palette"), now: Fixtures.t0)
+        _ = state.assignNewWindow(window(4), now: Fixtures.t0)
+        state.setMinimized(w(4), true)
+        _ = state.noteFocus(w(4), now: Fixtures.t0)
+        // Back to front: minimized, tiled, then floating.
+        #expect(state.previewOrder(of: state.id("代码")) == [w(4), w(1), w(2), w(3)])
     }
 }
