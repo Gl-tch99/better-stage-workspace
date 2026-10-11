@@ -34,6 +34,12 @@ enum ConfigStore {
         return (try? updated.write(to: url, atomically: true, encoding: .utf8)) != nil
     }
 
+    static func setDimInactiveWindows(_ enabled: Bool) -> Bool {
+        guard let text = try? String(contentsOf: url, encoding: .utf8),
+              let updated = ConfigEditor.setting(dimInactiveWindows: enabled, in: text) else { return false }
+        return (try? updated.write(to: url, atomically: true, encoding: .utf8)) != nil
+    }
+
     static func reveal() {
         NSWorkspace.shared.open(url)
     }

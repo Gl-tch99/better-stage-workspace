@@ -31,6 +31,7 @@ final class Coordinator: WindowTrackerDelegate {
     private let tracker = WindowTracker()
     private let placer = WindowPlacer()
     private let hotkeys = HotkeyCenter()
+    private let dimmer = Dimmer()
     private let recovery = RecoveryStore.standard
     private var strips: [DisplayID: StripController] = [:]
     private var placements: [WindowID: Placement] = [:]
@@ -153,6 +154,7 @@ final class Coordinator: WindowTrackerDelegate {
 
     func shutdown() {
         configWatcher?.stop()
+        dimmer.removeAll()
         restoreAllWindows()
         frames.stopAll()
         tracker.stop()
@@ -208,6 +210,14 @@ final class Coordinator: WindowTrackerDelegate {
         case .system: NSApp.appearance = nil
         case .dark: NSApp.appearance = NSAppearance(named: .darkAqua)
         case .light: NSApp.appearance = NSAppearance(named: .aqua)
+        }
+    }
+
+    func setDimInactiveWindows(_ enabled: Bool) {
+        guard demo == nil else { return }
+        if !ConfigStore.setDimInactiveWindows(enabled) {
+            warnings.append("无法写入配置文件，淡化设置未保存")
+            onChange?()
         }
     }
 
@@ -445,6 +455,7 @@ final class Coordinator: WindowTrackerDelegate {
             guard let self else { return }
             self.inFlight.subtract(ids)
             self.reflowInFlight = false
+            self.updateDimming()
             if self.reflowPending, let current = self.interaction?.window {
                 self.reflowPending = false
                 self.reflowLive(around: current)
@@ -612,7 +623,19 @@ final class Coordinator: WindowTrackerDelegate {
             controller.place(stripFrame)
         }
         updateCaptureSet()
+        updateDimming()
         onChange?()
+    }
+
+    /// Overlays follow the frames we placed the windows at.
+    private func updateDimming() {
+        guard demo == nil else { return }
+        dimmer.amount = config.dim.amount
+        var targets: [WindowID: CGRect] = [:]
+        for id in state.windowsToDim() {
+            if case .shown(let frame) = placements[id] { targets[id] = frame }
+        }
+        dimmer.update(targets)
     }
 
     private func makeStrip(for display: DisplayID) -> StripController {

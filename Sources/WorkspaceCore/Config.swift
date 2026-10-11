@@ -44,6 +44,10 @@ public struct ConfigFile: Codable, Sendable {
 
     /// "system", "dark" or "light".
     public var theme: String?
+    /// Dim the windows of apps other than the focused one.
+    public var dimInactiveWindows: Bool?
+    /// Opacity of the dimming, 0.05–0.8.
+    public var dimAmount: Double?
     public var layout: Layout?
     public var workspaces: [WorkspaceEntry]?
     public var appRules: [AppRule]?
@@ -112,6 +116,16 @@ public enum Theme: String, Sendable, CaseIterable {
     case system, dark, light
 }
 
+public struct DimSettings: Equatable, Sendable {
+    public var enabled: Bool
+    public var amount: Double
+
+    public init(enabled: Bool = true, amount: Double = 0.25) {
+        self.enabled = enabled
+        self.amount = amount
+    }
+}
+
 public struct HotkeyBinding: Equatable, Sendable {
     public let combo: KeyCombo
     public let command: Command
@@ -125,6 +139,7 @@ public struct ResolvedConfig: Equatable, Sendable {
     public var strip: StripSettings
     public var layout: LayoutSettings
     public var theme: Theme
+    public var dim: DimSettings
     public var previewFramesPerSecond: Double
 }
 
@@ -143,6 +158,7 @@ public enum ConfigLoader {
     public static let defaultWorkspaceCount = 5
     public static let previewRateRange = 1.0...15.0
     public static let gapRange = 0.0...64.0
+    public static let dimRange = 0.05...0.8
 
     public static let defaultHotkeys: [(String, String)] = {
         var bindings: [(String, String)] = []
@@ -267,9 +283,13 @@ public enum ConfigLoader {
 
         let fps = min(max(file.previewFPS ?? 8, previewRateRange.lowerBound), previewRateRange.upperBound)
 
+        var dim = DimSettings()
+        if let enabled = file.dimInactiveWindows { dim.enabled = enabled }
+        if let amount = file.dimAmount { dim.amount = min(max(amount, dimRange.lowerBound), dimRange.upperBound) }
+
         return ConfigLoadResult(
             config: ResolvedConfig(workspaces: definitions, appRules: rules, floatRules: floatRules, hotkeys: hotkeys,
-                                   strip: strip, layout: layout, theme: theme, previewFramesPerSecond: fps),
+                                   strip: strip, layout: layout, theme: theme, dim: dim, previewFramesPerSecond: fps),
             warnings: warnings)
     }
 
@@ -356,6 +376,8 @@ public enum ConfigLoader {
     public static let sampleConfig = """
     {
       "theme": "system",
+      "dimInactiveWindows": true,
+      "dimAmount": 0.25,
       "layout": { "default": "bsp" },
       "workspaces": [
         { "name": "代码" },

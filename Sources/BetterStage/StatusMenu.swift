@@ -67,6 +67,13 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         live.toolTip = "关闭后，其他工作区只显示最后一张画面"
         live.isEnabled = coordinator.demo == nil
         menu.addItem(live)
+        let dim = action("淡化其他应用窗口") { [weak coordinator] in
+            guard let coordinator else { return }
+            coordinator.setDimInactiveWindows(!coordinator.config.dim.enabled)
+        }
+        dim.state = coordinator.config.dim.enabled ? .on : .off
+        dim.toolTip = "聚焦窗口所属的应用保持明亮，其他应用的窗口变暗"
+        menu.addItem(dim)
         let theme = NSMenuItem(title: "主题", action: nil, keyEquivalent: "")
         let themes = NSMenu()
         for (value, title) in [(Theme.system, "跟随系统"), (.dark, "深色"), (.light, "浅色")] {

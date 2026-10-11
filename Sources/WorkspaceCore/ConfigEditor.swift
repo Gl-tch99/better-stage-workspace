@@ -22,13 +22,22 @@ public enum ConfigEditor {
 
     /// Sets the top-level `theme`.
     public static func setting(theme: Theme, in text: String) -> String? {
+        settingTopLevel("theme", to: "\"\(theme.rawValue)\"", currentValue: #""(?:[^"\\]|\\.)*""#, in: text)
+    }
+
+    /// Sets the top-level `dimInactiveWindows`.
+    public static func setting(dimInactiveWindows enabled: Bool, in text: String) -> String? {
+        settingTopLevel("dimInactiveWindows", to: enabled ? "true" : "false", currentValue: "true|false", in: text)
+    }
+
+    /// Replaces the value of a top-level key (unique in our schema) or inserts the key first.
+    private static func settingTopLevel(_ key: String, to value: String, currentValue: String, in text: String) -> String? {
         guard isObject(text) else { return nil }
-        let value = "\"\(theme.rawValue)\""
-        if let match = firstMatch(#""theme"\s*:\s*("(?:[^"\\]|\\.)*")"#, in: text) {
+        if let match = firstMatch(#""\#(key)"\s*:\s*(\#(currentValue))"#, in: text) {
             return verified((text as NSString).replacingCharacters(in: match.range(at: 1), with: value))
         }
         guard let open = firstMatch(#"^\s*\{"#, in: text) else { return nil }
-        return verified(insert(#""theme": \#(value)"#, after: open.range.upperBound, in: text))
+        return verified(insert(#""\#(key)": \#(value)"#, after: open.range.upperBound, in: text))
     }
 
     /// Inserts a member right after an object's opening brace, matching the indentation of the

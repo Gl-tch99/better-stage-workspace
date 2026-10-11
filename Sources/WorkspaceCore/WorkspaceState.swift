@@ -25,6 +25,7 @@ public struct WorkspaceState: Sendable {
     public let floatRules: [FloatRule]
     public let strip: StripSettings
     public let layout: LayoutSettings
+    public let dim: DimSettings
 
     /// Until this moment, focus on windows outside the active workspaces is ignored.
     private var programmaticUntil: Date = .distantPast
@@ -41,6 +42,7 @@ public struct WorkspaceState: Sendable {
         floatRules = config.floatRules
         strip = config.strip
         layout = config.layout
+        dim = config.dim
         self.displays = []
         updateDisplays(displays)
     }
@@ -117,6 +119,21 @@ public struct WorkspaceState: Sendable {
         let minimized = backToFront.filter { windows[$0]?.isMinimized == true }
         let shown = backToFront.filter { windows[$0]?.isMinimized == false }
         return minimized + shown.filter(isTiled) + shown.filter { !isTiled($0) }
+    }
+
+    /// Windows to dim: on each display, those of apps other than the one in front there — the
+    /// focused window's app on the display with keyboard focus, the most recently focused window's
+    /// app elsewhere. Nothing is dimmed while no window has focus.
+    public func windowsToDim() -> Set<WindowID> {
+        guard dim.enabled, let focused = focusedWindow, let focusedPID = windows[focused]?.pid else { return [] }
+        var result: Set<WindowID> = []
+        for (display, active) in activeWorkspace {
+            guard let ws = workspace(active) else { continue }
+            let shown = ws.windowOrder.filter { windows[$0]?.isMinimized == false }
+            let keep = display == focusedDisplay ? focusedPID : shown.first.flatMap { windows[$0]?.pid }
+            result.formUnion(shown.filter { windows[$0]?.pid != keep })
+        }
+        return result
     }
 
     /// True for windows placed by their workspace's BSP tree.
