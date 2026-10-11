@@ -20,6 +20,7 @@ let package = Package(
                 .linkedFramework("Carbon"),
                 .linkedFramework("ScreenCaptureKit"),
                 .linkedFramework("QuartzCore"),
+                .linkedFramework("ServiceManagement"),
             ]
         ),
         .testTarget(name: "WorkspaceCoreTests", dependencies: ["WorkspaceCore"]),

@@ -28,6 +28,12 @@ enum ConfigStore {
         return (try? updated.write(to: url, atomically: true, encoding: .utf8)) != nil
     }
 
+    static func setTheme(_ theme: Theme) -> Bool {
+        guard let text = try? String(contentsOf: url, encoding: .utf8),
+              let updated = ConfigEditor.setting(theme: theme, in: text) else { return false }
+        return (try? updated.write(to: url, atomically: true, encoding: .utf8)) != nil
+    }
+
     static func reveal() {
         NSWorkspace.shared.open(url)
     }

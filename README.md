@@ -36,6 +36,7 @@ swift run BetterStage --demo --position top   # 顶部布局
 
 ```json
 {
+  "theme": "system",
   "layout": { "default": "bsp" },
   "workspaces": [ { "name": "代码" }, { "name": "设计", "layout": "float" }, { "name": "资料", "display": "secondary" } ],
   "appRules": [ { "bundleId": "com.apple.dt.Xcode", "workspace": "代码", "follow": true } ],
@@ -47,6 +48,7 @@ swift run BetterStage --demo --position top   # 顶部布局
 }
 ```
 
+- `theme`：`system`（默认，跟随系统）、`dark` 或 `light`，作用于 sidebar 和菜单。
 - `layout`：`bsp` 或 `float`。`layout.default` 是全局默认值，`workspaces[].layout` 可以单独覆盖。
 - `display`：`main`、`secondary`、从左到右的序号，或显示器名称的一部分。
 - `appRules`：只决定应用新开窗口进入哪个工作区，之后仍可手动移走；`follow: true` 时切换过去。
@@ -73,6 +75,8 @@ swift run BetterStage --demo --position top   # 顶部布局
 | `toggle-float`（聚焦窗口单独浮动或回到平铺） | ⌃⌥F |
 
 鼠标：拖动平铺窗口落到另一个平铺窗口上会交换，落空会弹回原格子，拖到另一块屏会并入那里的当前工作区；拖动平铺窗口的边缘会移动对应的拆分线。应用的最小尺寸放不进格子时，窗口自动改为浮动并记入“配置提示”。
+
+菜单栏菜单里可以直接切换“实时预览”和“主题”（写回配置文件，只改动这一项），以及“开机启动”（使用系统登录项，需要从应用包运行；若系统要求批准，会打开“系统设置 › 通用 › 登录项”）。
 
 无效条目会被跳过，并列在菜单栏“配置提示”中。
 

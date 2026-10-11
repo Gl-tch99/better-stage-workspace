@@ -75,3 +75,33 @@ struct ConfigEditorTests {
         #expect(ConfigEditor.setting(livePreview: false, in: "[1, 2]") == nil)
     }
 }
+
+@Suite("Theme editing")
+struct ThemeEditorTests {
+    @Test func anExistingThemeIsReplacedInPlace() throws {
+        let text = """
+        {
+          "theme": "light",
+          "previewFPS": 8
+        }
+        """
+        let edited = try #require(ConfigEditor.setting(theme: .dark, in: text))
+        #expect(edited == text.replacingOccurrences(of: #""theme": "light""#, with: #""theme": "dark""#))
+    }
+
+    @Test func aMissingThemeIsAddedAtTheTop() throws {
+        let text = """
+        {
+          "workspaces": [ { "name": "theme" } ]
+        }
+        """
+        let edited = try #require(ConfigEditor.setting(theme: .light, in: text))
+        #expect(edited == """
+        {
+          "theme": "light",
+          "workspaces": [ { "name": "theme" } ]
+        }
+        """)
+        #expect(try ConfigLoader.resolve(data: Data(edited.utf8)).config.theme == .light)
+    }
+}

@@ -20,6 +20,17 @@ public enum ConfigEditor {
         return verified(insert(#""sidebar": { "livePreview": \#(value) }"#, after: open.range.upperBound, in: text))
     }
 
+    /// Sets the top-level `theme`.
+    public static func setting(theme: Theme, in text: String) -> String? {
+        guard isObject(text) else { return nil }
+        let value = "\"\(theme.rawValue)\""
+        if let match = firstMatch(#""theme"\s*:\s*("(?:[^"\\]|\\.)*")"#, in: text) {
+            return verified((text as NSString).replacingCharacters(in: match.range(at: 1), with: value))
+        }
+        guard let open = firstMatch(#"^\s*\{"#, in: text) else { return nil }
+        return verified(insert(#""theme": \#(value)"#, after: open.range.upperBound, in: text))
+    }
+
     /// Inserts a member right after an object's opening brace, matching the indentation of the
     /// next line when the object spans several lines.
     private static func insert(_ member: String, after index: Int, in text: String) -> String {

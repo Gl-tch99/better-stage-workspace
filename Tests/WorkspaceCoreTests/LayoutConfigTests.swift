@@ -120,3 +120,18 @@ struct LayoutConfigTests {
         #expect(result.warnings.count == 2)
     }
 }
+
+@Suite("Theme configuration")
+struct ThemeConfigTests {
+    @Test func themeDefaultsToSystemAndIsRead() throws {
+        #expect(try resolve("{}").config.theme == .system)
+        #expect(try resolve(#"{ "theme": "dark" }"#).config.theme == .dark)
+        #expect(try resolve(#"{ "theme": "Light" }"#).config.theme == .light)
+    }
+
+    @Test func unknownThemesWarnAndFollowTheSystem() throws {
+        let result = try resolve(#"{ "theme": "sepia" }"#)
+        #expect(result.config.theme == .system)
+        #expect(result.warnings.count == 1)
+    }
+}

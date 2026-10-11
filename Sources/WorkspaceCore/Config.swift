@@ -42,6 +42,8 @@ public struct ConfigFile: Codable, Sendable {
         public var livePreview: Bool?
     }
 
+    /// "system", "dark" or "light".
+    public var theme: String?
     public var layout: Layout?
     public var workspaces: [WorkspaceEntry]?
     public var appRules: [AppRule]?
@@ -105,6 +107,11 @@ public struct LayoutSettings: Equatable, Sendable {
     }
 }
 
+/// Appearance of the sidebar and menus.
+public enum Theme: String, Sendable, CaseIterable {
+    case system, dark, light
+}
+
 public struct HotkeyBinding: Equatable, Sendable {
     public let combo: KeyCombo
     public let command: Command
@@ -117,6 +124,7 @@ public struct ResolvedConfig: Equatable, Sendable {
     public var hotkeys: [HotkeyBinding]
     public var strip: StripSettings
     public var layout: LayoutSettings
+    public var theme: Theme
     public var previewFramesPerSecond: Double
 }
 
@@ -180,6 +188,15 @@ public enum ConfigLoader {
 
         var layout = LayoutSettings()
         if let mode = layoutMode(file.layout?.defaultMode, context: "默认") { layout.defaultMode = mode }
+
+        var theme = Theme.system
+        if let text = file.theme {
+            if let parsed = Theme(rawValue: text.trimmingCharacters(in: .whitespaces).lowercased()) {
+                theme = parsed
+            } else {
+                warnings.append("主题“\(text)”无法识别，可选 system、dark 或 light，已跟随系统")
+            }
+        }
 
         let entries = file.workspaces ?? Array(repeating: .init(), count: defaultWorkspaceCount)
         let count = max(entries.count, 1)
@@ -252,7 +269,7 @@ public enum ConfigLoader {
 
         return ConfigLoadResult(
             config: ResolvedConfig(workspaces: definitions, appRules: rules, floatRules: floatRules, hotkeys: hotkeys,
-                                   strip: strip, layout: layout, previewFramesPerSecond: fps),
+                                   strip: strip, layout: layout, theme: theme, previewFramesPerSecond: fps),
             warnings: warnings)
     }
 
@@ -338,6 +355,7 @@ public enum ConfigLoader {
     /// Example written on first launch.
     public static let sampleConfig = """
     {
+      "theme": "system",
       "layout": { "default": "bsp" },
       "workspaces": [
         { "name": "代码" },

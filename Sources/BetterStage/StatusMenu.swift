@@ -67,6 +67,21 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         live.toolTip = "关闭后，其他工作区只显示最后一张画面"
         live.isEnabled = coordinator.demo == nil
         menu.addItem(live)
+        let theme = NSMenuItem(title: "主题", action: nil, keyEquivalent: "")
+        let themes = NSMenu()
+        for (value, title) in [(Theme.system, "跟随系统"), (.dark, "深色"), (.light, "浅色")] {
+            let choice = action(title) { [weak coordinator] in coordinator?.setTheme(value) }
+            choice.state = coordinator.config.theme == value ? .on : .off
+            themes.addItem(choice)
+        }
+        theme.submenu = themes
+        menu.addItem(theme)
+        let login = action(LoginItem.isAvailable ? "开机启动" : "开机启动（需从应用包运行）") { [weak coordinator] in
+            coordinator?.toggleLaunchAtLogin()
+        }
+        login.state = LoginItem.isEnabled ? .on : LoginItem.needsApproval ? .mixed : .off
+        if LoginItem.needsApproval { login.toolTip = "等待在“系统设置 › 通用 › 登录项”中允许" }
+        menu.addItem(login)
         let move = NSMenuItem(title: "将当前窗口移到", action: nil, keyEquivalent: "")
         let moveMenu = NSMenu()
         for ws in state.workspaces.sorted(by: { $0.index < $1.index }) {

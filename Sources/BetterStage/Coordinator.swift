@@ -88,6 +88,7 @@ final class Coordinator: WindowTrackerDelegate {
     // MARK: Lifecycle
 
     func start() {
+        applyTheme()
         registerHotkeys()
         hub.onStatusChange = { [weak self] _, _ in self?.scheduleUIRefresh() }
         hub.onFrame = { [weak self] id in self?.outdatedPreviews.remove(id) }
@@ -183,11 +184,46 @@ final class Coordinator: WindowTrackerDelegate {
             _ = fresh.switchTo(id, now: .distantPast)
         }
         state = fresh
+        applyTheme()
         frames.framesPerSecond = config.previewFramesPerSecond
         registerHotkeys()
         strips.values.forEach { $0.close() }
         strips.removeAll()
         commit(.init(layoutChanged: true))
+    }
+
+    /// Applies at once and is saved to the config file (the demo keeps it in memory only).
+    func setTheme(_ theme: Theme) {
+        config.theme = theme
+        applyTheme()
+        if demo == nil, !ConfigStore.setTheme(theme) {
+            warnings.append("无法写入配置文件，主题设置未保存")
+        }
+        onChange?()
+    }
+
+    /// The sidebar, its glass and the menus all follow the app appearance.
+    private func applyTheme() {
+        switch config.theme {
+        case .system: NSApp.appearance = nil
+        case .dark: NSApp.appearance = NSAppearance(named: .darkAqua)
+        case .light: NSApp.appearance = NSAppearance(named: .aqua)
+        }
+    }
+
+    func toggleLaunchAtLogin() {
+        guard LoginItem.isAvailable else { return }
+        do {
+            if LoginItem.isEnabled || LoginItem.needsApproval {
+                try LoginItem.disable()
+            } else {
+                try LoginItem.enable()
+                if LoginItem.needsApproval { LoginItem.openSettings() }
+            }
+        } catch {
+            warnings.append("开机启动设置失败：\(error.localizedDescription)")
+        }
+        onChange?()
     }
 
     /// Saved to the config file, so the choice survives restarts; the file watcher reloads it.
