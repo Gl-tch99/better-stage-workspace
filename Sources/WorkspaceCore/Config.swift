@@ -298,40 +298,40 @@ public enum ConfigLoader {
             warnings: warnings)
     }
 
-    /// Defaults first, then the configured bindings replace or unbind ("none") the same combos.
-    /// A configured binding that fails to parse still takes its combo away from the default.
+    /// Configured bindings replace or unbind ("none") the same combos, and a configured command
+    /// releases every default combo bound to it. A configured binding that fails to parse still
+    /// takes its combo away from the default, but releases no command.
     private static func resolveHotkeys(_ configured: [String: String]?, lookup: (String) -> WorkspaceID?,
                                        warnings: inout [String]) -> [HotkeyBinding] {
-        var entries: [(combo: KeyCombo, command: String, isDefault: Bool)] = defaultHotkeys.compactMap { text, command in
-            KeyCombo(parsing: text).map { ($0, command, true) }
-        }
-        var seen = Set<KeyCombo>()
+        var claimed = Set<KeyCombo>()
+        var configuredBindings: [HotkeyBinding] = []
         for (comboText, commandText) in (configured ?? [:]).sorted(by: { $0.key < $1.key }) {
             guard let combo = KeyCombo(parsing: comboText) else {
                 warnings.append("无法识别的快捷键“\(comboText)”")
                 continue
             }
-            guard seen.insert(combo).inserted else {
+            guard claimed.insert(combo).inserted else {
                 warnings.append("快捷键 \(combo) 重复绑定，已忽略“\(commandText)”")
                 continue
             }
-            entries.removeAll { $0.combo == combo }
-            if commandText.trimmingCharacters(in: .whitespaces).lowercased() != "none" {
-                entries.append((combo, commandText, false))
+            if commandText.trimmingCharacters(in: .whitespaces).lowercased() == "none" { continue }
+            switch parseCommand(commandText, lookup: lookup) {
+            case .success(let command):
+                configuredBindings.append(HotkeyBinding(combo: combo, command: command))
+            case .failure(let message):
+                warnings.append("快捷键 \(combo)：\(message)")
             }
         }
 
-        var hotkeys: [HotkeyBinding] = []
-        for entry in entries {
-            switch parseCommand(entry.command, lookup: lookup) {
-            case .success(let command):
-                hotkeys.append(HotkeyBinding(combo: entry.combo, command: command))
-            case .failure(let message):
-                // Default bindings beyond the configured workspace count are silently dropped.
-                if !entry.isDefault { warnings.append("快捷键 \(entry.combo)：\(message)") }
-            }
+        let configuredCommands = Set(configuredBindings.map(\.command))
+        // Default bindings beyond the configured workspace count are silently dropped.
+        let defaults = defaultHotkeys.compactMap { text, commandText -> HotkeyBinding? in
+            guard let combo = KeyCombo(parsing: text), !claimed.contains(combo),
+                  case .success(let command) = parseCommand(commandText, lookup: lookup),
+                  !configuredCommands.contains(command) else { return nil }
+            return HotkeyBinding(combo: combo, command: command)
         }
-        return hotkeys
+        return defaults + configuredBindings
     }
 
     struct CommandError: Error { let message: String }

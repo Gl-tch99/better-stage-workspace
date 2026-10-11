@@ -107,7 +107,41 @@ struct LayoutConfigTests {
         #expect(map[KeyCombo(key: "t", modifiers: [.control, .option, .shift])] == .toggleLayout)
         // Untouched defaults stay.
         #expect(map[KeyCombo(key: "2", modifiers: [.option])] == .switchTo(ids[1]))
-        #expect(map[KeyCombo(key: "space", modifiers: [.control, .option])] == .toggleLayout)
+        #expect(map[KeyCombo(key: "f", modifiers: [.control, .option])] == .toggleFloat)
+    }
+
+    @Test func configuringACommandReleasesItsDefaultCombos() throws {
+        let result = try resolve("""
+        {
+          "workspaces": [ { "name": "代码" }, { "name": "资料" } ],
+          "hotkeys": {
+            "ctrl+alt+shift+t": "toggle-layout",
+            "cmd+alt+h": "focus left",
+            "ctrl+1": "workspace 代码",
+            "ctrl+alt+r": "none",
+            "cmd+alt+x": "explode"
+          }
+        }
+        """)
+        let map = bindings(result)
+        let ids = result.config.workspaces.map(\.id)
+        let ctrlAlt: Set<KeyModifier> = [.control, .option]
+        #expect(map[KeyCombo(key: "t", modifiers: ctrlAlt.union([.shift]))] == .toggleLayout)
+        #expect(map[KeyCombo(key: "space", modifiers: ctrlAlt)] == nil)
+        // Every default combo of the command is released, both the arrow and the vim key.
+        #expect(map[KeyCombo(key: "h", modifiers: [.command, .option])] == .focus(.left))
+        #expect(map[KeyCombo(key: "left", modifiers: ctrlAlt)] == nil)
+        #expect(map[KeyCombo(key: "h", modifiers: ctrlAlt)] == nil)
+        // Commands match after resolving workspace names, so ⌥1 is released by "workspace 代码".
+        #expect(map[KeyCombo(key: "1", modifiers: [.control])] == .switchTo(ids[0]))
+        #expect(map[KeyCombo(key: "1", modifiers: [.option])] == nil)
+        // Other defaults stay, and "none" or an invalid command releases no command.
+        #expect(map[KeyCombo(key: "2", modifiers: [.option])] == .switchTo(ids[1]))
+        #expect(map[KeyCombo(key: "right", modifiers: ctrlAlt)] == .focus(.right))
+        #expect(map[KeyCombo(key: "r", modifiers: ctrlAlt)] == nil)
+        #expect(result.config.hotkeys.filter { $0.command == .rotate }.isEmpty)
+        #expect(map[KeyCombo(key: "f", modifiers: ctrlAlt)] == .toggleFloat)
+        #expect(result.warnings.count == 1)
     }
 
     @Test(arguments: [

@@ -84,7 +84,7 @@ swift run BetterStage --demo --position top   # sidebar 放在顶部
 | `sidebar.size` | 96–480 | `212`（顶部为 `150`） | 宽度；位于顶部时为高度 |
 | `sidebar.showWallpaper` | bool | `true` | 预览卡片是否绘制桌面背景 |
 | `sidebar.livePreview` | bool | `true` | 其他工作区的预览是否实时更新 |
-| `hotkeys` | 对象 | 见默认键位 | 合并到默认键位之上，见下文 |
+| `hotkeys` | 对象 | 见默认键位 | 合并到默认键位之上，已配置命令的默认键位会释放，见下文 |
 | `previewFPS` | 1–15 | `8` | 实时预览帧率上限 |
 
 数值超出范围时取最近的边界值。旧字段名 `strip` 仍可代替 `sidebar`，但会在“配置提示”里提示改名。
@@ -129,7 +129,7 @@ swift run BetterStage --demo --position top   # sidebar 放在顶部
 
 ### `hotkeys`
 
-格式为 `"组合键": "命令"`，合并到默认键位之上：同一组合键以配置为准，命令写 `"none"` 表示解绑默认键位。
+格式为 `"组合键": "命令"`，合并到默认键位之上：同一组合键以配置为准，命令写 `"none"` 表示解绑默认键位。为某个命令配置了键位后，该命令的默认键位全部释放（例如 `"ctrl+alt+b": "balance"` 会让 ⌃⌥0 不再绑定；`"cmd+alt+h": "focus left"` 同时释放 ⌃⌥← 和 ⌃⌥H）。命令按解析结果比较，`workspace 代码` 与 `workspace 1` 视为同一命令；无效命令和 `"none"` 不释放任何命令的默认键位。
 
 **组合键写法**：修饰键与按键用 `+` 连接，至少包含一个修饰键。
 
