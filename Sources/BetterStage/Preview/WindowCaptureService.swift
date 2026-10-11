@@ -3,14 +3,16 @@ import CoreMedia
 import ScreenCaptureKit
 import WorkspaceCore
 
-/// One ScreenCaptureKit stream per window, using desktop-independent window filters so that
-/// occluded and parked windows keep delivering their full content.
+/// One ScreenCaptureKit stream per live window, plus single-shot stills, all using
+/// desktop-independent window filters so occluded and parked windows deliver their full content.
 @MainActor
 final class WindowCaptureService {
     private let hub: PreviewHub
     private var streams: [WindowID: WindowStream] = [:]
     private var shareable: [CGWindowID: SCWindow] = [:]
     private var desired: [WindowID: CGSize] = [:]
+    private var stillsWanted: [WindowID: CGSize] = [:]
+    private var stillsInFlight: Set<WindowID> = []
     private var refreshInFlight = false
     private var lastRefresh: Date = .distantPast
     private var retryAfter: [WindowID: Date] = [:]
@@ -23,9 +25,10 @@ final class WindowCaptureService {
         self.hub = hub
     }
 
-    /// Declares which windows should be captured right now and at which pixel size.
-    func setDesired(_ windows: [WindowID: CGSize]) {
-        desired = windows
+    /// Declares which windows stream right now, which need one still, and at which pixel size.
+    func setDesired(live: [WindowID: CGSize], still: [WindowID: CGSize]) {
+        desired = live
+        stillsWanted = still.filter { live[$0.key] == nil }
         reconcile()
     }
 
@@ -40,7 +43,9 @@ final class WindowCaptureService {
             streams[id] = nil
         }
         guard Permissions.hasScreenRecording else {
-            for id in desired.keys where !hub.hasFrame(id) { hub.setStatus(.unavailable("需要屏幕录制权限"), for: id) }
+            for id in Array(desired.keys) + Array(stillsWanted.keys) where !hub.hasFrame(id) {
+                hub.setStatus(.unavailable("需要屏幕录制权限"), for: id)
+            }
             return
         }
         var missing = false
@@ -59,7 +64,39 @@ final class WindowCaptureService {
             }
             start(id, window: window, size: size)
         }
+        for (id, size) in stillsWanted where !stillsInFlight.contains(id) {
+            if let until = retryAfter[id], now < until { continue }
+            guard let window = shareable[id.rawValue] else {
+                missing = true
+                continue
+            }
+            captureStill(id, window: window, size: size)
+        }
         if missing { refreshShareableContent() }
+    }
+
+    private func captureStill(_ id: WindowID, window: SCWindow, size: CGSize) {
+        stillsInFlight.insert(id)
+        let filter = SCContentFilter(desktopIndependentWindow: window)
+        let configuration = WindowStream.configuration(size: size, fps: framesPerSecond)
+        SCScreenshotManager.captureSampleBuffer(contentFilter: filter, configuration: configuration) { [weak self] sample, error in
+            let buffer = sample?.imageBuffer
+            let message = error?.localizedDescription
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.stillsInFlight.remove(id)
+                    if let buffer {
+                        self.stillsWanted[id] = nil
+                        self.hub.publish(buffer, for: id)
+                        return
+                    }
+                    if !self.hub.hasFrame(id) { self.hub.setStatus(.unavailable(message ?? "窗口不可捕获"), for: id) }
+                    self.retryAfter[id] = Date().addingTimeInterval(3)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 3.1) { [weak service = self] in service?.reconcile() }
+                }
+            }
+        }
     }
 
     private func start(_ id: WindowID, window: SCWindow, size: CGSize) {
@@ -70,6 +107,8 @@ final class WindowCaptureService {
             self.streams[id]?.stop()
             self.streams[id] = nil
             if self.hub.status(for: id) != .minimized { self.hub.setStatus(.unavailable(message), for: id) }
+            // Until the stream can restart, a still keeps the preview as recent as possible.
+            if !self.stillsInFlight.contains(id) { self.captureStill(id, window: window, size: size) }
             self.retryAfter[id] = Date().addingTimeInterval(3)
             DispatchQueue.main.asyncAfter(deadline: .now() + 3.1) { [weak service = self] in service?.reconcile() }
         }
@@ -93,7 +132,8 @@ final class WindowCaptureService {
                 self.refreshInFlight = false
                 self.lastRefresh = Date()
                 self.shareable = Dictionary(windows.map { ($0.windowID, $0) }, uniquingKeysWith: { a, _ in a })
-                for id in self.desired.keys where self.shareable[id.rawValue] == nil && self.streams[id] == nil {
+                let wanted = Array(self.desired.keys) + Array(self.stillsWanted.keys)
+                for id in wanted where self.shareable[id.rawValue] == nil && self.streams[id] == nil {
                     if !self.hub.hasFrame(id) { self.hub.setStatus(.unavailable(message ?? "窗口不可捕获"), for: id) }
                     self.retryAfter[id] = Date().addingTimeInterval(2)
                 }

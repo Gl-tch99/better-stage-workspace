@@ -18,10 +18,6 @@ struct CardModel: Identifiable, Equatable {
     var layout: LayoutMode
     /// Back to front.
     var slots: [SlotModel]
-
-    var hasLimitedPreview: Bool {
-        slots.contains { if case .unavailable = $0.status { true } else { false } }
-    }
 }
 
 struct StripNotice: Equatable {

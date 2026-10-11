@@ -38,6 +38,8 @@ public struct ConfigFile: Codable, Sendable {
         public var position: StripPosition?
         public var size: Double?
         public var showWallpaper: Bool?
+        /// Continuously update previews of other workspaces (default), or keep the last still.
+        public var livePreview: Bool?
     }
 
     public var layout: Layout?
@@ -242,6 +244,7 @@ public enum ConfigLoader {
         if strip.position == .top { strip.thickness = 150 }
         if let size = sidebar?.size { strip.thickness = min(max(size, 96), 480) }
         if let wallpaper = sidebar?.showWallpaper { strip.showsWallpaper = wallpaper }
+        if let live = sidebar?.livePreview { strip.livePreview = live }
         if let outer = file.gaps?.outer { strip.gap = min(max(outer, gapRange.lowerBound), gapRange.upperBound) }
         if let inner = file.gaps?.inner { layout.innerGap = min(max(inner, gapRange.lowerBound), gapRange.upperBound) }
 
@@ -350,7 +353,7 @@ public enum ConfigLoader {
         { "bundleId": "com.apple.systempreferences" }
       ],
       "gaps": { "outer": 12, "inner": 8 },
-      "sidebar": { "position": "left", "size": 212, "showWallpaper": true },
+      "sidebar": { "position": "left", "size": 212, "showWallpaper": true, "livePreview": true },
       "hotkeys": {},
       "previewFPS": 8
     }

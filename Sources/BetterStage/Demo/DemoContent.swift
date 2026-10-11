@@ -99,8 +99,10 @@ final class DemoContent: FrameSource {
         return NSWorkspace.shared.icon(forFile: url.path)
     }
 
-    func setDesired(_ windows: [WindowID: CGSize]) {
-        desired = windows.filter { self.windows[$0.key] != nil }
+    func setDesired(live: [WindowID: CGSize], still: [WindowID: CGSize]) {
+        desired = live.filter { windows[$0.key] != nil }
+        let time = Date().timeIntervalSince(start)
+        for (id, size) in still where windows[id] != nil { render(id, size: size, time: time) }
         for id in pools.keys where desired[id] == nil { pools[id] = nil }
         if timer == nil { restartTimer() }
         tick()
@@ -123,11 +125,13 @@ final class DemoContent: FrameSource {
 
     private func tick() {
         let time = Date().timeIntervalSince(start)
-        for (id, size) in desired {
-            guard let window = windows[id], let buffer = makeBuffer(for: id, size: size) else { continue }
-            DemoRenderer.render(window.style, title: window.title, time: time + Double(id.rawValue) * 1.7, into: buffer)
-            hub.publish(buffer, for: id)
-        }
+        for (id, size) in desired { render(id, size: size, time: time) }
+    }
+
+    private func render(_ id: WindowID, size: CGSize, time: TimeInterval) {
+        guard let window = windows[id], let buffer = makeBuffer(for: id, size: size) else { return }
+        DemoRenderer.render(window.style, title: window.title, time: time + Double(id.rawValue) * 1.7, into: buffer)
+        hub.publish(buffer, for: id)
     }
 
     private func makeBuffer(for id: WindowID, size: CGSize) -> CVPixelBuffer? {

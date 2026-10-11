@@ -41,7 +41,7 @@ swift run BetterStage --demo --position top   # 顶部布局
   "appRules": [ { "bundleId": "com.apple.dt.Xcode", "workspace": "代码", "follow": true } ],
   "floatRules": [ { "bundleId": "com.apple.systempreferences" }, { "bundleId": "com.tinyspeck.slackmacgap", "title": "Huddle" } ],
   "gaps": { "outer": 12, "inner": 8 },
-  "sidebar": { "position": "left", "size": 212, "showWallpaper": true },
+  "sidebar": { "position": "left", "size": 212, "showWallpaper": true, "livePreview": true },
   "hotkeys": { "ctrl+alt+t": "toggle-layout", "alt+shift+cmd+1": "move-window-follow 代码", "ctrl+alt+r": "none" },
   "previewFPS": 8
 }
@@ -53,6 +53,7 @@ swift run BetterStage --demo --position top   # 顶部布局
 - `floatRules`：匹配的窗口不参与平铺，浮动在平铺窗口之上；`title` 按“包含”匹配，不区分大小写。不可调整尺寸的窗口自动浮动。
 - `gaps`：`outer` 是屏幕边缘、sidebar 与窗口区之间的距离，`inner` 是平铺窗口之间的距离，范围 0–64。
 - `sidebar`：`position` 为 `left`（默认）、`right` 或 `top`，`size` 为宽度（顶部时为高度）。旧名 `strip` 仍可用。
+- `sidebar.livePreview`：其他工作区的预览是否实时更新（默认 `true`）；关闭后只在离开工作区时拍一张，之后保持不变。当前工作区的卡片始终不采集，切走后再恢复；菜单栏菜单里的“实时预览”可以直接切换并写回配置。采集不可用时显示最近一张画面，见 [ADR-0009](docs/decisions/0009-preview-capture-policy.md)。
 - `hotkeys` 合并到默认键位之上：同一组合键以配置为准，写 `"none"` 解绑。
 
 命令与默认键位：
@@ -103,3 +104,4 @@ swift run BetterStage --demo --position top   # 顶部布局
 - [ADR-0006：工作区配置、快捷键迁移与应用归属](docs/decisions/0006-workspace-configuration-and-app-routing.md)
 - [ADR-0007：首版实现采用的默认行为](docs/decisions/0007-first-implementation-defaults.md)
 - [ADR-0008：BSP 平铺、按工作区切换布局与 gutter](docs/decisions/0008-bsp-tiling-and-gaps.md)
+- [ADR-0009：预览采集策略与实时预览开关](docs/decisions/0009-preview-capture-policy.md)

@@ -4,7 +4,8 @@ import WorkspaceCore
 @MainActor
 protocol FrameSource: AnyObject {
     var framesPerSecond: Double { get set }
-    func setDesired(_ windows: [WindowID: CGSize])
+    /// Windows to capture continuously, and windows that need one still frame, with pixel sizes.
+    func setDesired(live: [WindowID: CGSize], still: [WindowID: CGSize])
     func stopAll()
 }
 
@@ -54,6 +55,9 @@ final class Coordinator: WindowTrackerDelegate {
     private var reflowInFlight = false
     private var reflowPending = false
     private var recoverySnapshot = RecoveryStore.Snapshot()
+    /// Windows whose preview predates their last time on screen; they need a new frame.
+    private var outdatedPreviews: Set<WindowID> = []
+    private var lastActiveWorkspaces: Set<WorkspaceID> = []
     private var configWatcher: ConfigWatcher?
     private var saveScheduled = false
     private var uiRefreshScheduled = false
@@ -86,6 +90,7 @@ final class Coordinator: WindowTrackerDelegate {
     func start() {
         registerHotkeys()
         hub.onStatusChange = { [weak self] _, _ in self?.scheduleUIRefresh() }
+        hub.onFrame = { [weak self] id in self?.outdatedPreviews.remove(id) }
         NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification,
                                                object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.displaysChanged() }
@@ -183,6 +188,15 @@ final class Coordinator: WindowTrackerDelegate {
         strips.values.forEach { $0.close() }
         strips.removeAll()
         commit(.init(layoutChanged: true))
+    }
+
+    /// Saved to the config file, so the choice survives restarts; the file watcher reloads it.
+    func setLivePreview(_ enabled: Bool) {
+        guard demo == nil else { return }
+        if !ConfigStore.setLivePreview(enabled) {
+            warnings.append("无法写入配置文件，实时预览设置未保存")
+            onChange?()
+        }
     }
 
     private func registerHotkeys() {
@@ -305,6 +319,7 @@ final class Coordinator: WindowTrackerDelegate {
         }
         pendingFrames.removeValue(forKey: id)?.cancel()
         hub.forget(id)
+        outdatedPreviews.remove(id)
         commit(state.removeWindow(id, now: Date()))
     }
 
@@ -603,21 +618,34 @@ final class Coordinator: WindowTrackerDelegate {
     }
 
     /// Only windows of cards currently scrolled into view are captured.
+    /// Captures follow `PreviewPlan`: other workspaces stream (or get a still when live previews
+    /// are off), the workspace on screen is paused, and only cards scrolled into view are captured.
     private func updateCaptureSet() {
-        var desired: [WindowID: CGSize] = [:]
+        // Windows of a workspace that just left the screen changed while it was active.
+        let active = Set(state.activeWorkspace.values)
+        for id in lastActiveWorkspaces.subtracting(active) {
+            outdatedPreviews.formUnion(state.workspace(id)?.windowOrder ?? [])
+        }
+        lastActiveWorkspaces = active
+
+        var sizes: [WindowID: CGSize] = [:]
+        var visibleCards: Set<WorkspaceID> = []
         for display in state.displays {
             guard let model = strips[display.id]?.model, let available = state.availableFrame(for: display.id) else { continue }
             let scale = (NSScreen.screen(for: display.id)?.backingScaleFactor ?? 2) * model.previewSize.width / available.width
             for ws in state.workspaces(on: display.id) where model.visibleCards.contains(ws.id) {
+                visibleCards.insert(ws.id)
                 for id in ws.windowOrder {
                     guard let window = state.windows[id], !window.isMinimized,
                           let frame = state.placedFrame(of: id) else { continue }
-                    desired[id] = CGSize(width: min(max(frame.width * scale, 48), 720),
-                                         height: min(max(frame.height * scale, 48), 720))
+                    sizes[id] = CGSize(width: min(max(frame.width * scale, 48), 720),
+                                       height: min(max(frame.height * scale, 48), 720))
                 }
             }
         }
-        frames.setDesired(desired)
+        let current = Set(sizes.keys.filter { hub.hasFrame($0) && !outdatedPreviews.contains($0) })
+        let plan = PreviewPlan.make(for: state, visibleCards: visibleCards, current: current)
+        frames.setDesired(live: sizes.filter { plan.live.contains($0.key) }, still: sizes.filter { plan.still.contains($0.key) })
     }
 
     private func currentNotice() -> StripNotice? {

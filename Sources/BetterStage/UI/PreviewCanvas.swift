@@ -213,14 +213,12 @@ private final class SlotLayer: CALayer {
         var text: String?
         var contentOpacity: Float = 1
         switch status {
-        case .live, .pending:
+        case .live, .pending, .unavailable:
+            // Without live capture the last frame stands in as is; only a window never captured shows its icon.
             break
         case .minimized:
             text = "已最小化"
             contentOpacity = 0.45
-        case .unavailable:
-            text = "预览不可用"
-            contentOpacity = 0.55
         }
         let showIcon = !hasFrame || status == .minimized
         iconLayer.contents = showIcon ? icon : nil

@@ -106,15 +106,6 @@ struct WorkspaceCardView: View {
             .frame(width: model.previewSize.width, height: model.previewSize.height)
             .clipShape(shape)
             .overlay { shape.strokeBorder(.white.opacity(0.14), lineWidth: 0.5) }
-            .overlay {
-                if card.slots.isEmpty {
-                    Text("空")
-                        .font(.system(size: 13, weight: .medium))
-                        .tracking(1.5)
-                        .foregroundStyle(.white.opacity(0.7))
-                        .shadow(color: .black.opacity(0.3), radius: 2)
-                }
-            }
             .background {
                 // Shadow drawn from a static shape so live frames never trigger offscreen passes.
                 shape
@@ -149,12 +140,6 @@ struct WorkspaceCardView: View {
                 .foregroundStyle(card.name == nil ? AnyShapeStyle(.secondary) : AnyShapeStyle(.primary))
                 .lineLimit(1)
                 .truncationMode(.tail)
-            if card.hasLimitedPreview {
-                Image(systemName: "eye.slash")
-                    .font(.system(size: 9, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                    .help("部分窗口暂时无法实时预览")
-            }
             Spacer(minLength: 2)
             LayoutBadge(layout: card.layout)
         }

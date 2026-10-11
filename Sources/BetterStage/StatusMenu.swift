@@ -59,6 +59,14 @@ final class StatusMenu: NSObject, NSMenuDelegate {
             if let combo = shortcuts[.toggleLayout] { toggle.toolTip = combo.description }
             menu.addItem(toggle)
         }
+        let live = action("实时预览") { [weak coordinator] in
+            guard let coordinator else { return }
+            coordinator.setLivePreview(!coordinator.state.strip.livePreview)
+        }
+        live.state = state.strip.livePreview ? .on : .off
+        live.toolTip = "关闭后，其他工作区只显示最后一张画面"
+        live.isEnabled = coordinator.demo == nil
+        menu.addItem(live)
         let move = NSMenuItem(title: "将当前窗口移到", action: nil, keyEquivalent: "")
         let moveMenu = NSMenu()
         for ws in state.workspaces.sorted(by: { $0.index < $1.index }) {

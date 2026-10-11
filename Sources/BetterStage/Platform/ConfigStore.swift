@@ -21,6 +21,13 @@ enum ConfigStore {
         }
     }
 
+    /// Writes `livePreview` into the config file; the config watcher then applies it.
+    static func setLivePreview(_ enabled: Bool) -> Bool {
+        guard let text = try? String(contentsOf: url, encoding: .utf8),
+              let updated = ConfigEditor.setting(livePreview: enabled, in: text) else { return false }
+        return (try? updated.write(to: url, atomically: true, encoding: .utf8)) != nil
+    }
+
     static func reveal() {
         NSWorkspace.shared.open(url)
     }

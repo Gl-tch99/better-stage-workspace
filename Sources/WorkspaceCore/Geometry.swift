@@ -32,12 +32,16 @@ public struct StripSettings: Equatable, Sendable {
     /// The outer gap: spacing between the visible frame's edges, the strip and the window area.
     public var gap: Double
     public var showsWallpaper: Bool
+    /// Previews of other workspaces update continuously; when off they show the last still.
+    public var livePreview: Bool
 
-    public init(position: StripPosition = .left, thickness: Double = 212, gap: Double = 12, showsWallpaper: Bool = true) {
+    public init(position: StripPosition = .left, thickness: Double = 212, gap: Double = 12, showsWallpaper: Bool = true,
+                livePreview: Bool = true) {
         self.position = position
         self.thickness = thickness
         self.gap = gap
         self.showsWallpaper = showsWallpaper
+        self.livePreview = livePreview
     }
 }
 

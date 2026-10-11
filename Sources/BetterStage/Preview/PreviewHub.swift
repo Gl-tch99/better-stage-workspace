@@ -28,10 +28,13 @@ final class PreviewHub {
 
     /// Called when a status changes, so the strip can update badges.
     var onStatusChange: ((WindowID, CaptureStatus) -> Void)?
+    /// Called for every frame, live or still.
+    var onFrame: ((WindowID) -> Void)?
 
     func publish(_ buffer: CVPixelBuffer, for id: WindowID) {
         guard let surface = CVPixelBufferGetIOSurface(buffer)?.takeUnretainedValue() else { return }
         latest[id] = Frame(surface: surface, buffer: buffer)
+        onFrame?(id)
         if statuses[id] == .pending || statuses[id] == nil || isUnavailable(id) { setStatus(.live, for: id) }
         guard let layers = sinks[id], layers.count > 0 else { return }
         CATransaction.begin()
