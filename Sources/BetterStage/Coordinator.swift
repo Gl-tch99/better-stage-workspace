@@ -64,7 +64,10 @@ final class Coordinator: WindowTrackerDelegate {
     private var uiRefreshScheduled = false
     private var trackingStarted = false
     private var permissionTimer: Timer?
-    private var iconCache: [pid_t: NSImage] = [:]
+    /// Small pre-rendered app icons; dropped once an app has no managed windows left.
+    private var iconCache: [pid_t: CGImage] = [:]
+    /// Last notice and when it was computed; permission and Stage Manager checks are system calls.
+    private var noticeCache: (notice: StripNotice?, at: Date)?
 
     /// Called after every UI refresh, e.g. to update the status item.
     var onChange: (() -> Void)?
@@ -99,7 +102,10 @@ final class Coordinator: WindowTrackerDelegate {
         }
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification,
                                                           object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.refreshUI(animated: false) }
+            MainActor.assumeIsolated {
+                self?.dimmer.invalidate()
+                self?.refreshUI(animated: false)
+            }
         }
 
         if demo != nil, CommandLine.arguments.contains("--cycle") {
@@ -133,6 +139,7 @@ final class Coordinator: WindowTrackerDelegate {
     private func startTracking() {
         guard !trackingStarted else { return }
         trackingStarted = true
+        noticeCache = nil
         tracker.delegate = self
         tracker.start()
         refreshUI(animated: false)
@@ -271,9 +278,12 @@ final class Coordinator: WindowTrackerDelegate {
     private func reconcileWindows(focus: WindowID?) {
         let displayFrames = state.displays.map(\.frame)
         var ops: [WindowPlacer.Operation] = []
+        var framesByWorkspace: [WorkspaceID: [WindowID: CGRect]] = [:]
         for (id, window) in state.windows where !window.isMinimized {
             guard let element = tracker.element(for: id) else { continue }
-            let frame = state.placedFrame(of: id) ?? window.frame
+            let frames = framesByWorkspace[window.workspace] ?? state.placedFrames(in: window.workspace)
+            framesByWorkspace[window.workspace] = frames
+            let frame = frames[id] ?? window.frame
             let desired: Placement
             if state.isVisible(id) {
                 desired = .shown(frame)
@@ -365,7 +375,9 @@ final class Coordinator: WindowTrackerDelegate {
         pendingFrames.removeValue(forKey: id)?.cancel()
         hub.forget(id)
         outdatedPreviews.remove(id)
+        let pid = state.windows[id]?.pid
         commit(state.removeWindow(id, now: Date()))
+        if let pid, !state.windows.values.contains(where: { $0.pid == pid }) { iconCache[pid] = nil }
     }
 
     func trackerWindowFocused(_ id: WindowID) {
@@ -585,6 +597,7 @@ final class Coordinator: WindowTrackerDelegate {
 
     private func displaysChanged() {
         state.updateDisplays(Displays.current())
+        dimmer.invalidate()
         // Parking spots depend on the display arrangement; re-park everything hidden.
         for (id, placement) in placements { if case .parked = placement { placements[id] = .parked(.zero) } }
         for (display, strip) in strips where state.display(display) == nil {
@@ -634,7 +647,8 @@ final class Coordinator: WindowTrackerDelegate {
         for id in state.windowsToDim() {
             if case .shown(let frame) = placements[id] { targets[id] = frame }
         }
-        dimmer.update(targets)
+        // Re-ordering overlays is a window server round trip per overlay: only on focus or target changes.
+        dimmer.update(targets, focus: state.focusedWindow)
     }
 
     private func makeStrip(for display: DisplayID) -> StripController {
@@ -693,9 +707,9 @@ final class Coordinator: WindowTrackerDelegate {
             let scale = (NSScreen.screen(for: display.id)?.backingScaleFactor ?? 2) * model.previewSize.width / available.width
             for ws in state.workspaces(on: display.id) where model.visibleCards.contains(ws.id) {
                 visibleCards.insert(ws.id)
+                let frames = state.placedFrames(in: ws.id)
                 for id in ws.windowOrder {
-                    guard let window = state.windows[id], !window.isMinimized,
-                          let frame = state.placedFrame(of: id) else { continue }
+                    guard let window = state.windows[id], !window.isMinimized, let frame = frames[id] else { continue }
                     sizes[id] = CGSize(width: min(max(frame.width * scale, 48), 720),
                                        height: min(max(frame.height * scale, 48), 720))
                 }
@@ -706,8 +720,17 @@ final class Coordinator: WindowTrackerDelegate {
         frames.setDesired(live: sizes.filter { plan.live.contains($0.key) }, still: sizes.filter { plan.still.contains($0.key) })
     }
 
+    /// Recomputed at most once a second: refreshes follow every focus change and settle.
     private func currentNotice() -> StripNotice? {
         guard demo == nil else { return nil }
+        let now = Date()
+        if let cached = noticeCache, now.timeIntervalSince(cached.at) < 1 { return cached.notice }
+        let notice = computeNotice()
+        noticeCache = (notice, now)
+        return notice
+    }
+
+    private func computeNotice() -> StripNotice? {
         if !Permissions.hasAccessibility {
             return StripNotice(text: "需要辅助功能权限才能管理窗口，点按打开设置", symbol: "hand.raised.fill", action: .openAccessibility)
         }
@@ -720,11 +743,26 @@ final class Coordinator: WindowTrackerDelegate {
         return nil
     }
 
-    func icon(for pid: pid_t) -> NSImage? {
+    func icon(for pid: pid_t) -> CGImage? {
         if let cached = iconCache[pid] { return cached }
         let image = demo?.icon(for: pid) ?? NSRunningApplication(processIdentifier: pid)?.icon
-        iconCache[pid] = image
-        return image
+        // Rendered once at the largest size a preview shows (30 pt at 2x), instead of keeping the
+        // full multi-resolution icon and converting it on every layer assignment.
+        let small = image.flatMap { Self.render($0, pixels: 64) }
+        iconCache[pid] = small
+        return small
+    }
+
+    private static func render(_ image: NSImage, pixels: Int) -> CGImage? {
+        guard let context = CGContext(data: nil, width: pixels, height: pixels, bitsPerComponent: 8, bytesPerRow: 0,
+                                      space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue) else { return nil }
+        context.interpolationQuality = .high
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
+        image.draw(in: CGRect(x: 0, y: 0, width: pixels, height: pixels))
+        NSGraphicsContext.restoreGraphicsState()
+        return context.makeImage()
     }
 
     // MARK: Recovery
@@ -735,7 +773,7 @@ final class Coordinator: WindowTrackerDelegate {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
             guard let self else { return }
             self.saveScheduled = false
-            self.recovery.save(self.state)
+            self.recovery.saveLater(self.state)
         }
     }
 }

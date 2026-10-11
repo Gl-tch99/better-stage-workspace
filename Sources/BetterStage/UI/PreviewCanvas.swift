@@ -9,7 +9,7 @@ struct PreviewCanvas: NSViewRepresentable {
     let slots: [SlotModel]
     let hub: PreviewHub
     let wallpaper: CGImage?
-    let icon: (pid_t) -> NSImage?
+    let icon: (pid_t) -> CGImage?
 
     func makeNSView(context: Context) -> PreviewCanvasView {
         PreviewCanvasView(hub: hub)
@@ -31,7 +31,7 @@ final class PreviewCanvasView: NSView {
     private let shade = CAGradientLayer()
     private var slotLayers: [WindowID: SlotLayer] = [:]
     private var slots: [SlotModel] = []
-    private var icon: (pid_t) -> NSImage? = { _ in nil }
+    private var icon: (pid_t) -> CGImage? = { _ in nil }
     private var wallpaper: CGImage?
 
     /// Ease-out with a soft landing; matches the strip's SwiftUI spring closely enough.
@@ -85,7 +85,7 @@ final class PreviewCanvasView: NSView {
         backdrop.contents = image
     }
 
-    func update(slots newSlots: [SlotModel], icon: @escaping (pid_t) -> NSImage?, animated: Bool) {
+    func update(slots newSlots: [SlotModel], icon: @escaping (pid_t) -> CGImage?, animated: Bool) {
         self.icon = icon
         let oldIDs = Set(slots.map(\.id))
         let newIDs = Set(newSlots.map(\.id))
@@ -131,7 +131,7 @@ final class PreviewCanvasView: NSView {
                 layer.opacity = 1
                 layer.transform = CATransform3DIdentity
             }
-            layer.zPosition = CGFloat(z)
+            if layer.zPosition != CGFloat(z) { layer.zPosition = CGFloat(z) }
             layer.show(status: slot.status, hasFrame: hub.hasFrame(slot.id), icon: icon(slot.pid))
         }
         CATransaction.commit()
@@ -155,7 +155,9 @@ private final class SlotLayer: CALayer {
     let content = CALayer()
     private let iconLayer = CALayer()
     private let badge = CATextLayer()
-    private var lastStatus: CaptureStatus?
+    /// Last applied inputs; unchanged ones are skipped so refreshes create no needless animations.
+    private var placedRect: CGRect?
+    private var shown: (status: CaptureStatus, hasFrame: Bool, icon: CGImage?)?
 
     override init() {
         super.init()
@@ -168,7 +170,10 @@ private final class SlotLayer: CALayer {
         content.cornerCurve = .continuous
         content.masksToBounds = true
         content.contentsGravity = .resize
-        content.minificationFilter = .trilinear
+        // Frames are captured at the slot's pixel size, so mipmaps would only cost GPU time per frame.
+        content.minificationFilter = .linear
+        // Live frames replace `contents` many times a second; never animate that.
+        content.actions = ["contents": NSNull()]
         content.backgroundColor = NSColor(calibratedWhite: 0.92, alpha: 0.9).cgColor
         addSublayer(content)
 
@@ -197,6 +202,8 @@ private final class SlotLayer: CALayer {
     }
 
     func place(in rect: CGRect) {
+        guard rect != placedRect else { return }
+        placedRect = rect
         // Animate bounds/position rather than frame so the implicit transaction animates them.
         bounds = CGRect(origin: .zero, size: rect.size)
         position = CGPoint(x: rect.midX, y: rect.midY)
@@ -209,7 +216,9 @@ private final class SlotLayer: CALayer {
         badge.isHidden = badge.string == nil || rect.width < 44 || rect.height < 30
     }
 
-    func show(status: CaptureStatus, hasFrame: Bool, icon: NSImage?) {
+    func show(status: CaptureStatus, hasFrame: Bool, icon: CGImage?) {
+        if let shown, shown.status == status, shown.hasFrame == hasFrame, shown.icon === icon { return }
+        shown = (status, hasFrame, icon)
         var text: String?
         var contentOpacity: Float = 1
         switch status {
@@ -226,6 +235,5 @@ private final class SlotLayer: CALayer {
         content.opacity = hasFrame ? contentOpacity : 1
         badge.string = text
         badge.isHidden = text == nil || bounds.width < 44 || bounds.height < 30
-        lastStatus = status
     }
 }

@@ -42,7 +42,7 @@ final class WindowCaptureService {
             stream.stop()
             streams[id] = nil
         }
-        guard Permissions.hasScreenRecording else {
+        guard Permissions.hasScreenRecordingRecently else {
             for id in Array(desired.keys) + Array(stillsWanted.keys) where !hub.hasFrame(id) {
                 hub.setStatus(.unavailable("需要屏幕录制权限"), for: id)
             }

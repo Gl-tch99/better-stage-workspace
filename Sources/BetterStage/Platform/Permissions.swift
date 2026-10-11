@@ -7,6 +7,17 @@ enum Permissions {
 
     static var hasScreenRecording: Bool { CGPreflightScreenCaptureAccess() }
 
+    @MainActor private static var screenRecordingCache: (granted: Bool, at: Date)?
+
+    /// `hasScreenRecording` at most a second old, for paths that run on every UI refresh.
+    @MainActor static var hasScreenRecordingRecently: Bool {
+        let now = Date()
+        if let cached = screenRecordingCache, now.timeIntervalSince(cached.at) < 1 { return cached.granted }
+        let granted = hasScreenRecording
+        screenRecordingCache = (granted, now)
+        return granted
+    }
+
     static func requestAccessibility() {
         let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
         _ = AXIsProcessTrustedWithOptions(options)

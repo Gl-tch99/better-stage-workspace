@@ -132,7 +132,11 @@ final class WindowTracker {
 
     private func register(_ element: AXUIElement, in entry: AppEntry) -> TrackedWindow? {
         let key = AXElementKey(element: element)
-        guard entry.windows[key] == nil, element.isManageableWindow,
+        guard entry.windows[key] == nil else { return nil }
+        // The timeout is per element reference: without its own, a hung app could block main-thread
+        // reads of this window for the 6 s system default instead of the app element's 0.75 s.
+        AXUIElementSetMessagingTimeout(element, 0.75)
+        guard element.isManageableWindow,
               let raw = WindowIdentity.windowID(of: element, pid: entry.app.processIdentifier),
               let frame = element.frame else { return nil }
         let id = WindowID(raw)

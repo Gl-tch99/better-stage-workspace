@@ -88,6 +88,20 @@ struct TilingTests {
             #expect(external.contains(try #require(state.placedFrame(of: id))))
         }
     }
+
+    /// The platform layer lays out each workspace once and looks windows up in the result.
+    @Test func workspaceFramesMatchEachWindowsPlacedFrame() throws {
+        var state = try tiledPair()
+        _ = state.assignNewWindow(window(3, bundle: "com.example.calculator", resizable: false), now: Fixtures.t0)
+        _ = state.assignNewWindow(window(4, bundle: "com.google.Chrome"), now: Fixtures.t0)
+        _ = state.assignNewWindow(window(5), now: Fixtures.t0)
+        state.setMinimized(w(5), true)
+        for ws in state.workspaces {
+            let frames = state.placedFrames(in: ws.id)
+            #expect(Set(frames.keys) == Set(ws.windowOrder))
+            for id in ws.windowOrder { #expect(frames[id] == state.placedFrame(of: id)) }
+        }
+    }
 }
 
 @Suite("Layout switching")

@@ -69,7 +69,7 @@ final class StripModel {
     var notice: StripNotice?
 
     @ObservationIgnored let hub: PreviewHub
-    @ObservationIgnored var icon: (pid_t) -> NSImage? = { _ in nil }
+    @ObservationIgnored var icon: (pid_t) -> CGImage? = { _ in nil }
     @ObservationIgnored var onSelect: (WorkspaceID) -> Void = { _ in }
     @ObservationIgnored var onMoveFocusedWindow: (WorkspaceID) -> Void = { _ in }
     @ObservationIgnored var onMoveWorkspaceToNextDisplay: () -> Void = {}

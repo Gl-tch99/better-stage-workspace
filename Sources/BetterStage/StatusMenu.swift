@@ -8,6 +8,8 @@ final class StatusMenu: NSObject, NSMenuDelegate {
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let coordinator: Coordinator
     private let menu = NSMenu()
+    /// Symbol and title on the button now; refreshes follow every UI update, most change nothing.
+    private var shownTitle: (symbol: String, title: String)?
 
     init(coordinator: Coordinator) {
         self.coordinator = coordinator
@@ -24,13 +26,19 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         let state = coordinator.state
         guard let button = item.button else { return }
         guard let ws = state.operationDisplay.flatMap({ state.activeWorkspace[$0] }).flatMap(state.workspace) else {
-            button.image = NSImage(systemSymbolName: "square.stack.3d.up.fill", accessibilityDescription: "Better Stage")
+            let symbol = "square.stack.3d.up.fill"
+            guard shownTitle?.symbol != symbol || shownTitle?.title != "" else { return }
+            shownTitle = (symbol, "")
+            button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: "Better Stage")
             button.title = ""
             return
         }
         let symbol = ws.layout == .bsp ? "rectangle.split.2x1" : "square.on.square"
+        let title = " \(ws.label) · \(ws.layout == .bsp ? "BSP" : "浮动")"
+        guard shownTitle?.symbol != symbol || shownTitle?.title != title else { return }
+        shownTitle = (symbol, title)
         button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
-        button.title = " \(ws.label) · \(ws.layout == .bsp ? "BSP" : "浮动")"
+        button.title = title
         button.setAccessibilityLabel("Better Stage，当前工作区 \(ws.label)")
     }
 

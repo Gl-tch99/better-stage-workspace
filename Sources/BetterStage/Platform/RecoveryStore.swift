@@ -44,7 +44,26 @@ struct RecoveryStore {
         return Snapshot()
     }
 
+    /// Writes run in order on one background queue, so disk latency never stalls the UI.
+    private static let queue = DispatchQueue(label: "dev.betterstage.recovery", qos: .utility)
+    /// Bytes last written per file, touched only on `queue`; unchanged snapshots are not rewritten.
+    nonisolated(unsafe) private static var written: [URL: Data] = [:]
+
+    /// Saves in the background; used while running.
+    func saveLater(_ state: WorkspaceState) {
+        guard let data = encode(state) else { return }
+        let url = url
+        Self.queue.async { Self.write(data, to: url) }
+    }
+
+    /// Saves before returning, after any pending background save; used while quitting.
     func save(_ state: WorkspaceState) {
+        guard let data = encode(state) else { return }
+        let url = url
+        Self.queue.sync { Self.write(data, to: url) }
+    }
+
+    private func encode(_ state: WorkspaceState) -> Data? {
         var snapshot = Snapshot()
         snapshot.windows = state.windows.values.compactMap { window -> Entry? in
             guard let ws = state.workspace(window.workspace) else { return nil }
@@ -53,12 +72,25 @@ struct RecoveryStore {
                          width: window.frame.width, height: window.frame.height,
                          floating: window.isFloating)
         }
+        // Stable order, so an unchanged state encodes to the same bytes.
+        snapshot.windows.sort { $0.windowID < $1.windowID }
         snapshot.layouts = state.workspaces.map { LayoutEntry(workspaceIndex: $0.index, layout: $0.layout, tree: $0.tree) }
-        guard let data = try? JSONEncoder().encode(snapshot) else { return }
-        try? data.write(to: url, options: .atomic)
+        return try? JSONEncoder().encode(snapshot)
+    }
+
+    private static func write(_ data: Data, to url: URL) {
+        guard written[url] != data else { return }
+        do {
+            try data.write(to: url, options: .atomic)
+            written[url] = data
+        } catch {}
     }
 
     func clear() {
-        try? FileManager.default.removeItem(at: url)
+        let url = url
+        Self.queue.sync {
+            Self.written[url] = nil
+            try? FileManager.default.removeItem(at: url)
+        }
     }
 }

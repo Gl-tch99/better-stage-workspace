@@ -7,13 +7,18 @@ import WorkspaceCore
 @MainActor
 final class Dimmer {
     private var overlays: [WindowID: NSWindow] = [:]
+    /// Inputs of the last update; the same inputs again change nothing, so they are skipped.
+    private var applied: (targets: [WindowID: CGRect], focus: WindowID?)?
 
     var amount: CGFloat = 0.25 {
         didSet { if oldValue != amount { overlays.values.forEach { $0.alphaValue = amount } } }
     }
 
-    /// `targets` maps the windows to dim to their frames in AX coordinates.
-    func update(_ targets: [WindowID: CGRect]) {
+    /// `targets` maps the windows to dim to their frames in AX coordinates. A focus change re-orders
+    /// every overlay above its window, since the window order may have changed with it.
+    func update(_ targets: [WindowID: CGRect], focus: WindowID?) {
+        if let applied, applied.focus == focus, applied.targets == targets { return }
+        applied = (targets, focus)
         for (id, overlay) in overlays where targets[id] == nil {
             overlays[id] = nil
             fade(overlay, to: 0) { overlay.orderOut(nil) }
@@ -32,9 +37,15 @@ final class Dimmer {
         }
     }
 
+    /// The next update applies in full, e.g. after a Space or display change.
+    func invalidate() {
+        applied = nil
+    }
+
     func removeAll() {
         overlays.values.forEach { $0.orderOut(nil) }
         overlays.removeAll()
+        applied = nil
     }
 
     private func fade(_ overlay: NSWindow, to alpha: CGFloat, completion: (() -> Void)? = nil) {

@@ -37,10 +37,9 @@ final class PreviewHub {
         onFrame?(id)
         if statuses[id] == .pending || statuses[id] == nil || isUnavailable(id) { setStatus(.live, for: id) }
         guard let layers = sinks[id], layers.count > 0 else { return }
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
+        // No explicit transaction: sink layers have no `contents` action, and frames arriving in
+        // the same run loop pass reach the render server in one implicit commit.
         for layer in layers.allObjects { layer.contents = surface }
-        CATransaction.commit()
     }
 
     func setStatus(_ status: CaptureStatus, for id: WindowID) {
