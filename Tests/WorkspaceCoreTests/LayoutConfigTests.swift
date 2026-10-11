@@ -77,7 +77,13 @@ struct LayoutConfigTests {
         #expect(map[KeyCombo(key: "-", modifiers: ctrlAlt)] == .resize(.shrink))
         #expect(map[KeyCombo(key: "0", modifiers: ctrlAlt)] == .balance)
         #expect(map[KeyCombo(key: "r", modifiers: ctrlAlt)] == .rotate)
-        #expect(map[KeyCombo(key: "t", modifiers: ctrlAlt)] == .toggleLayout)
+        // Vim-style focus next to the arrows; ⌃⌥T is taken by common launchers, so the layout
+        // toggle sits on ⌃⌥Space.
+        for (key, direction) in [("h", Direction.left), ("j", .down), ("k", .up), ("l", .right)] {
+            #expect(map[KeyCombo(key: key, modifiers: ctrlAlt)] == .focus(direction))
+        }
+        #expect(map[KeyCombo(key: "space", modifiers: ctrlAlt)] == .toggleLayout)
+        #expect(map[KeyCombo(key: "t", modifiers: ctrlAlt)] == nil)
         #expect(map[KeyCombo(key: "f", modifiers: ctrlAlt)] == .toggleFloat)
         #expect(map[KeyCombo(key: "right", modifiers: ctrlAlt.union([.command]))] == .moveWorkspaceToNextDisplay)
     }
@@ -101,7 +107,7 @@ struct LayoutConfigTests {
         #expect(map[KeyCombo(key: "t", modifiers: [.control, .option, .shift])] == .toggleLayout)
         // Untouched defaults stay.
         #expect(map[KeyCombo(key: "2", modifiers: [.option])] == .switchTo(ids[1]))
-        #expect(map[KeyCombo(key: "t", modifiers: [.control, .option])] == .toggleLayout)
+        #expect(map[KeyCombo(key: "space", modifiers: [.control, .option])] == .toggleLayout)
     }
 
     @Test(arguments: [

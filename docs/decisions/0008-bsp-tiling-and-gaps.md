@@ -36,15 +36,16 @@
 
 | 命令 | 默认键位 |
 | --- | --- |
-| `focus left/down/up/right` | ⌃⌥ ←↓↑→ |
+| `focus left/down/up/right` | ⌃⌥ ←↓↑→，或 ⌃⌥ H/J/K/L |
 | `swap left/down/up/right` | ⌃⌥⇧ ←↓↑→ |
 | `resize grow` / `resize shrink`（当前拆分比例 ±5%） | ⌃⌥= / ⌃⌥- |
 | `balance` | ⌃⌥0 |
 | `rotate`（聚焦窗口所在子树旋转 90°） | ⌃⌥R |
-| `toggle-layout` | ⌃⌥T |
+| `toggle-layout` | ⌃⌥Space（原定 ⌃⌥T，见下） |
 | `toggle-float` | ⌃⌥F |
 | `move-window-follow <ws>` | 未绑定 |
 
+- 2026-10-11 修订：⌃⌥T 会被启动器类应用的键盘事件拦截（本机实测 Carbon 热键收不到），默认改为 ⌃⌥Space；同时加入 vim 风格的 ⌃⌥ H/J/K/L 切换焦点。
 - `focus` 在浮动模式下按窗口中心点找最近的邻居；`swap`、`resize`、`balance`、`rotate` 只作用于 BSP 的平铺窗口。
 - `move-window` 保持原语义（迁移后留在原处）；`move-window-follow` 迁移后切到目标工作区并聚焦该窗口。迁入 BSP 工作区的窗口拆分目标工作区最近聚焦的平铺窗口。
 - `appRules` 保持“只决定新窗口去向”的语义；新增 `follow`（默认 `false`），为 `true` 时规则把新窗口送到非当前工作区后切换过去。

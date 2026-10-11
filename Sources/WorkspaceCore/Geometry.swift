@@ -133,9 +133,14 @@ public enum FrameMath {
     public static func center(_ rect: CGRect) -> CGPoint { CGPoint(x: rect.midX, y: rect.midY) }
 
     /// The window whose center lies closest in the given direction; sideways distance counts double.
-    public static func neighbor(of id: WindowID, in frames: [WindowID: CGRect], toward direction: Direction) -> WindowID? {
+    /// Equally close windows go to the one focused most recently, so moving back returns to where
+    /// the user came from.
+    public static func neighbor(of id: WindowID, in frames: [WindowID: CGRect], toward direction: Direction,
+                                recentFirst: [WindowID] = []) -> WindowID? {
         guard let from = frames[id] else { return nil }
         let c = center(from)
+        let recency = Dictionary(recentFirst.enumerated().map { ($1, $0) }, uniquingKeysWith: { a, _ in a })
+        let rank = { (window: WindowID) in recency[window] ?? Int.max }
         var best: (id: WindowID, score: CGFloat)?
         for (other, rect) in frames.sorted(by: { $0.key < $1.key }) where other != id {
             let o = center(rect)
@@ -148,7 +153,13 @@ public enum FrameMath {
             }
             guard along > 1 else { continue }
             let score = along + 2 * across
-            if best.map({ score < $0.score }) ?? true { best = (other, score) }
+            guard let current = best else {
+                best = (other, score)
+                continue
+            }
+            if score < current.score - 1 || (abs(score - current.score) <= 1 && rank(other) < rank(current.id)) {
+                best = (other, score)
+            }
         }
         return best?.id
     }

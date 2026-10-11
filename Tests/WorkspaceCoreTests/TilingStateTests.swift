@@ -114,6 +114,19 @@ struct LayoutSwitchingTests {
         #expect(state.placedFrame(of: w(2)) == CGRect(x: 500, y: 300, width: 400, height: 300))
     }
 
+    @Test func windowsFoundAtStartupStayInTheirCellsWhenLeavingBSP() throws {
+        var state = try Fixtures.threeWorkspaces()
+        // Their frames at startup are leftovers of some earlier layout, not free positions the user chose.
+        for id in [UInt32(1), 2, 3] {
+            state.adoptExistingWindow(window(id, frame: area), workspaceHint: nil)
+        }
+        let tiled = state.placedFrames(in: state.id("代码"))
+        _ = state.noteFocusedDisplay(1)
+        _ = state.perform(.toggleLayout, now: Fixtures.t0)
+        #expect(state.workspace(state.id("代码"))?.layout == .float)
+        #expect(state.placedFrames(in: state.id("代码")) == tiled)
+    }
+
     @Test func freeWindowsAreTiledLeftToRightWhenNoTreeExists() throws {
         var state = try Fixtures.threeWorkspaces(layout: "float")
         _ = state.noteFocusedDisplay(1)

@@ -314,10 +314,11 @@ public struct WorkspaceState: Sendable {
         return Transition(layoutChanged: true, focusWindow: back)
     }
 
-    /// Windows discovered at startup are not "new": no app rule is applied. Their frame counts as
-    /// a free-layout position the user has seen, unless the caller restores saved flags.
+    /// Windows discovered at startup are not "new": no app rule is applied. Their frame is only a
+    /// free-layout position when they float or their workspace uses free layout; a tiled window's
+    /// frame is a leftover of some earlier layout, so leaving BSP keeps it in its cell.
     public mutating func adoptExistingWindow(_ descriptor: WindowDescriptor, workspaceHint: WorkspaceID?,
-                                             floating: Bool? = nil, hasFloatFrame: Bool = true) {
+                                             floating: Bool? = nil, hasFloatFrame: Bool? = nil) {
         guard windows[descriptor.id] == nil else { return }
         let fromHint = workspaceHint.flatMap { workspace($0) }?.id
         let d = displayContaining(descriptor.frame) ?? mainDisplay
@@ -452,7 +453,7 @@ public struct WorkspaceState: Sendable {
         let frames = placedFrames(in: wsID).filter { windows[$0.key]?.isMinimized == false }
         let target: WindowID?
         if let current = focusedWindow, frames[current] != nil {
-            target = FrameMath.neighbor(of: current, in: frames, toward: direction)
+            target = FrameMath.neighbor(of: current, in: frames, toward: direction, recentFirst: ws.windowOrder)
         } else {
             target = ws.windowOrder.first { frames[$0] != nil }
         }
@@ -465,7 +466,8 @@ public struct WorkspaceState: Sendable {
 
     private mutating func swapFocused(_ direction: Direction) -> Transition {
         guard let (id, wsID) = focusedTiled,
-              let other = FrameMath.neighbor(of: id, in: tiledFrames(in: wsID), toward: direction) else { return .none }
+              let other = FrameMath.neighbor(of: id, in: tiledFrames(in: wsID), toward: direction,
+                                             recentFirst: workspace(wsID)?.windowOrder ?? []) else { return .none }
         modify(wsID) { $0.tree.swap(id, other) }
         return Transition(layoutChanged: true)
     }

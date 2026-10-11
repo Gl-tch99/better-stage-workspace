@@ -176,12 +176,17 @@ public enum ConfigLoader {
             bindings.append(("ctrl+alt+\(direction.rawValue)", "focus \(direction.rawValue)"))
             bindings.append(("ctrl+alt+shift+\(direction.rawValue)", "swap \(direction.rawValue)"))
         }
+        // Vim-style focus, in the order left, down, up, right.
+        for (key, direction) in zip(["h", "j", "k", "l"], ["left", "down", "up", "right"]) {
+            bindings.append(("ctrl+alt+\(key)", "focus \(direction)"))
+        }
         bindings += [
             ("ctrl+alt+=", "resize grow"),
             ("ctrl+alt+-", "resize shrink"),
             ("ctrl+alt+0", "balance"),
             ("ctrl+alt+r", "rotate"),
-            ("ctrl+alt+t", "toggle-layout"),
+            // ⌃⌥T is commonly taken by launchers' keyboard taps and never reaches hotkeys.
+            ("ctrl+alt+space", "toggle-layout"),
             ("ctrl+alt+f", "toggle-float"),
         ]
         return bindings

@@ -11,7 +11,6 @@ struct RecoveryStore {
         let workspaceIndex: Int
         let x, y, width, height: Double
         var floating: Bool?
-        var hasFloatFrame: Bool?
         var frame: CGRect { CGRect(x: x, y: y, width: width, height: height) }
     }
 
@@ -52,7 +51,7 @@ struct RecoveryStore {
             return Entry(windowID: window.id.rawValue, pid: window.pid, workspaceIndex: ws.index,
                          x: window.frame.minX, y: window.frame.minY,
                          width: window.frame.width, height: window.frame.height,
-                         floating: window.isFloating, hasFloatFrame: window.hasFloatFrame)
+                         floating: window.isFloating)
         }
         snapshot.layouts = state.workspaces.map { LayoutEntry(workspaceIndex: $0.index, layout: $0.layout, tree: $0.tree) }
         guard let data = try? JSONEncoder().encode(snapshot) else { return }

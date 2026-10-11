@@ -332,8 +332,7 @@ final class Coordinator: WindowTrackerDelegate {
             let hint = saved.flatMap { entry in state.workspaces.first { $0.index == entry.workspaceIndex }?.id }
             var descriptor = window.descriptor
             descriptor.frame = logical
-            state.adoptExistingWindow(descriptor, workspaceHint: hint, floating: saved?.floating,
-                                      hasFloatFrame: saved?.hasFloatFrame ?? true)
+            state.adoptExistingWindow(descriptor, workspaceHint: hint, floating: saved?.floating)
             state.setMinimized(window.id, window.isMinimized)
             placements[window.id] = parked ? .parked(window.frame.origin) : .shown(window.frame)
             if window.isMinimized { hub.setStatus(.minimized, for: window.id) }

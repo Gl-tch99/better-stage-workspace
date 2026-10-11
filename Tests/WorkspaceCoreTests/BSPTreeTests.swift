@@ -162,4 +162,10 @@ struct NeighbourTests {
         #expect(FrameMath.neighbor(of: WindowID(2), in: frames, toward: .down) == WindowID(3))
         #expect(FrameMath.neighbor(of: WindowID(1), in: frames, toward: .left) == nil)
     }
+
+    @Test func equallyCloseWindowsGoToTheMostRecentlyFocused() {
+        // 2 and 3 are the same distance to the right of 1.
+        #expect(FrameMath.neighbor(of: WindowID(1), in: frames, toward: .right, recentFirst: [WindowID(3), WindowID(2)]) == WindowID(3))
+        #expect(FrameMath.neighbor(of: WindowID(1), in: frames, toward: .right, recentFirst: [WindowID(2), WindowID(3)]) == WindowID(2))
+    }
 }

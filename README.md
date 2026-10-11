@@ -45,7 +45,7 @@ swift run BetterStage --demo --position top   # 顶部布局
   "floatRules": [ { "bundleId": "com.apple.systempreferences" }, { "bundleId": "com.tinyspeck.slackmacgap", "title": "Huddle" } ],
   "gaps": { "outer": 12, "inner": 8 },
   "sidebar": { "position": "left", "size": 212, "showWallpaper": true, "livePreview": true },
-  "hotkeys": { "ctrl+alt+t": "toggle-layout", "alt+shift+cmd+1": "move-window-follow 代码", "ctrl+alt+r": "none" },
+  "hotkeys": { "ctrl+alt+b": "balance", "alt+shift+cmd+1": "move-window-follow 代码", "ctrl+alt+r": "none" },
   "previewFPS": 8
 }
 ```
@@ -70,11 +70,11 @@ swift run BetterStage --demo --position top   # 顶部布局
 | `move-window-follow <名称或序号>`（迁移后跟过去） | 未绑定 |
 | `workspace-back-and-forth` / `workspace-next` / `workspace-prev` | ⌥⇥ / ⌥] / ⌥[ |
 | `move-workspace-to-next-display` | ⌃⌥⌘→ |
-| `focus left/down/up/right` | ⌃⌥ ←↓↑→ |
+| `focus left/down/up/right` | ⌃⌥ ←↓↑→，或 ⌃⌥ H/J/K/L |
 | `swap left/down/up/right` | ⌃⌥⇧ ←↓↑→ |
 | `resize grow` / `resize shrink`（当前拆分比例 ±5%） | ⌃⌥= / ⌃⌥- |
 | `balance` / `rotate` | ⌃⌥0 / ⌃⌥R |
-| `toggle-layout`（当前工作区 BSP ↔ 浮动） | ⌃⌥T |
+| `toggle-layout`（当前工作区 BSP ↔ 浮动） | ⌃⌥Space |
 | `toggle-float`（聚焦窗口单独浮动或回到平铺） | ⌃⌥F |
 
 鼠标：拖动平铺窗口落到另一个平铺窗口上会交换，落空会弹回原格子，拖到另一块屏会并入那里的当前工作区；拖动平铺窗口的边缘会移动对应的拆分线。应用的最小尺寸放不进格子时，窗口自动改为浮动并记入“配置提示”。
