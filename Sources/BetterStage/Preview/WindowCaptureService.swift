@@ -1,0 +1,183 @@
+import AppKit
+import CoreMedia
+import ScreenCaptureKit
+import WorkspaceCore
+
+/// One ScreenCaptureKit stream per window, using desktop-independent window filters so that
+/// occluded and parked windows keep delivering their full content.
+@MainActor
+final class WindowCaptureService {
+    private let hub: PreviewHub
+    private var streams: [WindowID: WindowStream] = [:]
+    private var shareable: [CGWindowID: SCWindow] = [:]
+    private var desired: [WindowID: CGSize] = [:]
+    private var refreshInFlight = false
+    private var lastRefresh: Date = .distantPast
+    private var retryAfter: [WindowID: Date] = [:]
+
+    var framesPerSecond: Double = 8 {
+        didSet { if oldValue != framesPerSecond { streams.values.forEach { $0.update(size: $0.size, fps: framesPerSecond) } } }
+    }
+
+    init(hub: PreviewHub) {
+        self.hub = hub
+    }
+
+    /// Declares which windows should be captured right now and at which pixel size.
+    func setDesired(_ windows: [WindowID: CGSize]) {
+        desired = windows
+        reconcile()
+    }
+
+    func stopAll() {
+        streams.values.forEach { $0.stop() }
+        streams.removeAll()
+    }
+
+    private func reconcile() {
+        for (id, stream) in streams where desired[id] == nil {
+            stream.stop()
+            streams[id] = nil
+        }
+        guard Permissions.hasScreenRecording else {
+            for id in desired.keys where !hub.hasFrame(id) { hub.setStatus(.unavailable("需要屏幕录制权限"), for: id) }
+            return
+        }
+        var missing = false
+        let now = Date()
+        for (id, size) in desired {
+            if let stream = streams[id] {
+                if abs(stream.size.width - size.width) > 24 || abs(stream.size.height - size.height) > 24 {
+                    stream.update(size: size, fps: framesPerSecond)
+                }
+                continue
+            }
+            if let until = retryAfter[id], now < until { continue }
+            guard let window = shareable[id.rawValue] else {
+                missing = true
+                continue
+            }
+            start(id, window: window, size: size)
+        }
+        if missing { refreshShareableContent() }
+    }
+
+    private func start(_ id: WindowID, window: SCWindow, size: CGSize) {
+        let stream = WindowStream(id: id, window: window, size: size, fps: framesPerSecond) { [weak self] buffer in
+            self?.hub.publish(buffer, for: id)
+        } onError: { [weak self] message in
+            guard let self else { return }
+            self.streams[id]?.stop()
+            self.streams[id] = nil
+            if self.hub.status(for: id) != .minimized { self.hub.setStatus(.unavailable(message), for: id) }
+            self.retryAfter[id] = Date().addingTimeInterval(3)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3.1) { [weak service = self] in service?.reconcile() }
+        }
+        streams[id] = stream
+        retryAfter[id] = nil
+    }
+
+    private func refreshShareableContent() {
+        guard !refreshInFlight, Date().timeIntervalSince(lastRefresh) > 0.4 else {
+            if !refreshInFlight {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in self?.reconcile() }
+            }
+            return
+        }
+        refreshInFlight = true
+        SCShareableContent.getExcludingDesktopWindows(true, onScreenWindowsOnly: false) { [weak self] content, error in
+            let windows = content?.windows ?? []
+            let message = error?.localizedDescription
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.refreshInFlight = false
+                self.lastRefresh = Date()
+                self.shareable = Dictionary(windows.map { ($0.windowID, $0) }, uniquingKeysWith: { a, _ in a })
+                for id in self.desired.keys where self.shareable[id.rawValue] == nil && self.streams[id] == nil {
+                    if !self.hub.hasFrame(id) { self.hub.setStatus(.unavailable(message ?? "窗口不可捕获"), for: id) }
+                    self.retryAfter[id] = Date().addingTimeInterval(2)
+                }
+                self.reconcile()
+            }
+        }
+    }
+}
+
+/// Owns one SCStream. Sample buffers arrive on a private queue and are forwarded to the main
+/// thread only when ScreenCaptureKit reports a complete (changed) frame.
+final class WindowStream: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
+    let id: WindowID
+    private(set) var size: CGSize
+    private var stream: SCStream!
+    private let onFrame: @MainActor (CVPixelBuffer) -> Void
+    private let onError: @MainActor (String) -> Void
+    private let queue: DispatchQueue
+    private var stopped = false
+
+    init(id: WindowID, window: SCWindow, size: CGSize, fps: Double,
+         onFrame: @escaping @MainActor (CVPixelBuffer) -> Void, onError: @escaping @MainActor (String) -> Void) {
+        self.id = id
+        self.size = size
+        self.onFrame = onFrame
+        self.onError = onError
+        queue = DispatchQueue(label: "dev.betterstage.capture.\(id.rawValue)", qos: .userInitiated)
+        super.init()
+        let filter = SCContentFilter(desktopIndependentWindow: window)
+        stream = SCStream(filter: filter, configuration: Self.configuration(size: size, fps: fps), delegate: self)
+        do {
+            try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
+        } catch {
+            let message = error.localizedDescription
+            DispatchQueue.main.async { MainActor.assumeIsolated { onError(message) } }
+            return
+        }
+        stream.startCapture { [weak self] error in
+            guard let error, let self else { return }
+            let message = error.localizedDescription
+            DispatchQueue.main.async { MainActor.assumeIsolated { self.onError(message) } }
+        }
+    }
+
+    static func configuration(size: CGSize, fps: Double) -> SCStreamConfiguration {
+        let config = SCStreamConfiguration()
+        config.width = max(32, Int(size.width.rounded()) & ~1)
+        config.height = max(32, Int(size.height.rounded()) & ~1)
+        config.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(max(1, fps.rounded())))
+        config.pixelFormat = kCVPixelFormatType_32BGRA
+        config.queueDepth = 4
+        config.showsCursor = false
+        config.scalesToFit = true
+        config.preservesAspectRatio = true
+        config.capturesAudio = false
+        config.colorSpaceName = CGColorSpace.sRGB
+        config.ignoreShadowsSingleWindow = true
+        return config
+    }
+
+    func update(size: CGSize, fps: Double) {
+        self.size = size
+        stream.updateConfiguration(Self.configuration(size: size, fps: fps)) { _ in }
+    }
+
+    func stop() {
+        guard !stopped else { return }
+        stopped = true
+        stream.stopCapture { _ in }
+    }
+
+    func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
+        guard type == .screen, sampleBuffer.isValid,
+              let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]],
+              let rawStatus = attachments.first?[.status] as? Int,
+              SCFrameStatus(rawValue: rawStatus) == .complete,
+              let buffer = sampleBuffer.imageBuffer else { return }
+        let onFrame = self.onFrame
+        DispatchQueue.main.async { MainActor.assumeIsolated { onFrame(buffer) } }
+    }
+
+    func stream(_ stream: SCStream, didStopWithError error: Error) {
+        guard !stopped else { return }
+        let message = error.localizedDescription
+        DispatchQueue.main.async { MainActor.assumeIsolated { self.onError(message) } }
+    }
+}

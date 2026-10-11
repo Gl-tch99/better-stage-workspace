@@ -1,0 +1,123 @@
+import AppKit
+import WorkspaceCore
+
+/// Menu bar entry showing the current workspace and its layout; the menu holds the workspace
+/// overview, layout, recovery and configuration actions.
+@MainActor
+final class StatusMenu: NSObject, NSMenuDelegate {
+    private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+    private let coordinator: Coordinator
+    private let menu = NSMenu()
+
+    init(coordinator: Coordinator) {
+        self.coordinator = coordinator
+        super.init()
+        item.button?.imagePosition = .imageLeading
+        menu.delegate = self
+        item.menu = menu
+        coordinator.onChange = { [weak self] in self?.refreshTitle() }
+        refreshTitle()
+    }
+
+    /// "代码 · BSP" for the active workspace of the display with keyboard focus.
+    func refreshTitle() {
+        let state = coordinator.state
+        guard let button = item.button else { return }
+        guard let ws = state.operationDisplay.flatMap({ state.activeWorkspace[$0] }).flatMap(state.workspace) else {
+            button.image = NSImage(systemSymbolName: "square.stack.3d.up.fill", accessibilityDescription: "Better Stage")
+            button.title = ""
+            return
+        }
+        let symbol = ws.layout == .bsp ? "rectangle.split.2x1" : "square.on.square"
+        button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+        button.title = " \(ws.label) · \(ws.layout == .bsp ? "BSP" : "浮动")"
+        button.setAccessibilityLabel("Better Stage，当前工作区 \(ws.label)")
+    }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        let state = coordinator.state
+        let shortcuts = Dictionary(coordinator.config.hotkeys.map { ($0.command, $0.combo) }, uniquingKeysWith: { a, _ in a })
+
+        for display in state.displays {
+            if state.displays.count > 1 { menu.addItem(.sectionHeader(title: display.name)) }
+            for ws in state.workspaces(on: display.id).sorted(by: { $0.index < $1.index }) {
+                let count = ws.windowOrder.count
+                let title = "\(ws.index)  \(ws.name ?? "工作区")" + (count > 0 ? "  ·  \(count)" : "")
+                let entry = action(title) { [weak coordinator] in coordinator?.select(ws.id) }
+                entry.state = state.activeWorkspace[display.id] == ws.id ? .on : .off
+                if let combo = shortcuts[.switchTo(ws.id)] { entry.toolTip = combo.description }
+                menu.addItem(entry)
+            }
+        }
+
+        menu.addItem(.separator())
+        if let ws = state.operationDisplay.flatMap({ state.activeWorkspace[$0] }).flatMap(state.workspace) {
+            let toggle = action(ws.layout == .bsp ? "当前工作区改用浮动布局" : "当前工作区改用 BSP 平铺") { [weak coordinator] in
+                coordinator?.perform(.toggleLayout)
+            }
+            if let combo = shortcuts[.toggleLayout] { toggle.toolTip = combo.description }
+            menu.addItem(toggle)
+        }
+        let move = NSMenuItem(title: "将当前窗口移到", action: nil, keyEquivalent: "")
+        let moveMenu = NSMenu()
+        for ws in state.workspaces.sorted(by: { $0.index < $1.index }) {
+            moveMenu.addItem(action("\(ws.index)  \(ws.name ?? "工作区")") { [weak coordinator] in
+                coordinator?.perform(.moveWindow(ws.id))
+            })
+        }
+        move.submenu = moveMenu
+        move.isEnabled = state.focusedWindow != nil
+        menu.addItem(move)
+        if state.displays.count > 1 {
+            menu.addItem(action("将当前工作区移到下一显示器") { [weak coordinator] in
+                coordinator?.perform(.moveWorkspaceToNextDisplay)
+            })
+        }
+        // Quitting always puts parked windows back (see AppDelegate), so this is the explicit recovery path.
+        menu.addItem(action("恢复所有窗口并退出") { NSApp.terminate(nil) })
+
+        menu.addItem(.separator())
+        if coordinator.demo == nil {
+            if !Permissions.hasAccessibility {
+                menu.addItem(action("授予辅助功能权限…") { Permissions.openAccessibilitySettings() })
+            }
+            if !Permissions.hasScreenRecording {
+                menu.addItem(action("授予屏幕录制权限…") { Permissions.openScreenRecordingSettings() })
+            }
+        }
+        menu.addItem(action("打开配置文件") { ConfigStore.reveal() })
+        menu.addItem(action("重新加载配置") { [weak coordinator] in coordinator?.reloadConfig() })
+        if !coordinator.warnings.isEmpty {
+            let warnings = NSMenuItem(title: "配置提示（\(coordinator.warnings.count)）", action: nil, keyEquivalent: "")
+            let sub = NSMenu()
+            coordinator.warnings.forEach { sub.addItem(NSMenuItem(title: $0, action: nil, keyEquivalent: "")) }
+            warnings.submenu = sub
+            menu.addItem(warnings)
+        }
+        menu.addItem(.separator())
+        menu.addItem(NSMenuItem(title: "退出 Better Stage", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
+    }
+
+    private func action(_ title: String, _ handler: @escaping @MainActor () -> Void) -> NSMenuItem {
+        let item = ClosureMenuItem(title: title, handler: handler)
+        return item
+    }
+}
+
+private final class ClosureMenuItem: NSMenuItem {
+    private let handler: @MainActor () -> Void
+
+    init(title: String, handler: @escaping @MainActor () -> Void) {
+        self.handler = handler
+        super.init(title: title, action: #selector(run), keyEquivalent: "")
+        target = self
+    }
+
+    @available(*, unavailable)
+    required init(coder: NSCoder) { fatalError() }
+
+    @objc private func run() {
+        MainActor.assumeIsolated { handler() }
+    }
+}

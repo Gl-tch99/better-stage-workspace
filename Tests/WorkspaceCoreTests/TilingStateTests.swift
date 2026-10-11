@@ -1,0 +1,302 @@
+import CoreGraphics
+import Foundation
+import Testing
+@testable import WorkspaceCore
+
+private func window(_ id: UInt32, pid: Int32 = 100, bundle: String? = "com.example.editor", title: String? = nil,
+                    resizable: Bool = true, frame: CGRect = CGRect(x: 400, y: 100, width: 600, height: 400)) -> WindowDescriptor {
+    WindowDescriptor(id: WindowID(id), pid: pid, bundleID: bundle, frame: frame, title: title, isResizable: resizable)
+}
+
+private func w(_ n: UInt32) -> WindowID { WindowID(n) }
+
+/// Window area of the laptop: visible (0, 30, 1600, 970) minus the 212 pt strip and 12 pt outer gaps.
+private let area = CGRect(x: 236, y: 42, width: 1352, height: 946)
+/// Halves with the default 8 pt inner gap.
+private let leftHalf = CGRect(x: 236, y: 42, width: 672, height: 946)
+private let rightHalf = CGRect(x: 916, y: 42, width: 672, height: 946)
+
+/// "代码" active on the laptop with windows 1 (left) and 2 (right, focused).
+private func tiledPair(extra: String = "") throws -> WorkspaceState {
+    var state = try Fixtures.threeWorkspaces(extra: extra)
+    _ = state.noteFocusedDisplay(1)
+    _ = state.assignNewWindow(window(1), now: Fixtures.t0)
+    _ = state.noteFocus(w(1), now: Fixtures.t0)
+    _ = state.assignNewWindow(window(2), now: Fixtures.t0)
+    _ = state.noteFocus(w(2), now: Fixtures.t0)
+    return state
+}
+
+@Suite("Tiling")
+struct TilingTests {
+    @Test func newWindowsTileTheWindowArea() throws {
+        let state = try tiledPair()
+        #expect(state.workspace(state.id("代码"))?.layout == .bsp)
+        #expect(state.placedFrame(of: w(1)) == leftHalf)
+        #expect(state.placedFrame(of: w(2)) == rightHalf)
+        // The logical floating frame is kept for a later switch to free layout.
+        #expect(state.windows[w(1)]?.frame == CGRect(x: 400, y: 100, width: 600, height: 400))
+    }
+
+    @Test func closingATiledWindowGivesItsSpaceBack() throws {
+        var state = try tiledPair()
+        _ = state.removeWindow(w(2), now: Fixtures.t0)
+        #expect(state.placedFrame(of: w(1)) == area)
+        #expect(state.focusedWindow == w(1))
+    }
+
+    @Test func floatRulesAndFixedSizeWindowsFloatAboveTheTree() throws {
+        var state = try tiledPair(extra: #""floatRules": [ { "bundleId": "com.apple.systempreferences" }, { "bundleId": "com.example.chat", "title": "huddle" } ],"#)
+        let settings = CGRect(x: 600, y: 200, width: 500, height: 400)
+        _ = state.assignNewWindow(window(3, bundle: "com.apple.systempreferences", frame: settings), now: Fixtures.t0)
+        _ = state.assignNewWindow(window(4, bundle: "com.example.chat", title: "Team Huddle"), now: Fixtures.t0)
+        _ = state.assignNewWindow(window(5, bundle: "com.example.chat", title: "General"), now: Fixtures.t0)
+        _ = state.assignNewWindow(window(6, bundle: "com.example.calculator", resizable: false), now: Fixtures.t0)
+        #expect(state.windows[w(3)]?.isFloating == true)
+        #expect(state.placedFrame(of: w(3)) == settings)
+        #expect(state.windows[w(4)]?.isFloating == true)
+        #expect(state.windows[w(5)]?.isFloating == false)
+        #expect(state.windows[w(6)]?.isFloating == true)
+        #expect(state.workspace(state.id("代码"))?.tree.windows.sorted() == [w(1), w(2), w(5)])
+    }
+
+    @Test func workspacesCanStartInFreeLayout() throws {
+        let config = try Fixtures.config(#"{ "workspaces": [ { "name": "代码" }, { "name": "设计", "layout": "float" } ]}"#)
+        var state = WorkspaceState(config: config, displays: [Fixtures.laptop])
+        _ = state.switchTo(state.id("设计"), now: Fixtures.t0)
+        _ = state.assignNewWindow(window(1), now: Fixtures.t0)
+        #expect(state.workspace(state.id("设计"))?.layout == .float)
+        #expect(state.placedFrame(of: w(1)) == CGRect(x: 400, y: 100, width: 600, height: 400))
+    }
+
+    @Test func minimizedWindowsLeaveTheTreeAndComeBack() throws {
+        var state = try tiledPair()
+        state.setMinimized(w(2), true)
+        #expect(state.placedFrame(of: w(1)) == area)
+        state.setMinimized(w(2), false)
+        #expect(state.placedFrame(of: w(2)) != nil)
+        #expect(state.workspace(state.id("代码"))?.tree.windows.count == 2)
+    }
+
+    @Test func treesFollowTheirWorkspaceToAnotherDisplay() throws {
+        var state = try tiledPair()
+        _ = state.switchTo(state.workspaces[1].id, now: Fixtures.t0)
+        _ = state.switchTo(state.id("代码"), now: Fixtures.t0)
+        _ = state.perform(.moveWorkspaceToNextDisplay, now: Fixtures.t0)
+        let external = try #require(state.availableFrame(for: 2))
+        for id in [w(1), w(2)] {
+            #expect(external.contains(try #require(state.placedFrame(of: id))))
+        }
+    }
+}
+
+@Suite("Layout switching")
+struct LayoutSwitchingTests {
+    @Test func switchingToFreeLayoutKeepsWindowsWhereTheyAre() throws {
+        var state = try tiledPair()
+        let transition = state.perform(.toggleLayout, now: Fixtures.t0)
+        #expect(transition.layoutChanged)
+        #expect(state.workspace(state.id("代码"))?.layout == .float)
+        #expect(state.placedFrame(of: w(1)) == leftHalf)
+        #expect(state.placedFrame(of: w(2)) == rightHalf)
+    }
+
+    @Test func switchingBackRestoresTheTree() throws {
+        var state = try tiledPair()
+        _ = state.perform(.resize(.grow), now: Fixtures.t0)
+        let tiled = state.placedFrame(of: w(2))
+        _ = state.perform(.toggleLayout, now: Fixtures.t0)
+        _ = state.updateFrame(w(2), to: CGRect(x: 500, y: 300, width: 400, height: 300))
+        _ = state.perform(.toggleLayout, now: Fixtures.t0)
+        #expect(state.placedFrame(of: w(2)) == tiled)
+        // The free position is remembered for the next switch.
+        _ = state.perform(.toggleLayout, now: Fixtures.t0)
+        #expect(state.placedFrame(of: w(2)) == CGRect(x: 500, y: 300, width: 400, height: 300))
+    }
+
+    @Test func freeWindowsAreTiledLeftToRightWhenNoTreeExists() throws {
+        var state = try Fixtures.threeWorkspaces(layout: "float")
+        _ = state.noteFocusedDisplay(1)
+        _ = state.assignNewWindow(window(1, frame: CGRect(x: 900, y: 100, width: 500, height: 400)), now: Fixtures.t0)
+        _ = state.assignNewWindow(window(2, frame: CGRect(x: 300, y: 100, width: 500, height: 400)), now: Fixtures.t0)
+        _ = state.perform(.toggleLayout, now: Fixtures.t0)
+        #expect(state.placedFrame(of: w(2)) == leftHalf)
+        #expect(state.placedFrame(of: w(1)) == rightHalf)
+    }
+
+    @Test func aSingleWindowCanFloatAndReturn() throws {
+        var state = try tiledPair()
+        _ = state.perform(.toggleFloat, now: Fixtures.t0)
+        #expect(state.windows[w(2)]?.isFloating == true)
+        #expect(state.placedFrame(of: w(1)) == area)
+        let floating = try #require(state.placedFrame(of: w(2)))
+        #expect(area.contains(floating))
+        #expect(abs(floating.midX - rightHalf.midX) < 1 && abs(floating.midY - rightHalf.midY) < 1)
+        _ = state.perform(.toggleFloat, now: Fixtures.t0)
+        #expect(state.windows[w(2)]?.isFloating == false)
+        #expect(state.placedFrame(of: w(2)) == rightHalf)
+    }
+
+    @Test func toggleFloatDoesNothingInFreeLayout() throws {
+        var state = try tiledPair()
+        _ = state.perform(.toggleLayout, now: Fixtures.t0)
+        #expect(state.perform(.toggleFloat, now: Fixtures.t0) == .none)
+        #expect(state.windows[w(2)]?.isFloating == false)
+    }
+}
+
+@Suite("Tiling commands")
+struct TilingCommandTests {
+    @Test func focusMovesToTheNeighbour() throws {
+        var state = try tiledPair()
+        let transition = state.perform(.focus(.left), now: Fixtures.t0)
+        #expect(transition.focusWindow == w(1))
+        #expect(state.focusedWindow == w(1))
+        #expect(state.perform(.focus(.left), now: Fixtures.t0) == .none)
+    }
+
+    @Test func focusAlsoWorksInFreeLayout() throws {
+        var state = try tiledPair()
+        _ = state.perform(.toggleLayout, now: Fixtures.t0)
+        #expect(state.perform(.focus(.left), now: Fixtures.t0).focusWindow == w(1))
+    }
+
+    @Test func swapExchangesTheFocusedWindowWithItsNeighbour() throws {
+        var state = try tiledPair()
+        let transition = state.perform(.swap(.left), now: Fixtures.t0)
+        #expect(transition.layoutChanged)
+        #expect(state.placedFrame(of: w(2)) == leftHalf)
+        #expect(state.placedFrame(of: w(1)) == rightHalf)
+        #expect(state.focusedWindow == w(2))
+    }
+
+    @Test func resizeRotateAndBalance() throws {
+        var state = try tiledPair()
+        _ = state.perform(.resize(.grow), now: Fixtures.t0)
+        #expect(state.placedFrame(of: w(2))!.width > rightHalf.width)
+        _ = state.perform(.resize(.shrink), now: Fixtures.t0)
+        _ = state.perform(.resize(.shrink), now: Fixtures.t0)
+        #expect(state.placedFrame(of: w(2))!.width < rightHalf.width)
+        _ = state.perform(.balance, now: Fixtures.t0)
+        #expect(state.placedFrame(of: w(2)) == rightHalf)
+        _ = state.perform(.rotate, now: Fixtures.t0)
+        #expect(state.placedFrame(of: w(1)) == CGRect(x: 236, y: 42, width: 1352, height: 469))
+        #expect(state.placedFrame(of: w(2)) == CGRect(x: 236, y: 519, width: 1352, height: 469))
+    }
+
+    @Test func tilingCommandsIgnoreFloatingWindows() throws {
+        var state = try tiledPair()
+        _ = state.perform(.toggleFloat, now: Fixtures.t0)
+        #expect(state.perform(.swap(.left), now: Fixtures.t0) == .none)
+        #expect(state.perform(.resize(.grow), now: Fixtures.t0) == .none)
+        #expect(state.perform(.rotate, now: Fixtures.t0) == .none)
+    }
+}
+
+@Suite("Moving windows between tiled workspaces")
+struct TiledMoveTests {
+    @Test func movedWindowsLeaveTheSourceTreeAndSplitTheTarget() throws {
+        var state = try tiledPair()
+        let second = state.workspaces[1].id
+        _ = state.switchTo(second, now: Fixtures.t0)
+        _ = state.assignNewWindow(window(3), now: Fixtures.t0)
+        _ = state.switchTo(state.id("代码"), now: Fixtures.t0)
+        _ = state.noteFocus(w(2), now: Fixtures.t0.addingTimeInterval(1))
+        _ = state.perform(.moveWindow(second), now: Fixtures.t0.addingTimeInterval(1))
+        #expect(state.activeLabel(on: 1) == "代码")
+        #expect(state.placedFrame(of: w(1)) == area)
+        #expect(state.workspace(second)?.tree.windows == [w(3), w(2)])
+    }
+
+    @Test func moveAndFollowSwitchesToTheTargetAndFocusesTheWindow() throws {
+        var state = try tiledPair()
+        let second = state.workspaces[1].id
+        let transition = state.perform(.moveWindowAndFollow(second), now: Fixtures.t0)
+        #expect(state.activeLabel(on: 1) == "2")
+        #expect(state.focusedWindow == w(2))
+        #expect(transition.focusWindow == w(2))
+        #expect(state.placedFrame(of: w(2)) == area)
+    }
+
+    @Test func appRulesWithFollowSwitchToTheRoutedWorkspace() throws {
+        let config = try Fixtures.config("""
+        { "workspaces": [ { "name": "代码" }, { "name": "资料" } ],
+          "appRules": [ { "bundleId": "com.apple.dt.Xcode", "workspace": "资料", "follow": true },
+                        { "bundleId": "com.apple.Safari", "workspace": "资料" } ] }
+        """)
+        var state = WorkspaceState(config: config, displays: [Fixtures.laptop])
+        _ = state.assignNewWindow(window(1, bundle: "com.apple.Safari"), now: Fixtures.t0)
+        #expect(state.activeLabel(on: 1) == "代码")
+        let transition = state.assignNewWindow(window(2, bundle: "com.apple.dt.Xcode"), now: Fixtures.t0)
+        #expect(state.activeLabel(on: 1) == "资料")
+        #expect(transition.focusWindow == w(2))
+    }
+}
+
+@Suite("Mouse on tiled windows")
+struct TiledMouseTests {
+    @Test func droppingOnAnotherWindowSwapsThem() throws {
+        var state = try tiledPair()
+        let drop = state.dropTiledWindow(w(2), at: CGPoint(x: 400, y: 500))
+        #expect(drop == .swapped(with: w(1)))
+        #expect(state.placedFrame(of: w(2)) == leftHalf)
+    }
+
+    @Test func droppingOnTheGutterSnapsBack() throws {
+        var state = try tiledPair()
+        let drop = state.dropTiledWindow(w(2), at: CGPoint(x: 912, y: 500))
+        #expect(drop == .snappedBack)
+        #expect(state.placedFrame(of: w(2)) == rightHalf)
+    }
+
+    @Test func droppingOnAnotherDisplayJoinsItsActiveWorkspace() throws {
+        var state = try tiledPair()
+        let drop = state.dropTiledWindow(w(2), at: CGPoint(x: 2400, y: 500))
+        #expect(drop == .movedToDisplay(2))
+        #expect(state.label(ofWindow: w(2)) == "资料")
+        #expect(state.placedFrame(of: w(2)) == state.availableFrame(for: 2))
+        #expect(state.placedFrame(of: w(1)) == area)
+    }
+
+    @Test func resizingAnEdgeReflowsTheNeighbour() throws {
+        var state = try tiledPair()
+        let changed = state.resizeTiledWindow(w(1), to: CGRect(x: 236, y: 42, width: 800, height: 946))
+        #expect(changed)
+        #expect(abs(state.placedFrame(of: w(1))!.maxX - 1036) < 0.001)
+        #expect(abs(state.placedFrame(of: w(2))!.minX - 1044) < 0.001)
+    }
+
+    @Test func windowsThatRefuseTheirCellBecomeFloating() throws {
+        var state = try tiledPair()
+        let floated = state.floatWindowRefusingCell(w(2), actualSize: CGSize(width: 900, height: 500))
+        #expect(floated)
+        let frame = try #require(state.placedFrame(of: w(2)))
+        #expect(frame.size == CGSize(width: 900, height: 500))
+        #expect(state.windows[w(2)]?.isFloating == true)
+        #expect(state.placedFrame(of: w(1)) == area)
+    }
+}
+
+@Suite("Restoring layouts")
+struct RestoreLayoutTests {
+    @Test func savedTreesArePrunedAndMissingWindowsInserted() throws {
+        var state = try Fixtures.threeWorkspaces()
+        _ = state.noteFocusedDisplay(1)
+        for id in [UInt32(1), 2, 3] {
+            state.adoptExistingWindow(window(id, frame: CGRect(x: 300 + Int(id) * 100, y: 100, width: 400, height: 400)),
+                                      workspaceHint: nil)
+        }
+        // Saved: 3 | 99 (gone), 1 and 2 missing from the tree.
+        var saved = BSPTree()
+        let a = CGRect(x: 0, y: 0, width: 1000, height: 600)
+        saved.insert(w(3), splitting: nil, in: a, gap: 8)
+        saved.insert(w(99), splitting: w(3), in: a, gap: 8)
+        state.restoreLayout(of: state.id("代码"), mode: .bsp, tree: saved)
+        let tree = try #require(state.workspace(state.id("代码"))?.tree)
+        #expect(tree.windows.first == w(3))
+        #expect(Set(tree.windows) == [w(1), w(2), w(3)])
+
+        state.restoreLayout(of: state.id("代码"), mode: .float, tree: tree)
+        #expect(state.workspace(state.id("代码"))?.layout == .float)
+    }
+}

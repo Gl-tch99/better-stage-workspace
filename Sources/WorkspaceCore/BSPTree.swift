@@ -1,0 +1,279 @@
+import CoreGraphics
+
+/// `horizontal` places the two children side by side, `vertical` stacks them.
+public enum SplitAxis: String, Codable, Sendable {
+    case horizontal, vertical
+}
+
+public indirect enum BSPNode: Equatable, Sendable {
+    case leaf(WindowID)
+    /// `ratio` is the first child's share of the length left after the gap.
+    case split(SplitAxis, ratio: Double, BSPNode, BSPNode)
+}
+
+extension BSPNode: Codable {
+    private enum CodingKeys: String, CodingKey { case window, axis, ratio, first, second }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        if let window = try c.decodeIfPresent(WindowID.self, forKey: .window) {
+            self = .leaf(window)
+        } else {
+            self = .split(try c.decode(SplitAxis.self, forKey: .axis), ratio: try c.decode(Double.self, forKey: .ratio),
+                          try c.decode(BSPNode.self, forKey: .first), try c.decode(BSPNode.self, forKey: .second))
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .leaf(let window):
+            try c.encode(window, forKey: .window)
+        case .split(let axis, let ratio, let first, let second):
+            try c.encode(axis, forKey: .axis)
+            try c.encode(ratio, forKey: .ratio)
+            try c.encode(first, forKey: .first)
+            try c.encode(second, forKey: .second)
+        }
+    }
+}
+
+/// The tiled windows of one workspace as a binary space partitioning tree.
+///
+/// The tree stores structure and ratios only; frames are computed for whatever area the
+/// workspace currently has, so moving between displays or changing gaps never reshapes it.
+/// Internally a path addresses a node: `false` picks the first child, `true` the second.
+public struct BSPTree: Equatable, Sendable, Codable {
+    public static let ratioRange = 0.1...0.9
+
+    public private(set) var root: BSPNode?
+
+    public init(root: BSPNode? = nil) {
+        self.root = root
+    }
+
+    public var isEmpty: Bool { root == nil }
+
+    /// Leaves in order: first children before second children.
+    public var windows: [WindowID] { root.map(Self.leaves) ?? [] }
+
+    public func contains(_ id: WindowID) -> Bool { path(to: id) != nil }
+
+    public func frames(in area: CGRect, gap: CGFloat) -> [WindowID: CGRect] {
+        var frames: [WindowID: CGRect] = [:]
+        if let root { Self.layout(root, in: area, gap: gap, into: &frames) }
+        return frames
+    }
+
+    /// Splits `target`'s cell along its longer side, new window second. Without a usable target
+    /// the largest cell is split. Returns the window whose cell was split.
+    @discardableResult
+    public mutating func insert(_ id: WindowID, splitting target: WindowID?, in area: CGRect, gap: CGFloat) -> WindowID? {
+        guard let root else {
+            self.root = .leaf(id)
+            return nil
+        }
+        guard !contains(id) else { return nil }
+        let frames = frames(in: area, gap: gap)
+        let surface = { (id: WindowID) -> CGFloat in frames[id].map { $0.width * $0.height } ?? 0 }
+        guard let chosen = target.flatMap({ contains($0) ? $0 : nil }) ?? windows.max(by: { surface($0) < surface($1) }),
+              let path = path(to: chosen) else { return nil }
+        let cell = frames[chosen] ?? area
+        let axis: SplitAxis = cell.height > cell.width ? .vertical : .horizontal
+        self.root = Self.replacing(root, at: path[...], with: .split(axis, ratio: 0.5, .leaf(chosen), .leaf(id)))
+        return chosen
+    }
+
+    /// Removes a window; its sibling takes over the parent's cell.
+    public mutating func remove(_ id: WindowID) {
+        guard let root, let path = path(to: id) else { return }
+        guard let last = path.last else {
+            self.root = nil
+            return
+        }
+        let parent = path.dropLast()
+        guard case .split(_, _, let first, let second) = Self.node(root, at: parent) else { return }
+        self.root = Self.replacing(root, at: parent, with: last ? first : second)
+    }
+
+    public mutating func swap(_ a: WindowID, _ b: WindowID) {
+        guard let root, contains(a), contains(b) else { return }
+        self.root = Self.mapLeaves(root) { $0 == a ? b : $0 == b ? a : $0 }
+    }
+
+    /// Grows (positive delta) or shrinks the window's share of its parent split.
+    @discardableResult
+    public mutating func adjustRatio(of id: WindowID, by delta: Double) -> Bool {
+        guard let root, let path = path(to: id), let last = path.last else { return false }
+        let parent = path.dropLast()
+        guard case .split(let axis, let ratio, let first, let second) = Self.node(root, at: parent) else { return false }
+        let updated = Self.clampRatio(ratio + (last ? -delta : delta))
+        guard updated != ratio else { return false }
+        self.root = Self.replacing(root, at: parent, with: .split(axis, ratio: updated, first, second))
+        return true
+    }
+
+    /// Follows a window edge the user dragged: each moved edge updates the nearest split line
+    /// on that side of the window.
+    @discardableResult
+    public mutating func resize(_ id: WindowID, to frame: CGRect, in area: CGRect, gap: CGFloat) -> Bool {
+        guard let path = path(to: id), let current = frames(in: area, gap: gap)[id] else { return false }
+        let tolerance: CGFloat = 1
+        // Moved edge, split axis, whether the window lies in the second child, new split position.
+        let edges: [(Bool, SplitAxis, Bool, CGFloat)] = [
+            (abs(frame.maxX - current.maxX) > tolerance, .horizontal, false, frame.maxX),
+            (abs(frame.minX - current.minX) > tolerance, .horizontal, true, frame.minX),
+            (abs(frame.maxY - current.maxY) > tolerance, .vertical, false, frame.maxY),
+            (abs(frame.minY - current.minY) > tolerance, .vertical, true, frame.minY),
+        ]
+        var changed = false
+        for (moved, axis, inSecond, edge) in edges where moved {
+            for depth in stride(from: path.count - 1, through: 0, by: -1) where path[depth] == inSecond {
+                let prefix = path[..<depth]
+                guard let root, case .split(let nodeAxis, let ratio, let first, let second) = Self.node(root, at: prefix),
+                      nodeAxis == axis else { continue }
+                let cell = Self.rect(at: prefix, in: root, area: area, gap: gap)
+                let length = (axis == .horizontal ? cell.width : cell.height) - gap
+                guard length > 0 else { break }
+                let origin = axis == .horizontal ? cell.minX : cell.minY
+                let updated = Self.clampRatio(Double((inSecond ? edge - gap - origin : edge - origin) / length))
+                if updated != ratio {
+                    self.root = Self.replacing(root, at: prefix, with: .split(axis, ratio: updated, first, second))
+                    changed = true
+                }
+                break
+            }
+        }
+        return changed
+    }
+
+    /// Turns the subtree containing the window and its sibling 90° clockwise.
+    @discardableResult
+    public mutating func rotate(around id: WindowID) -> Bool {
+        guard let root, let path = path(to: id), !path.isEmpty else { return false }
+        let parent = path.dropLast()
+        self.root = Self.replacing(root, at: parent, with: Self.rotated(Self.node(root, at: parent)))
+        return true
+    }
+
+    public mutating func balance() {
+        root = root.map(Self.balanced)
+    }
+
+    /// Drops leaves that are not in `ids`, collapsing their splits.
+    public mutating func prune(keeping ids: Set<WindowID>) {
+        root = root.flatMap { Self.pruned($0, keeping: ids) }
+    }
+
+    // MARK: Helpers
+
+    private static func clampRatio(_ ratio: Double) -> Double {
+        min(max(ratio, ratioRange.lowerBound), ratioRange.upperBound)
+    }
+
+    private func path(to id: WindowID) -> [Bool]? {
+        root.flatMap { Self.path(to: id, in: $0) }
+    }
+
+    private static func path(to id: WindowID, in node: BSPNode) -> [Bool]? {
+        switch node {
+        case .leaf(let window):
+            return window == id ? [] : nil
+        case .split(_, _, let first, let second):
+            if let p = path(to: id, in: first) { return [false] + p }
+            if let p = path(to: id, in: second) { return [true] + p }
+            return nil
+        }
+    }
+
+    private static func node(_ node: BSPNode, at path: ArraySlice<Bool>) -> BSPNode {
+        guard let step = path.first, case .split(_, _, let first, let second) = node else { return node }
+        return self.node(step ? second : first, at: path.dropFirst())
+    }
+
+    private static func replacing(_ node: BSPNode, at path: ArraySlice<Bool>, with replacement: BSPNode) -> BSPNode {
+        guard let step = path.first, case .split(let axis, let ratio, let first, let second) = node else { return replacement }
+        let rest = path.dropFirst()
+        return step
+            ? .split(axis, ratio: ratio, first, replacing(second, at: rest, with: replacement))
+            : .split(axis, ratio: ratio, replacing(first, at: rest, with: replacement), second)
+    }
+
+    private static func divide(_ r: CGRect, _ axis: SplitAxis, _ ratio: Double, _ gap: CGFloat) -> (CGRect, CGRect) {
+        switch axis {
+        case .horizontal:
+            let w = max(0, (r.width - gap) * CGFloat(ratio))
+            return (CGRect(x: r.minX, y: r.minY, width: w, height: r.height),
+                    CGRect(x: r.minX + w + gap, y: r.minY, width: max(0, r.width - w - gap), height: r.height))
+        case .vertical:
+            let h = max(0, (r.height - gap) * CGFloat(ratio))
+            return (CGRect(x: r.minX, y: r.minY, width: r.width, height: h),
+                    CGRect(x: r.minX, y: r.minY + h + gap, width: r.width, height: max(0, r.height - h - gap)))
+        }
+    }
+
+    private static func layout(_ node: BSPNode, in r: CGRect, gap: CGFloat, into frames: inout [WindowID: CGRect]) {
+        switch node {
+        case .leaf(let window):
+            frames[window] = r
+        case .split(let axis, let ratio, let first, let second):
+            let (a, b) = divide(r, axis, ratio, gap)
+            layout(first, in: a, gap: gap, into: &frames)
+            layout(second, in: b, gap: gap, into: &frames)
+        }
+    }
+
+    private static func rect(at path: ArraySlice<Bool>, in root: BSPNode, area: CGRect, gap: CGFloat) -> CGRect {
+        var node = root
+        var r = area
+        for step in path {
+            guard case .split(let axis, let ratio, let first, let second) = node else { break }
+            let (a, b) = divide(r, axis, ratio, gap)
+            node = step ? second : first
+            r = step ? b : a
+        }
+        return r
+    }
+
+    private static func leaves(_ node: BSPNode) -> [WindowID] {
+        switch node {
+        case .leaf(let window): [window]
+        case .split(_, _, let first, let second): leaves(first) + leaves(second)
+        }
+    }
+
+    private static func mapLeaves(_ node: BSPNode, _ transform: (WindowID) -> WindowID) -> BSPNode {
+        switch node {
+        case .leaf(let window): .leaf(transform(window))
+        case .split(let axis, let ratio, let first, let second):
+            .split(axis, ratio: ratio, mapLeaves(first, transform), mapLeaves(second, transform))
+        }
+    }
+
+    private static func rotated(_ node: BSPNode) -> BSPNode {
+        guard case .split(let axis, let ratio, let first, let second) = node else { return node }
+        switch axis {
+        case .horizontal: return .split(.vertical, ratio: ratio, rotated(first), rotated(second))
+        case .vertical: return .split(.horizontal, ratio: 1 - ratio, rotated(second), rotated(first))
+        }
+    }
+
+    private static func balanced(_ node: BSPNode) -> BSPNode {
+        guard case .split(let axis, _, let first, let second) = node else { return node }
+        return .split(axis, ratio: 0.5, balanced(first), balanced(second))
+    }
+
+    private static func pruned(_ node: BSPNode, keeping ids: Set<WindowID>) -> BSPNode? {
+        switch node {
+        case .leaf(let window):
+            return ids.contains(window) ? node : nil
+        case .split(let axis, let ratio, let first, let second):
+            switch (pruned(first, keeping: ids), pruned(second, keeping: ids)) {
+            case let (a?, b?): return .split(axis, ratio: ratio, a, b)
+            case let (a?, nil): return a
+            case let (nil, b?): return b
+            case (nil, nil): return nil
+            }
+        }
+    }
+}

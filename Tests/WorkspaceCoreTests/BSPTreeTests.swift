@@ -1,0 +1,165 @@
+import CoreGraphics
+import Foundation
+import Testing
+@testable import WorkspaceCore
+
+private let area = CGRect(x: 0, y: 0, width: 1000, height: 600)
+private let gap: CGFloat = 10
+private func w(_ n: UInt32) -> WindowID { WindowID(n) }
+
+/// 1 on the left, 2 above 3 on the right.
+private func threeWindowTree() -> BSPTree {
+    var tree = BSPTree()
+    tree.insert(w(1), splitting: nil, in: area, gap: gap)
+    tree.insert(w(2), splitting: w(1), in: area, gap: gap)
+    tree.insert(w(3), splitting: w(2), in: area, gap: gap)
+    return tree
+}
+
+@Suite("BSP tree")
+struct BSPTreeTests {
+    @Test func theFirstWindowFillsTheArea() {
+        var tree = BSPTree()
+        tree.insert(w(1), splitting: nil, in: area, gap: gap)
+        #expect(tree.frames(in: area, gap: gap) == [w(1): area])
+    }
+
+    @Test func newWindowsSplitTheTargetAlongItsLongerSide() {
+        let frames = threeWindowTree().frames(in: area, gap: gap)
+        #expect(frames[w(1)] == CGRect(x: 0, y: 0, width: 495, height: 600))
+        #expect(frames[w(2)] == CGRect(x: 505, y: 0, width: 495, height: 295))
+        #expect(frames[w(3)] == CGRect(x: 505, y: 305, width: 495, height: 295))
+    }
+
+    @Test func withoutATargetTheLargestCellIsSplit() {
+        var tree = threeWindowTree()
+        let split = tree.insert(w(4), splitting: nil, in: area, gap: gap)
+        #expect(split == w(1))
+        let frames = tree.frames(in: area, gap: gap)
+        #expect(frames[w(1)] == CGRect(x: 0, y: 0, width: 495, height: 295))
+        #expect(frames[w(4)] == CGRect(x: 0, y: 305, width: 495, height: 295))
+    }
+
+    @Test func removingAWindowGivesItsSpaceToTheSibling() {
+        var tree = threeWindowTree()
+        tree.remove(w(2))
+        let frames = tree.frames(in: area, gap: gap)
+        #expect(frames[w(3)] == CGRect(x: 505, y: 0, width: 495, height: 600))
+        #expect(tree.windows == [w(1), w(3)])
+        tree.remove(w(1))
+        tree.remove(w(3))
+        #expect(tree.isEmpty)
+    }
+
+    @Test func swappingExchangesCells() {
+        var tree = threeWindowTree()
+        let before = tree.frames(in: area, gap: gap)
+        tree.swap(w(1), w(3))
+        let after = tree.frames(in: area, gap: gap)
+        #expect(after[w(1)] == before[w(3)])
+        #expect(after[w(3)] == before[w(1)])
+    }
+
+    @Test func adjustingTheRatioGrowsTheGivenWindowAndStaysInRange() {
+        var tree = BSPTree()
+        tree.insert(w(1), splitting: nil, in: area, gap: gap)
+        tree.insert(w(2), splitting: w(1), in: area, gap: gap)
+        let grew = tree.adjustRatio(of: w(2), by: 0.05)
+        #expect(grew)
+        #expect(tree.frames(in: area, gap: gap)[w(2)]!.width > 495)
+        for _ in 0..<40 { tree.adjustRatio(of: w(2), by: 0.05) }
+        let width = tree.frames(in: area, gap: gap)[w(2)]!.width
+        #expect(abs(width - 990 * BSPTree.ratioRange.upperBound) < 0.001)
+
+        var single = BSPTree()
+        single.insert(w(1), splitting: nil, in: area, gap: gap)
+        let singleChanged = single.adjustRatio(of: w(1), by: 0.05)
+        #expect(!singleChanged)
+    }
+
+    @Test func draggingAnEdgeMovesTheMatchingSplitLine() {
+        var tree = threeWindowTree()
+        // Right edge of window 1 dragged to x = 600.
+        let movedRight = tree.resize(w(1), to: CGRect(x: 0, y: 0, width: 600, height: 600), in: area, gap: gap)
+        #expect(movedRight)
+        var frames = tree.frames(in: area, gap: gap)
+        #expect(abs(frames[w(1)]!.maxX - 600) < 0.001)
+        #expect(abs(frames[w(2)]!.minX - 610) < 0.001)
+        // Bottom edge of window 2 dragged to y = 200 changes only the vertical split.
+        let two = frames[w(2)]!
+        let movedBottom = tree.resize(w(2), to: CGRect(x: two.minX, y: 0, width: two.width, height: 200), in: area, gap: gap)
+        #expect(movedBottom)
+        frames = tree.frames(in: area, gap: gap)
+        #expect(abs(frames[w(2)]!.maxY - 200) < 0.001)
+        #expect(abs(frames[w(3)]!.minY - 210) < 0.001)
+        #expect(abs(frames[w(1)]!.maxX - 600) < 0.001)
+        // Left edge of window 3 dragged to x = 400 moves the outer split again.
+        let three = frames[w(3)]!
+        let movedLeft = tree.resize(w(3), to: CGRect(x: 400, y: three.minY, width: three.maxX - 400, height: three.height), in: area, gap: gap)
+        #expect(movedLeft)
+        #expect(abs(tree.frames(in: area, gap: gap)[w(1)]!.maxX - 390) < 0.001)
+    }
+
+    @Test func rotatingTurnsTheSubtreeClockwise() {
+        var tree = BSPTree()
+        tree.insert(w(1), splitting: nil, in: area, gap: gap)
+        tree.insert(w(2), splitting: w(1), in: area, gap: gap)
+        let rotatedOnce = tree.rotate(around: w(1))
+        #expect(rotatedOnce)
+        var frames = tree.frames(in: area, gap: gap)
+        #expect(frames[w(1)] == CGRect(x: 0, y: 0, width: 1000, height: 295))
+        #expect(frames[w(2)] == CGRect(x: 0, y: 305, width: 1000, height: 295))
+        let rotatedTwice = tree.rotate(around: w(1))
+        #expect(rotatedTwice)
+        frames = tree.frames(in: area, gap: gap)
+        #expect(frames[w(2)] == CGRect(x: 0, y: 0, width: 495, height: 600))
+        #expect(frames[w(1)] == CGRect(x: 505, y: 0, width: 495, height: 600))
+    }
+
+    @Test func balancingResetsEverySplit() {
+        var tree = threeWindowTree()
+        tree.adjustRatio(of: w(1), by: 0.2)
+        tree.adjustRatio(of: w(3), by: 0.2)
+        tree.balance()
+        #expect(tree.frames(in: area, gap: gap) == threeWindowTree().frames(in: area, gap: gap))
+    }
+
+    @Test func pruningDropsUnknownWindowsAndCollapsesTheirSplits() {
+        var tree = threeWindowTree()
+        tree.prune(keeping: [w(1), w(3)])
+        #expect(tree.windows == [w(1), w(3)])
+        #expect(tree.frames(in: area, gap: gap)[w(3)] == CGRect(x: 505, y: 0, width: 495, height: 600))
+    }
+
+    @Test func treesSurviveAJSONRoundTrip() throws {
+        var tree = threeWindowTree()
+        tree.adjustRatio(of: w(1), by: 0.1)
+        let data = try JSONEncoder().encode(tree)
+        #expect(try JSONDecoder().decode(BSPTree.self, from: data) == tree)
+    }
+
+    @Test func zeroGapTilesEdgeToEdge() {
+        var tree = BSPTree()
+        tree.insert(w(1), splitting: nil, in: area, gap: 0)
+        tree.insert(w(2), splitting: w(1), in: area, gap: 0)
+        let frames = tree.frames(in: area, gap: 0)
+        #expect(frames[w(1)]!.maxX == frames[w(2)]!.minX)
+    }
+}
+
+@Suite("Directional neighbours")
+struct NeighbourTests {
+    let frames: [WindowID: CGRect] = [
+        WindowID(1): CGRect(x: 0, y: 0, width: 495, height: 600),
+        WindowID(2): CGRect(x: 505, y: 0, width: 495, height: 295),
+        WindowID(3): CGRect(x: 505, y: 305, width: 495, height: 295),
+    ]
+
+    @Test func picksTheClosestWindowInTheDirection() {
+        #expect(FrameMath.neighbor(of: WindowID(1), in: frames, toward: .right) == WindowID(2))
+        #expect(FrameMath.neighbor(of: WindowID(3), in: frames, toward: .left) == WindowID(1))
+        #expect(FrameMath.neighbor(of: WindowID(3), in: frames, toward: .up) == WindowID(2))
+        #expect(FrameMath.neighbor(of: WindowID(2), in: frames, toward: .down) == WindowID(3))
+        #expect(FrameMath.neighbor(of: WindowID(1), in: frames, toward: .left) == nil)
+    }
+}
