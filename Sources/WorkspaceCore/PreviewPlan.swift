@@ -22,7 +22,7 @@ public struct PreviewPlan: Equatable, Sendable {
         var plan = PreviewPlan()
         for ws in state.workspaces where visibleCards.contains(ws.id) {
             let onScreen = state.isActive(ws.id)
-            for id in ws.windowOrder where state.windows[id]?.isMinimized == false {
+            for id in ws.windowOrder where state.windows[id]?.isSuspended == false {
                 if state.strip.livePreview, !onScreen {
                     plan.live.insert(id)
                 } else if !current.contains(id) {

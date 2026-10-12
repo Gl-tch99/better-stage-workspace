@@ -110,15 +110,15 @@ public struct WorkspaceState: Sendable {
         return frames
     }
 
-    /// Back-to-front stacking for previews. Minimized windows go behind everything: they have no
-    /// cell and show only a last frame or icon, which must not cover live content. Tiled windows
-    /// come next, floating ones last, each group oldest focus first.
+    /// Back-to-front stacking for previews. Suspended (minimized, hidden or full-screen) windows go
+    /// behind everything: they have no cell and show only a last frame or icon, which must not cover
+    /// live content. Tiled windows come next, floating ones last, each group oldest focus first.
     public func previewOrder(of workspace: WorkspaceID) -> [WindowID] {
         guard let ws = self.workspace(workspace) else { return [] }
         let backToFront = Array(ws.windowOrder.reversed())
-        let minimized = backToFront.filter { windows[$0]?.isMinimized == true }
-        let shown = backToFront.filter { windows[$0]?.isMinimized == false }
-        return minimized + shown.filter(isTiled) + shown.filter { !isTiled($0) }
+        let suspended = backToFront.filter { windows[$0]?.isSuspended == true }
+        let shown = backToFront.filter { windows[$0]?.isSuspended == false }
+        return suspended + shown.filter(isTiled) + shown.filter { !isTiled($0) }
     }
 
     /// Windows to dim: on each display, those of apps other than the one in front there — the
@@ -129,7 +129,7 @@ public struct WorkspaceState: Sendable {
         var result: Set<WindowID> = []
         for (display, active) in activeWorkspace {
             guard let ws = workspace(active) else { continue }
-            let shown = ws.windowOrder.filter { windows[$0]?.isMinimized == false }
+            let shown = ws.windowOrder.filter { windows[$0]?.isSuspended == false }
             let keep = display == focusedDisplay ? focusedPID : shown.first.flatMap { windows[$0]?.pid }
             result.formUnion(shown.filter { windows[$0]?.pid != keep })
         }
@@ -210,7 +210,7 @@ public struct WorkspaceState: Sendable {
             programmaticUntil = now.addingTimeInterval(Self.echoWindow)
         }
         focusedDisplay = d
-        let target = ws.windowOrder.first { windows[$0]?.isMinimized == false }
+        let target = ws.windowOrder.first { windows[$0]?.isSuspended == false }
         if let target { focusedWindow = target }
         return Transition(layoutChanged: changed, focusWindow: target, focusDisplay: d)
     }
@@ -242,7 +242,7 @@ public struct WorkspaceState: Sendable {
         }
         echoUntil[id] = now.addingTimeInterval(Self.echoWindow)
 
-        let next = workspace(source)?.windowOrder.first { windows[$0]?.isMinimized == false }
+        let next = workspace(source)?.windowOrder.first { windows[$0]?.isSuspended == false }
         focusedWindow = next
         return Transition(layoutChanged: true, focusWindow: next, focusDisplay: sourceDisplay)
     }
@@ -310,7 +310,7 @@ public struct WorkspaceState: Sendable {
         // Routed away: keep the user here and hand focus back to the current workspace.
         echoUntil[descriptor.id] = now.addingTimeInterval(Self.echoWindow)
         let back = operationDisplay.flatMap { activeWorkspace[$0] }.flatMap { workspace($0) }?
-            .windowOrder.first { windows[$0]?.isMinimized == false }
+            .windowOrder.first { windows[$0]?.isSuspended == false }
         return Transition(layoutChanged: true, focusWindow: back)
     }
 
@@ -338,7 +338,7 @@ public struct WorkspaceState: Sendable {
         guard focusedWindow == id else { return .none }
         focusedWindow = nil
         let next = isActive(window.workspace)
-            ? workspace(window.workspace)?.windowOrder.first { windows[$0]?.isMinimized == false }
+            ? workspace(window.workspace)?.windowOrder.first { windows[$0]?.isSuspended == false }
             : nil
         focusedWindow = next
         return Transition(layoutChanged: false, focusWindow: next)
@@ -374,9 +374,25 @@ public struct WorkspaceState: Sendable {
 
     /// Minimized windows leave the tree and are inserted again when restored.
     public mutating func setMinimized(_ id: WindowID, _ minimized: Bool) {
-        guard let window = windows[id] else { return }
+        guard windows[id] != nil else { return }
         windows[id]?.isMinimized = minimized
-        if minimized { untile(id, from: window.workspace) } else { tile(id) }
+        retile(id)
+    }
+
+    /// Windows of a hidden app (⌘H) leave the tree like minimized ones and are inserted again
+    /// when the app is shown, instead of leaving empty cells behind.
+    public mutating func setAppHidden(pid: Int32, _ hidden: Bool) {
+        for id in windows.keys.sorted() where windows[id]?.pid == pid {
+            windows[id]?.isAppHidden = hidden
+            retile(id)
+        }
+    }
+
+    /// Native full screen takes a window to a Space of its own; its cell is given back meanwhile.
+    public mutating func setFullscreen(_ id: WindowID, _ fullscreen: Bool) {
+        guard windows[id] != nil else { return }
+        windows[id]?.isFullscreen = fullscreen
+        retile(id)
     }
 
     /// Records a user move/resize of a visible window. Returns the corrected frame when the window
@@ -450,7 +466,7 @@ public struct WorkspaceState: Sendable {
     /// Moves keyboard focus to the nearest window in a direction, in either layout.
     public mutating func focus(_ direction: Direction) -> Transition {
         guard let wsID = operationWorkspace, let ws = workspace(wsID) else { return .none }
-        let frames = placedFrames(in: wsID).filter { windows[$0.key]?.isMinimized == false }
+        let frames = placedFrames(in: wsID).filter { windows[$0.key]?.isSuspended == false }
         let target: WindowID?
         if let current = focusedWindow, frames[current] != nil {
             target = FrameMath.neighbor(of: current, in: frames, toward: direction, recentFirst: ws.windowOrder)
@@ -523,6 +539,16 @@ public struct WorkspaceState: Sendable {
         let gap = CGFloat(layout.innerGap)
         var changed = false
         modify(window.workspace) { changed = $0.tree.resize(id, to: frame, in: area, gap: gap) }
+        return changed
+    }
+
+    /// The user is dragging these edges of a tiled window; only their split lines follow, so an
+    /// edge the window never quite filled (character grid) does not move its neighbours.
+    public mutating func resizeTiledWindow(_ id: WindowID, to frame: CGRect, edges: Set<Direction>) -> Bool {
+        guard let window = windows[id], isTiled(id), let area = area(of: window.workspace) else { return false }
+        let gap = CGFloat(layout.innerGap)
+        var changed = false
+        modify(window.workspace) { changed = $0.tree.resize(id, edges: edges, to: frame, in: area, gap: gap) }
         return changed
     }
 
@@ -653,7 +679,13 @@ public struct WorkspaceState: Sendable {
     /// Whether the window belongs in a BSP tree right now.
     private func wantsTile(_ id: WindowID) -> Bool {
         guard let window = windows[id] else { return false }
-        return !window.isFloating && !window.isMinimized
+        return !window.isFloating && !window.isSuspended
+    }
+
+    /// Puts the window into its tree or takes it out, after one of the reasons changed.
+    private mutating func retile(_ id: WindowID) {
+        guard let window = windows[id] else { return }
+        if wantsTile(id) { tile(id) } else { untile(id, from: window.workspace) }
     }
 
     /// Adds the window to its BSP workspace's tree, splitting the most recently focused tiled window.

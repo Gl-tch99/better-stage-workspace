@@ -108,10 +108,18 @@ public struct ManagedWindow: Equatable, Sendable {
     /// Tiled windows are placed by their workspace's tree instead; see `WorkspaceState.placedFrame(of:)`.
     public internal(set) var frame: CGRect
     public internal(set) var isMinimized = false
+    /// The owning app is hidden (⌘H).
+    public internal(set) var isAppHidden = false
+    /// In native full screen, on a Space of its own.
+    public internal(set) var isFullscreen = false
     /// Floats above the tree of a BSP workspace (float rule, fixed size or `toggle-float`).
     public internal(set) var isFloating = false
     /// False until `frame` is a position the user saw in free layout; leaving BSP then keeps the tiled position.
     public internal(set) var hasFloatFrame = false
+
+    /// Minimized, hidden with its app or in native full screen: not shown in its workspace and
+    /// out of its tree, so no empty cell stays behind.
+    public var isSuspended: Bool { isMinimized || isAppHidden || isFullscreen }
 }
 
 public enum Command: Hashable, Sendable {

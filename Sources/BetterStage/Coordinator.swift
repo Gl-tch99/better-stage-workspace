@@ -12,15 +12,11 @@ protocol FrameSource: AnyObject {
 extension WindowCaptureService: FrameSource {}
 
 /// Glue between the pure workspace model and the system: window events in, window placement,
-/// focus, previews and strips out. Tiled windows are placed by their workspace's BSP tree; the
-/// user's drags and edge resizes on them are translated back into tree operations.
+/// focus, previews and strips out. Tiled windows are placed by their workspace's BSP tree and
+/// kept there by the placement supervisor; the user's drags and edge resizes on them are
+/// translated back into tree operations.
 @MainActor
 final class Coordinator: WindowTrackerDelegate {
-    private enum Placement: Equatable {
-        case shown(CGRect)
-        case parked(CGPoint)
-    }
-
     private(set) var state: WorkspaceState
     private(set) var config: ResolvedConfig
     private(set) var warnings: [String] = []
@@ -29,26 +25,29 @@ final class Coordinator: WindowTrackerDelegate {
     let hub = PreviewHub()
     private let frames: FrameSource
     private let tracker = WindowTracker()
-    private let placer = WindowPlacer()
+    private let supervisor = PlacementSupervisor(placer: WindowPlacer())
     private let hotkeys = HotkeyCenter()
     private let dimmer = Dimmer()
     private let recovery = RecoveryStore.standard
     private var strips: [DisplayID: StripController] = [:]
-    private var placements: [WindowID: Placement] = [:]
-    /// Windows with placer operations still running; their frame notifications are our own echoes.
-    private var inFlight: Set<WindowID> = []
     private var pendingFrames: [WindowID: DispatchWorkItem] = [:]
-    /// Windows we just placed and when; the next settle checks whether the app accepted the frame.
-    private var justPlaced: [WindowID: Date] = [:]
-    /// Free windows whose frame changed while the mouse button was down: moved or resized by the user.
+    /// Free windows the user moved or resized: their frame changed while the pointer held them.
     private var userTouched: Set<WindowID> = []
+    /// Where the left button went down, in AX coordinates, while it is down. A window whose frame
+    /// changes meanwhile is the user's to move only if the button went down on it.
+    private var mouseDownPoint: CGPoint?
+    private var mouseMonitor: Any?
+    /// How far outside a window its resize handles reach.
+    private static let grabReach: CGFloat = 10
     /// A tiled window the user is dragging, by its title bar or an edge.
     private struct Interaction {
         let window: WindowID
-        /// Its cell when the drag began.
+        /// Where it was when the drag began.
         let start: CGRect
         var lastFrame: CGRect
         var resized = false
+        /// Edges the pointer moved so far; only their split lines follow.
+        var edges: Set<Direction> = []
     }
     private var interaction: Interaction?
     private var interactionTimer: Timer?
@@ -94,6 +93,11 @@ final class Coordinator: WindowTrackerDelegate {
     func start() {
         applyTheme()
         registerHotkeys()
+        supervisor.displays = { [weak self] in self?.state.displays.map(\.frame) ?? [] }
+        supervisor.onRefusal = { [weak self] id, size in self?.windowRefusedCell(id, size: size) }
+        // Free windows: see what the app made of the frame, as after the user moved them.
+        supervisor.onPlaced = { [weak self] ids in ids.forEach { self?.scheduleSettle($0, after: 0.12) } }
+        supervisor.onSettled = { [weak self] in self?.updateDimming() }
         hub.onStatusChange = { [weak self] _, _ in self?.scheduleUIRefresh() }
         hub.onFrame = { [weak self] id in self?.outdatedPreviews.remove(id) }
         NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification,
@@ -132,6 +136,10 @@ final class Coordinator: WindowTrackerDelegate {
                 }
             }
             if !Permissions.hasScreenRecording { Permissions.requestScreenRecording() }
+            mouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .leftMouseUp]) { [weak self] event in
+                let down = event.type == .leftMouseDown
+                MainActor.assumeIsolated { self?.mouseButton(down: down) }
+            }
         }
         refreshUI(animated: false)
     }
@@ -147,19 +155,28 @@ final class Coordinator: WindowTrackerDelegate {
 
     /// Brings every parked window back on screen. Used on quit and from the menu.
     func restoreAllWindows() {
-        var ops: [WindowPlacer.Operation] = []
-        for (id, window) in state.windows where !window.isMinimized {
-            guard case .parked = placements[id], let element = tracker.element(for: id) else { continue }
+        let displayFrames = state.displays.map(\.frame)
+        var requests: [PlacementSupervisor.Request] = []
+        for (id, window) in state.windows where !window.isMinimized && !window.isFullscreen {
+            guard let element = tracker.element(for: id) else { continue }
+            switch supervisor.target(of: id) {
+            case .shown: continue
+            case .parked: break
+            case nil:
+                // Not placed since its app was hidden: back only if it was parked before.
+                guard let frame = element.frame, ParkingGeometry.looksParked(frame, displays: displayFrames) else { continue }
+            }
             let frame = state.placedFrame(of: id) ?? window.frame
-            ops.append(.init(id: id, pid: window.pid, element: element, action: .show(frame)))
-            placements[id] = .shown(frame)
+            requests.append(.init(id: id, pid: window.pid, element: element, target: .shown(frame), followup: .none))
         }
-        placer.applyNow(ops)
+        supervisor.applyNow(requests)
         // Kept so the next launch restores membership and BSP layouts of windows that stay open.
         if demo == nil { recovery.save(state) }
     }
 
     func shutdown() {
+        if let mouseMonitor { NSEvent.removeMonitor(mouseMonitor) }
+        mouseMonitor = nil
         configWatcher?.stop()
         dimmer.removeAll()
         restoreAllWindows()
@@ -184,6 +201,8 @@ final class Coordinator: WindowTrackerDelegate {
                     WindowDescriptor(id: id, pid: window.pid, bundleID: window.bundleID, frame: window.frame),
                     workspaceHint: hint, floating: window.isFloating, hasFloatFrame: window.hasFloatFrame)
                 fresh.setMinimized(id, window.isMinimized)
+                fresh.setFullscreen(id, window.isFullscreen)
+                if window.isAppHidden { fresh.setAppHidden(pid: window.pid, true) }
             }
             if let hint { fresh.restoreLayout(of: hint, mode: ws.layout, tree: ws.tree) }
         }
@@ -275,29 +294,25 @@ final class Coordinator: WindowTrackerDelegate {
 
     // MARK: Window placement
 
+    /// Asks the supervisor for every window's place: its cell or free frame when its workspace is
+    /// on screen, a parking spot otherwise. Windows already there are left alone.
     private func reconcileWindows(focus: WindowID?) {
         let displayFrames = state.displays.map(\.frame)
-        var ops: [WindowPlacer.Operation] = []
+        var requests: [PlacementSupervisor.Request] = []
         var framesByWorkspace: [WorkspaceID: [WindowID: CGRect]] = [:]
-        for (id, window) in state.windows where !window.isMinimized {
+        // Suspended windows are placed again once they return; the pointer owns a dragged window.
+        for (id, window) in state.windows where !window.isSuspended && id != interaction?.window {
             guard let element = tracker.element(for: id) else { continue }
             let frames = framesByWorkspace[window.workspace] ?? state.placedFrames(in: window.workspace)
             framesByWorkspace[window.workspace] = frames
             let frame = frames[id] ?? window.frame
-            let desired: Placement
             if state.isVisible(id) {
-                desired = .shown(frame)
+                requests.append(.init(id: id, pid: window.pid, element: element, target: .shown(frame),
+                                      followup: state.isTiled(id) ? .check : .report))
             } else {
                 let display = state.displayOf(workspace: window.workspace)?.frame ?? displayFrames.first ?? .zero
-                desired = .parked(ParkingGeometry.parkedOrigin(windowSize: frame.size, display: display,
-                                                               allDisplays: displayFrames))
-            }
-            guard placements[id] != desired else { continue }
-            placements[id] = desired
-            pendingFrames.removeValue(forKey: id)?.cancel()
-            switch desired {
-            case .shown(let frame): ops.append(.init(id: id, pid: window.pid, element: element, action: .show(frame)))
-            case .parked(let origin): ops.append(.init(id: id, pid: window.pid, element: element, action: .park(origin)))
+                let origin = ParkingGeometry.parkedOrigin(windowSize: frame.size, display: display, allDisplays: displayFrames)
+                requests.append(.init(id: id, pid: window.pid, element: element, target: .parked(origin), followup: .check))
             }
         }
         var focusTarget: WindowPlacer.Focus?
@@ -305,21 +320,30 @@ final class Coordinator: WindowTrackerDelegate {
            let app = tracker.appElement(for: window.pid) {
             focusTarget = .init(app: app, window: element)
         }
-        apply(ops, focus: focusTarget)
+        supervisor.apply(requests, focus: focusTarget)
     }
 
-    private func apply(_ ops: [WindowPlacer.Operation], focus: WindowPlacer.Focus?) {
-        let ids = Set(ops.map(\.id))
-        let shown = Set(ops.compactMap { op -> WindowID? in if case .show = op.action { op.id } else { nil } })
-        inFlight.formUnion(ids)
-        placer.apply(ops, focus: focus) { [weak self] in
-            guard let self else { return }
-            self.inFlight.subtract(ids)
-            let now = Date()
-            for id in shown { self.justPlaced[id] = now }
-            // Re-check once AX has caught up, in case an app adjusted the size we asked for.
-            for id in ids { self.scheduleSettle(id, after: 0.12) }
+    /// The window's current target as a request, for putting it back.
+    private func placementRequest(for id: WindowID) -> PlacementSupervisor.Request? {
+        guard let window = state.windows[id], let element = tracker.element(for: id),
+              let target = supervisor.target(of: id) else { return nil }
+        let followup: PlacementSupervisor.Followup = state.isTiled(id) || !state.isVisible(id) ? .check : .report
+        return .init(id: id, pid: window.pid, element: element, target: target, followup: followup)
+    }
+
+    /// The app keeps the window larger than its cell: it floats at that size over the cell. A
+    /// window that went to native full screen meanwhile only gives its cell back.
+    private func windowRefusedCell(_ id: WindowID, size: CGSize) {
+        guard let window = state.windows[id], state.isTiled(id) else { return }
+        if tracker.element(for: id)?.isFullScreen == true {
+            state.setFullscreen(id, true)
+        } else {
+            guard state.floatWindowRefusingCell(id, actualSize: size) else { return }
+            let app = tracker.application(for: window.pid)?.localizedName ?? "窗口"
+            warnings.append("「\(app)」的最小尺寸放不进 BSP 格子，已改为浮动")
         }
+        supervisor.invalidate(id)
+        commit(.init(layoutChanged: true))
     }
 
     // MARK: WindowTrackerDelegate
@@ -344,7 +368,7 @@ final class Coordinator: WindowTrackerDelegate {
             descriptor.frame = logical
             state.adoptExistingWindow(descriptor, workspaceHint: hint, floating: saved?.floating)
             state.setMinimized(window.id, window.isMinimized)
-            placements[window.id] = parked ? .parked(window.frame.origin) : .shown(window.frame)
+            if window.isAppHidden { state.setAppHidden(pid: window.pid, true) }
             if window.isMinimized { hub.setStatus(.minimized, for: window.id) }
         }
         for saved in recoverySnapshot.layouts {
@@ -358,14 +382,12 @@ final class Coordinator: WindowTrackerDelegate {
     func trackerWindowCreated(_ window: TrackedWindow) {
         guard state.windows[window.id] == nil else { return }
         let transition = state.assignNewWindow(window.descriptor, now: Date())
-        placements[window.id] = .shown(window.frame)
+        if window.isAppHidden { state.setAppHidden(pid: window.pid, true) }
         commit(transition)
     }
 
     func trackerWindowDestroyed(_ id: WindowID) {
-        placements[id] = nil
-        inFlight.remove(id)
-        justPlaced[id] = nil
+        supervisor.forget(id)
         userTouched.remove(id)
         if interaction?.window == id {
             interactionTimer?.invalidate()
@@ -393,15 +415,48 @@ final class Coordinator: WindowTrackerDelegate {
     func trackerFocusLeftManagedWindows() {}
 
     func trackerWindowFrameChanged(_ id: WindowID) {
-        guard !inFlight.contains(id) else { return }
-        let mouseDown = NSEvent.pressedMouseButtons & 1 != 0
-        if mouseDown, state.isTiled(id), state.isVisible(id) {
-            beginInteraction(with: id)
-            return
+        // Our own placements echo back while they run.
+        guard !supervisor.isPlacing(id) else { return }
+        if isGrabbed(id) {
+            if state.isTiled(id), state.isVisible(id) {
+                beginInteraction(with: id)
+                return
+            }
+            userTouched.insert(id)
         }
         if interaction?.window == id { return }
-        if mouseDown { userTouched.insert(id) }
         scheduleSettle(id, after: 0.06)
+    }
+
+    func trackerApplication(_ pid: pid_t, hidden: Bool) {
+        for (id, window) in state.windows where window.pid == pid { supervisor.invalidate(id) }
+        state.setAppHidden(pid: pid, hidden)
+        commit(.init(layoutChanged: true))
+    }
+
+    // MARK: Pointer
+
+    private func mouseButton(down: Bool) {
+        guard !down else {
+            mouseDownPoint = ScreenSpace.toAX(NSEvent.mouseLocation)
+            return
+        }
+        mouseDownPoint = nil
+        if interaction != nil { finishInteraction() }
+        // Closing a window in the background does not always report it gone.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+            MainActor.assumeIsolated { self?.tracker.collectClosedWindows() }
+        }
+    }
+
+    /// Whether the user rather than the app is moving or resizing the window: the left button is
+    /// down and went down on the window or within reach of its edges. Without a recorded press
+    /// (it went down on our own sidebar, say) the pointer has to be there now.
+    private func isGrabbed(_ id: WindowID) -> Bool {
+        guard NSEvent.pressedMouseButtons & 1 != 0, state.isVisible(id),
+              let frame = supervisor.frame(of: id) ?? state.placedFrame(of: id) else { return false }
+        let point = mouseDownPoint ?? ScreenSpace.toAX(NSEvent.mouseLocation)
+        return frame.insetBy(dx: -Self.grabReach, dy: -Self.grabReach).contains(point)
     }
 
     // MARK: Dragging tiled windows
@@ -414,9 +469,11 @@ final class Coordinator: WindowTrackerDelegate {
             return
         }
         if interaction != nil { finishInteraction() }
-        guard case .shown(let placed) = placements[id] else { return }
+        guard let start = supervisor.frame(of: id) else { return }
         pendingFrames.removeValue(forKey: id)?.cancel()
-        interaction = Interaction(window: id, start: placed, lastFrame: placed)
+        // The pointer owns the window now; nothing places or checks it until the release.
+        supervisor.record(id, at: start)
+        interaction = Interaction(window: id, start: start, lastFrame: start)
         let timer = Timer(timeInterval: 1.0 / 30, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.trackInteraction() }
         }
@@ -435,12 +492,14 @@ final class Coordinator: WindowTrackerDelegate {
         }
         guard let frame = tracker.element(for: current.window)?.frame, !frame.isAlmostEqual(to: current.lastFrame) else { return }
         interaction?.lastFrame = frame
+        supervisor.record(current.window, at: frame)
         let resized = abs(frame.width - current.start.width) > 1 || abs(frame.height - current.start.height) > 1
         guard resized else { return }
+        // An edge follows the pointer from its first move on, also back to where it started.
+        let edges = current.edges.union(FrameMath.movedEdges(from: current.start, to: frame))
         interaction?.resized = true
-        // The pointer owns the dragged window; never place it while the button is down.
-        placements[current.window] = .shown(frame)
-        if state.resizeTiledWindow(current.window, to: frame) { reflowLive(around: current.window) }
+        interaction?.edges = edges
+        if state.resizeTiledWindow(current.window, to: frame, edges: edges) { reflowLive(around: current.window) }
     }
 
     /// Places the other windows of the dragged window's workspace, leaving the dragged one alone.
@@ -450,21 +509,17 @@ final class Coordinator: WindowTrackerDelegate {
             return
         }
         guard let ws = state.windows[dragged]?.workspace, let order = state.workspace(ws)?.windowOrder else { return }
-        var ops: [WindowPlacer.Operation] = []
+        var requests: [PlacementSupervisor.Request] = []
         for id in order where id != dragged {
-            guard let window = state.windows[id], !window.isMinimized, state.isVisible(id),
-                  let frame = state.placedFrame(of: id), placements[id] != .shown(frame),
+            guard let window = state.windows[id], !window.isSuspended, state.isVisible(id),
+                  let frame = state.placedFrame(of: id), supervisor.target(of: id) != .shown(frame),
                   let element = tracker.element(for: id) else { continue }
-            placements[id] = .shown(frame)
-            ops.append(.init(id: id, pid: window.pid, element: element, action: .show(frame)))
+            requests.append(.init(id: id, pid: window.pid, element: element, target: .shown(frame), followup: .none))
         }
-        guard !ops.isEmpty else { return }
-        let ids = Set(ops.map(\.id))
+        guard !requests.isEmpty else { return }
         reflowInFlight = true
-        inFlight.formUnion(ids)
-        placer.apply(ops, focus: nil) { [weak self] in
+        supervisor.apply(requests, focus: nil) { [weak self] in
             guard let self else { return }
-            self.inFlight.subtract(ids)
             self.reflowInFlight = false
             self.updateDimming()
             if self.reflowPending, let current = self.interaction?.window {
@@ -487,47 +542,61 @@ final class Coordinator: WindowTrackerDelegate {
         if state.isTiled(done.window), let frame = tracker.element(for: done.window)?.frame {
             let resized = done.resized || abs(frame.width - done.start.width) > 1 || abs(frame.height - done.start.height) > 1
             if resized {
-                _ = state.resizeTiledWindow(done.window, to: frame)
+                let edges = done.edges.union(FrameMath.movedEdges(from: done.start, to: frame))
+                _ = state.resizeTiledWindow(done.window, to: frame, edges: edges)
             } else if !frame.isAlmostEqual(to: done.start) {
                 _ = state.dropTiledWindow(done.window, at: ScreenSpace.toAX(NSEvent.mouseLocation))
             }
         }
-        for id in involved + [done.window] { placements[id] = nil }
+        for id in involved + [done.window] { supervisor.invalidate(id) }
         commit(.init(layoutChanged: true))
     }
 
     private func scheduleSettle(_ id: WindowID, after delay: TimeInterval) {
-        guard state.isVisible(id), case .shown = placements[id] else { return }
+        guard state.windows[id] != nil else { return }
         pendingFrames[id]?.cancel()
         let work = DispatchWorkItem { [weak self] in self?.settleFrame(of: id) }
         pendingFrames[id] = work
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
-    /// Accepts the user's move/resize once the mouse is released. Free windows are fitted into the
-    /// window area and pushed out of the strip; tiled windows go through `settleTiled`.
+    /// Looks at a window once it stopped moving. Native full screen takes it out of the layout;
+    /// tiled and parked windows that moved on their own go back; free windows the user moved are
+    /// fitted into the window area and pushed out of the strip.
     private func settleFrame(of id: WindowID) {
         pendingFrames[id] = nil
-        guard !inFlight.contains(id), state.isVisible(id), case .shown(let placed) = placements[id] else { return }
+        guard let window = state.windows[id], !supervisor.isPlacing(id), let element = tracker.element(for: id) else { return }
         if NSEvent.pressedMouseButtons & 1 != 0 {
-            // Still dragging or resizing: never fight the pointer.
-            if state.isTiled(id) {
-                beginInteraction(with: id)
-                return
+            // Never fight the pointer. A tiled window it holds is followed live.
+            if isGrabbed(id) {
+                if state.isTiled(id), state.isVisible(id) {
+                    beginInteraction(with: id)
+                    return
+                }
+                userTouched.insert(id)
             }
-            userTouched.insert(id)
             scheduleSettle(id, after: 0.08)
             return
         }
-        let byUser = userTouched.remove(id) != nil
-        // Only the settle right after our own placement may conclude that the app refused the frame.
-        let afterPlacement = justPlaced.removeValue(forKey: id).map { Date().timeIntervalSince($0) < 1 } ?? false
-        guard let element = tracker.element(for: id), let frame = element.frame, let window = state.windows[id] else { return }
-        if frame.isAlmostEqual(to: placed) { return }
-        if state.isTiled(id) {
-            settleTiled(id, frame: frame, placed: placed, byUser: byUser, afterPlacement: afterPlacement)
+        let fullscreen = element.isFullScreen
+        if fullscreen != window.isFullscreen {
+            supervisor.invalidate(id)
+            state.setFullscreen(id, fullscreen)
+            commit(.init(layoutChanged: true))
             return
         }
+        guard !window.isSuspended, let frame = element.frame, let request = placementRequest(for: id) else { return }
+        let byUser = userTouched.remove(id) != nil
+        guard state.isVisible(id) else {
+            // Parked, but macOS or the app brought it back.
+            supervisor.windowMoved(request, to: frame)
+            return
+        }
+        if state.isTiled(id) {
+            settleTiled(id, frame: frame, byUser: byUser, request: request)
+            return
+        }
+        guard case .shown(let placed) = request.target, !frame.isAlmostEqual(to: placed) else { return }
 
         if let display = state.displayContaining(frame), display != state.workspace(window.workspace)?.display {
             state.moveWindowToActiveWorkspace(id, of: display)
@@ -536,60 +605,39 @@ final class Coordinator: WindowTrackerDelegate {
             if corrected.isAlmostEqual(to: placed) {
                 // We already asked for this and the app refused (minimum size, character grid...).
                 state.updateFrame(id, to: frame, constrain: false)
-                placements[id] = .shown(frame)
+                supervisor.record(id, at: frame)
             } else {
-                placements[id] = .shown(corrected)
-                apply([.init(id: id, pid: window.pid, element: element, action: .show(corrected))], focus: nil)
+                supervisor.apply([.init(id: id, pid: window.pid, element: element, target: .shown(corrected), followup: .report)],
+                                 focus: nil)
             }
         } else {
-            placements[id] = .shown(frame)
+            supervisor.record(id, at: frame)
         }
         refreshUI(animated: true)
         scheduleRecoverySave()
     }
 
-    /// A drag swaps with the window under the pointer, joins another display or snaps back; an edge
-    /// drag moves split lines. Changes the app makes on its own are accepted when they stay in the
-    /// cell, floated when the app refuses the cell's size, and otherwise undone once.
-    private func settleTiled(_ id: WindowID, frame: CGRect, placed: CGRect, byUser: Bool, afterPlacement: Bool) {
-        if byUser {
-            let resized = abs(frame.width - placed.width) > 1 || abs(frame.height - placed.height) > 1
-            if resized {
-                _ = state.resizeTiledWindow(id, to: frame)
-            } else {
-                _ = state.dropTiledWindow(id, at: ScreenSpace.toAX(NSEvent.mouseLocation))
-            }
-            // Wherever the window ended up, its (possibly new) cell is applied again.
-            placements[id] = .shown(frame)
-            commit(.init(layoutChanged: true))
+    /// The user dropped the window somewhere (a swap, another display, or back) or dragged an edge
+    /// without the pointer being noticed; anything else moved it on its own and it goes back.
+    private func settleTiled(_ id: WindowID, frame: CGRect, byUser: Bool, request: PlacementSupervisor.Request) {
+        guard byUser, case .shown(let placed) = request.target else {
+            supervisor.windowMoved(request, to: frame)
             return
         }
-        let refused = frame.width > placed.width + 2 || frame.height > placed.height + 2
-        if afterPlacement, refused, state.floatWindowRefusingCell(id, actualSize: frame.size) {
-            let app = state.windows[id].flatMap { tracker.application(for: $0.pid)?.localizedName } ?? "窗口"
-            warnings.append("「\(app)」的最小尺寸放不进 BSP 格子，已改为浮动")
-            placements[id] = .shown(frame)
-            commit(.init(layoutChanged: true))
-            return
+        if abs(frame.width - placed.width) > 1 || abs(frame.height - placed.height) > 1 {
+            _ = state.resizeTiledWindow(id, to: frame)
+        } else {
+            _ = state.dropTiledWindow(id, at: ScreenSpace.toAX(NSEvent.mouseLocation))
         }
-        if afterPlacement || placed.insetBy(dx: -2, dy: -2).contains(frame) {
-            // Settled near its cell (character grids, size increments), or the app insists: accept it.
-            placements[id] = .shown(frame)
-            refreshUI(animated: true)
-            return
-        }
-        guard let element = tracker.element(for: id), let pid = state.windows[id]?.pid else { return }
-        apply([.init(id: id, pid: pid, element: element, action: .show(placed))], focus: nil)
+        // Wherever the window ended up, its (possibly new) cell is applied again.
+        supervisor.invalidate(id)
+        commit(.init(layoutChanged: true))
     }
 
     func trackerWindowMinimized(_ id: WindowID, minimized: Bool) {
+        supervisor.invalidate(id)
         state.setMinimized(id, minimized)
         hub.setStatus(minimized ? .minimized : .live, for: id)
-        if minimized {
-            placements[id] = nil
-        } else if let frame = tracker.element(for: id)?.frame {
-            placements[id] = .shown(frame)
-        }
         commit(.none)
     }
 
@@ -599,7 +647,7 @@ final class Coordinator: WindowTrackerDelegate {
         state.updateDisplays(Displays.current())
         dimmer.invalidate()
         // Parking spots depend on the display arrangement; re-park everything hidden.
-        for (id, placement) in placements { if case .parked = placement { placements[id] = .parked(.zero) } }
+        supervisor.invalidateParked()
         for (display, strip) in strips where state.display(display) == nil {
             strip.close()
             strips[display] = nil
@@ -645,7 +693,7 @@ final class Coordinator: WindowTrackerDelegate {
         dimmer.amount = config.dim.amount
         var targets: [WindowID: CGRect] = [:]
         for id in state.windowsToDim() {
-            if case .shown(let frame) = placements[id] { targets[id] = frame }
+            if let frame = supervisor.frame(of: id) { targets[id] = frame }
         }
         // Re-ordering overlays is a window server round trip per overlay: only on focus or target changes.
         dimmer.update(targets, focus: state.focusedWindow)
@@ -684,7 +732,7 @@ final class Coordinator: WindowTrackerDelegate {
             let rect = CGRect(x: (f.minX - available.minX) / available.width, y: (f.minY - available.minY) / available.height,
                               width: f.width / available.width, height: f.height / available.height)
             return SlotModel(id: id, rect: rect, pid: window.pid,
-                             status: window.isMinimized ? .minimized : hub.status(for: id))
+                             status: window.isSuspended ? .minimized : hub.status(for: id))
         }
         return CardModel(id: ws.id, index: ws.index, name: ws.name, layout: ws.layout, slots: slots)
     }
@@ -709,7 +757,7 @@ final class Coordinator: WindowTrackerDelegate {
                 visibleCards.insert(ws.id)
                 let frames = state.placedFrames(in: ws.id)
                 for id in ws.windowOrder {
-                    guard let window = state.windows[id], !window.isMinimized, let frame = frames[id] else { continue }
+                    guard let window = state.windows[id], !window.isSuspended, let frame = frames[id] else { continue }
                     sizes[id] = CGSize(width: min(max(frame.width * scale, 48), 720),
                                        height: min(max(frame.height * scale, 48), 720))
                 }

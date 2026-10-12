@@ -100,6 +100,25 @@ struct BSPTreeTests {
         #expect(abs(tree.frames(in: area, gap: gap)[w(1)]!.maxX - 390) < 0.001)
     }
 
+    @Test func onlyTheGivenEdgesMoveTheirSplitLines() {
+        var tree = threeWindowTree()
+        // Window 2's bottom edge sits short of its cell (a snapped height); only its left edge is dragged.
+        let moved = tree.resize(w(2), edges: [.left], to: CGRect(x: 405, y: 0, width: 595, height: 280), in: area, gap: gap)
+        #expect(moved)
+        let frames = tree.frames(in: area, gap: gap)
+        #expect(abs(frames[w(1)]!.maxX - 395) < 0.001)
+        #expect(frames[w(3)]!.minY == 305)
+    }
+
+    @Test func movedEdgesAreTheOnesThatLeftTheirStart() {
+        let start = CGRect(x: 505, y: 0, width: 495, height: 280)
+        #expect(FrameMath.movedEdges(from: start, to: CGRect(x: 405, y: 0, width: 595, height: 280)) == [.left])
+        #expect(FrameMath.movedEdges(from: start, to: CGRect(x: 505, y: 0, width: 400, height: 300)) == [.right, .down])
+        #expect(FrameMath.movedEdges(from: start, to: CGRect(x: 505, y: -50, width: 495, height: 330)) == [.up])
+        // Rounding is not a move.
+        #expect(FrameMath.movedEdges(from: start, to: start.offsetBy(dx: 1, dy: -1)).isEmpty)
+    }
+
     @Test func rotatingTurnsTheSubtreeClockwise() {
         var tree = BSPTree()
         tree.insert(w(1), splitting: nil, in: area, gap: gap)

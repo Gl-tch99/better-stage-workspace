@@ -305,6 +305,19 @@ struct TiledMouseTests {
         }
     }
 
+    @Test func edgesTheUserDidNotDragKeepTheirSplitLines() throws {
+        // Window 3 splits window 2: 2 above 3 on the right.
+        var state = try tiledPair()
+        _ = state.assignNewWindow(window(3), now: Fixtures.t0)
+        #expect(state.placedFrame(of: w(3)) == CGRect(x: 916, y: 519, width: 672, height: 469))
+        // Window 2 is a terminal whose height snapped 14 pt short of its cell; only its left edge is dragged.
+        let changed = state.resizeTiledWindow(w(2), to: CGRect(x: 816, y: 42, width: 772, height: 455), edges: [.left])
+        #expect(changed)
+        #expect(abs(state.placedFrame(of: w(1))!.maxX - 808) < 0.001)
+        #expect(abs(state.placedFrame(of: w(3))!.minX - 816) < 0.001)
+        #expect(state.placedFrame(of: w(3))?.minY == 519)
+    }
+
     @Test func windowsThatRefuseTheirCellBecomeFloating() throws {
         var state = try tiledPair()
         let floated = state.floatWindowRefusingCell(w(2), actualSize: CGSize(width: 900, height: 500))
@@ -313,6 +326,67 @@ struct TiledMouseTests {
         #expect(frame.size == CGSize(width: 900, height: 500))
         #expect(state.windows[w(2)]?.isFloating == true)
         #expect(state.placedFrame(of: w(1)) == area)
+    }
+}
+
+@Suite("Hidden and full-screen windows")
+struct SuspendedWindowTests {
+    /// `tiledPair` plus window 3 of another app, splitting window 2 (above 3 on the right).
+    private func threeWindows() throws -> WorkspaceState {
+        var state = try tiledPair()
+        _ = state.assignNewWindow(window(3, pid: 200, bundle: "com.example.chat"), now: Fixtures.t0)
+        return state
+    }
+
+    @Test func windowsOfAHiddenAppGiveTheirCellBackUntilShown() throws {
+        var state = try threeWindows()
+        state.setAppHidden(pid: 200, true)
+        #expect(state.windows[w(3)]?.isSuspended == true)
+        #expect(state.placedFrame(of: w(1)) == leftHalf)
+        #expect(state.placedFrame(of: w(2)) == rightHalf)
+        state.setAppHidden(pid: 200, false)
+        #expect(state.windows[w(3)]?.isSuspended == false)
+        #expect(state.isTiled(w(3)))
+        #expect(state.workspace(state.id("代码"))?.tree.windows.count == 3)
+    }
+
+    @Test func hiddenWindowsAreNotDimmedFocusedOrCaptured() throws {
+        var state = try threeWindows()
+        _ = state.noteFocus(w(3), now: Fixtures.t0)
+        _ = state.noteFocus(w(2), now: Fixtures.t0)
+        #expect(state.windowsToDim() == [w(3)])
+        _ = state.noteFocus(w(3), now: Fixtures.t0)
+        _ = state.switchTo(state.workspaces[1].id, now: Fixtures.t0)
+        state.setAppHidden(pid: 200, true)
+        // Coming back focuses a window that is on screen, not the hidden one used last.
+        let transition = state.switchTo(state.id("代码"), now: Fixtures.t0)
+        #expect(transition.focusWindow == w(2))
+        #expect(state.windowsToDim().isEmpty)
+        #expect(state.previewOrder(of: state.id("代码")).first == w(3))
+        let plan = PreviewPlan.make(for: state, visibleCards: [state.id("代码")], current: [])
+        #expect(!plan.still.contains(w(3)) && !plan.live.contains(w(3)))
+    }
+
+    @Test func fullScreenWindowsGiveTheirCellBackUntilTheyReturn() throws {
+        var state = try tiledPair()
+        state.setFullscreen(w(2), true)
+        #expect(state.placedFrame(of: w(1)) == area)
+        #expect(!state.isTiled(w(2)))
+        // Tiling commands ignore the focused full-screen window.
+        #expect(state.perform(.resize(.grow), now: Fixtures.t0) == .none)
+        state.setFullscreen(w(2), false)
+        #expect(state.placedFrame(of: w(1)) == leftHalf)
+        #expect(state.placedFrame(of: w(2)) == rightHalf)
+    }
+
+    @Test func aWindowStaysOutOfTheTreeWhileAnyReasonRemains() throws {
+        var state = try tiledPair()
+        state.setFullscreen(w(2), true)
+        state.setMinimized(w(2), true)
+        state.setFullscreen(w(2), false)
+        #expect(!state.isTiled(w(2)))
+        state.setMinimized(w(2), false)
+        #expect(state.isTiled(w(2)))
     }
 }
 

@@ -132,6 +132,16 @@ public enum FrameMath {
 
     public static func center(_ rect: CGRect) -> CGPoint { CGPoint(x: rect.midX, y: rect.midY) }
 
+    /// Edges of a window, named by the side they face, that moved between two of its frames.
+    public static func movedEdges(from start: CGRect, to frame: CGRect, tolerance: CGFloat = 2) -> Set<Direction> {
+        var edges: Set<Direction> = []
+        if abs(frame.minX - start.minX) > tolerance { edges.insert(.left) }
+        if abs(frame.maxX - start.maxX) > tolerance { edges.insert(.right) }
+        if abs(frame.minY - start.minY) > tolerance { edges.insert(.up) }
+        if abs(frame.maxY - start.maxY) > tolerance { edges.insert(.down) }
+        return edges
+    }
+
     /// The window whose center lies closest in the given direction; sideways distance counts double.
     /// Equally close windows go to the one focused most recently, so moving back returns to where
     /// the user came from.

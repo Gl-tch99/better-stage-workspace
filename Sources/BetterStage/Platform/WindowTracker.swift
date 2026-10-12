@@ -9,6 +9,8 @@ struct TrackedWindow {
     let element: AXUIElement
     let frame: CGRect
     let isMinimized: Bool
+    /// The owning app is hidden (⌘H).
+    let isAppHidden: Bool
     let title: String?
     let isResizable: Bool
 
@@ -26,6 +28,8 @@ protocol WindowTrackerDelegate: AnyObject {
     /// Cheap notification only; the delegate reads the frame once the window has settled.
     func trackerWindowFrameChanged(_ id: WindowID)
     func trackerWindowMinimized(_ id: WindowID, minimized: Bool)
+    /// The app was hidden (⌘H) or shown again.
+    func trackerApplication(_ pid: pid_t, hidden: Bool)
     /// The frontmost app has no manageable focused window (desktop, dialogs only, ...).
     func trackerFocusLeftManagedWindows()
 }
@@ -39,6 +43,8 @@ final class WindowTracker {
         let app: NSRunningApplication
         let element: AXUIElement
         var observer: AXObserver?
+        /// Failed attempts to observe the app, which usually is still starting up.
+        var observerAttempts = 0
         var windows: [AXElementKey: WindowID] = [:]
         init(app: NSRunningApplication) {
             self.app = app
@@ -50,6 +56,7 @@ final class WindowTracker {
     private var apps: [pid_t: AppEntry] = [:]
     private var elements: [WindowID: AXUIElement] = [:]
     private var tokens: [NSObjectProtocol] = []
+    private var sweepTimer: Timer?
     private let ownPID = ProcessInfo.processInfo.processIdentifier
 
     func start() {
@@ -64,8 +71,23 @@ final class WindowTracker {
         })
         tokens.append(center.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] note in
             guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
-            MainActor.assumeIsolated { self?.reportFocus(of: app.processIdentifier) }
+            MainActor.assumeIsolated { self?.activated(app) }
         })
+        for (name, hidden) in [(NSWorkspace.didHideApplicationNotification, true), (NSWorkspace.didUnhideApplicationNotification, false)] {
+            tokens.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
+                guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
+                MainActor.assumeIsolated {
+                    guard let self, self.apps[app.processIdentifier] != nil else { return }
+                    self.delegate?.trackerApplication(app.processIdentifier, hidden: hidden)
+                }
+            })
+        }
+        // Destroyed notifications go missing now and then; a periodic look catches what they miss.
+        let sweep = Timer(timeInterval: 2, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.collectClosedWindows() }
+        }
+        RunLoop.main.add(sweep, forMode: .common)
+        sweepTimer = sweep
 
         var discovered: [TrackedWindow] = []
         for app in NSWorkspace.shared.runningApplications where shouldTrack(app) {
@@ -78,6 +100,8 @@ final class WindowTracker {
     func stop() {
         tokens.forEach { NSWorkspace.shared.notificationCenter.removeObserver($0) }
         tokens.removeAll()
+        sweepTimer?.invalidate()
+        sweepTimer = nil
         for entry in apps.values { removeObserver(entry) }
         apps.removeAll()
         elements.removeAll()
@@ -88,6 +112,25 @@ final class WindowTracker {
     func appElement(for pid: pid_t) -> AXUIElement? { apps[pid]?.element }
 
     func application(for pid: pid_t) -> NSRunningApplication? { apps[pid]?.app }
+
+    /// Drops windows the window server no longer has. Destroyed notifications do go missing
+    /// (AeroSpace sees the same, e.g. for windows closed in the background), and a dead window
+    /// would keep its BSP cell.
+    func collectClosedWindows() {
+        guard !elements.isEmpty else { return }
+        // Asks the window server about our windows only, on or off screen; closed ones are missing.
+        var ids = elements.keys.map { UnsafeRawPointer(bitPattern: UInt($0.rawValue)) }
+        guard let list = CFArrayCreate(nil, &ids, ids.count, nil),
+              let info = CGWindowListCreateDescriptionFromArray(list) as? [[String: Any]], !info.isEmpty else { return }
+        let alive = Set(info.compactMap { $0[kCGWindowNumber as String] as? CGWindowID })
+        for (id, element) in elements where !alive.contains(id.rawValue) && element.isGone {
+            elements[id] = nil
+            for entry in apps.values {
+                if let key = entry.windows.first(where: { $0.value == id })?.key { entry.windows[key] = nil }
+            }
+            delegate?.trackerWindowDestroyed(id)
+        }
+    }
 
     // MARK: Applications
 
@@ -116,8 +159,8 @@ final class WindowTracker {
         } else {
             entry = AppEntry(app: app)
             apps[pid] = entry
-            installObserver(entry)
         }
+        if entry.observer == nil { installObserver(entry) }
         return entry.element.elements(kAXWindowsAttribute).compactMap { register($0, in: entry) }
     }
 
@@ -149,7 +192,7 @@ final class WindowTracker {
         }
         return TrackedWindow(id: id, pid: entry.app.processIdentifier, bundleID: entry.app.bundleIdentifier,
                              element: element, frame: frame, isMinimized: element.isMinimized,
-                             title: element.title, isResizable: element.isResizable)
+                             isAppHidden: entry.app.isHidden, title: element.title, isResizable: element.isResizable)
     }
 
     // MARK: AXObserver
@@ -159,20 +202,47 @@ final class WindowTracker {
         kAXWindowResizedNotification, kAXWindowMiniaturizedNotification, kAXWindowDeminiaturizedNotification,
     ]
 
+    /// Without notifications an app's windows are never followed, so an app that cannot be
+    /// observed yet (usually one still starting up) is asked again a little later.
     private func installObserver(_ entry: AppEntry) {
-        var observer: AXObserver?
-        guard AXObserverCreate(entry.app.processIdentifier, trackerCallback, &observer) == .success, let observer else { return }
+        var created: AXObserver?
+        guard AXObserverCreate(entry.app.processIdentifier, trackerCallback, &created) == .success,
+              let observer = created else { return }
         let refcon = Unmanaged.passUnretained(self).toOpaque()
         for name in Self.appNotifications {
-            AXObserverAddNotification(observer, entry.element, name as CFString, refcon)
+            if AXObserverAddNotification(observer, entry.element, name as CFString, refcon) == .cannotComplete {
+                retryObserver(of: entry)
+                return
+            }
         }
-        CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .defaultMode)
+        // Common modes: notifications keep coming while a menu or a drag tracks events.
+        CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .commonModes)
         entry.observer = observer
+        // Windows registered before still need their destroyed notification.
+        for key in entry.windows.keys {
+            AXObserverAddNotification(observer, key.element, kAXUIElementDestroyedNotification as CFString, refcon)
+        }
+    }
+
+    private func retryObserver(of entry: AppEntry) {
+        let delays: [TimeInterval] = [0.5, 1, 2, 4, 8]
+        guard entry.observerAttempts < delays.count else { return }
+        let delay = delays[entry.observerAttempts]
+        entry.observerAttempts += 1
+        let pid = entry.app.processIdentifier
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, let entry = self.apps[pid], entry.observer == nil else { return }
+                // Also picks up windows opened while nobody listened.
+                let found = self.attachNow(entry.app)
+                if !found.isEmpty { self.delegate?.trackerDidDiscover(found, atLaunch: false) }
+            }
+        }
     }
 
     private func removeObserver(_ entry: AppEntry) {
         guard let observer = entry.observer else { return }
-        CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .defaultMode)
+        CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .commonModes)
         entry.observer = nil
     }
 
@@ -205,6 +275,16 @@ final class WindowTracker {
         default:
             break
         }
+    }
+
+    /// Activation is also when windows whose creation notification never came are picked up.
+    private func activated(_ app: NSRunningApplication) {
+        if shouldTrack(app) {
+            let found = attachNow(app)
+            if !found.isEmpty { delegate?.trackerDidDiscover(found, atLaunch: false) }
+        }
+        collectClosedWindows()
+        reportFocus(of: app.processIdentifier)
     }
 
     private func reportFocus(of pid: pid_t) {

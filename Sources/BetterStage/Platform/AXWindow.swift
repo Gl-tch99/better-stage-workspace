@@ -56,18 +56,19 @@ extension AXUIElement {
         return CGRect(origin: position, size: size)
     }
 
+    /// `.cannotComplete` means the app did not answer in time; it may still apply the request later.
     @discardableResult
-    func setPosition(_ point: CGPoint) -> Bool {
+    func setPosition(_ point: CGPoint) -> AXError {
         var p = point
-        guard let value = AXValueCreate(.cgPoint, &p) else { return false }
-        return AXUIElementSetAttributeValue(self, kAXPositionAttribute as CFString, value) == .success
+        guard let value = AXValueCreate(.cgPoint, &p) else { return .failure }
+        return AXUIElementSetAttributeValue(self, kAXPositionAttribute as CFString, value)
     }
 
     @discardableResult
-    func setSize(_ size: CGSize) -> Bool {
+    func setSize(_ size: CGSize) -> AXError {
         var s = size
-        guard let value = AXValueCreate(.cgSize, &s) else { return false }
-        return AXUIElementSetAttributeValue(self, kAXSizeAttribute as CFString, value) == .success
+        guard let value = AXValueCreate(.cgSize, &s) else { return .failure }
+        return AXUIElementSetAttributeValue(self, kAXSizeAttribute as CFString, value)
     }
 
     @discardableResult
@@ -85,6 +86,12 @@ extension AXUIElement {
     /// Ordinary document windows only: no dialogs, palettes, sheets or native full screen.
     var isManageableWindow: Bool {
         role == kAXWindowRole && subrole == kAXStandardWindowSubrole && !isFullScreen
+    }
+
+    /// The element no longer exists (its window was closed). A busy app is not reported as gone.
+    var isGone: Bool {
+        var value: CFTypeRef?
+        return AXUIElementCopyAttributeValue(self, kAXRoleAttribute as CFString, &value) == .invalidUIElement
     }
 }
 

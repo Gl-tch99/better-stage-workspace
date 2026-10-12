@@ -113,21 +113,30 @@ public struct BSPTree: Equatable, Sendable, Codable {
         return true
     }
 
-    /// Follows a window edge the user dragged: each moved edge updates the nearest split line
-    /// on that side of the window.
+    /// Follows a window edge the user dragged: each edge that differs from the window's cell
+    /// updates the nearest split line on that side of the window.
     @discardableResult
     public mutating func resize(_ id: WindowID, to frame: CGRect, in area: CGRect, gap: CGFloat) -> Bool {
-        guard let path = path(to: id), let current = frames(in: area, gap: gap)[id] else { return false }
-        let tolerance: CGFloat = 1
-        // Moved edge, split axis, whether the window lies in the second child, new split position.
-        let edges: [(Bool, SplitAxis, Bool, CGFloat)] = [
-            (abs(frame.maxX - current.maxX) > tolerance, .horizontal, false, frame.maxX),
-            (abs(frame.minX - current.minX) > tolerance, .horizontal, true, frame.minX),
-            (abs(frame.maxY - current.maxY) > tolerance, .vertical, false, frame.maxY),
-            (abs(frame.minY - current.minY) > tolerance, .vertical, true, frame.minY),
+        guard let current = frames(in: area, gap: gap)[id] else { return false }
+        return resize(id, edges: FrameMath.movedEdges(from: current, to: frame, tolerance: 1), to: frame, in: area, gap: gap)
+    }
+
+    /// Moves the nearest split line beside each of the given edges (named by the side they face)
+    /// to where that edge is in `frame`. Other edges keep their split lines, even where the window
+    /// does not quite fill its cell (character grids, size increments).
+    @discardableResult
+    public mutating func resize(_ id: WindowID, edges moved: Set<Direction>, to frame: CGRect, in area: CGRect,
+                                gap: CGFloat) -> Bool {
+        guard let path = path(to: id) else { return false }
+        // Edge, split axis, whether the window lies in the second child, new split position.
+        let edges: [(Direction, SplitAxis, Bool, CGFloat)] = [
+            (.right, .horizontal, false, frame.maxX),
+            (.left, .horizontal, true, frame.minX),
+            (.down, .vertical, false, frame.maxY),
+            (.up, .vertical, true, frame.minY),
         ]
         var changed = false
-        for (moved, axis, inSecond, edge) in edges where moved {
+        for (side, axis, inSecond, edge) in edges where moved.contains(side) {
             for depth in stride(from: path.count - 1, through: 0, by: -1) where path[depth] == inSecond {
                 let prefix = path[..<depth]
                 guard let root, case .split(let nodeAxis, let ratio, let first, let second) = Self.node(root, at: prefix),
