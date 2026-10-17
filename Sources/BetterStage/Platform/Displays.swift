@@ -30,6 +30,8 @@ extension NSScreen {
 }
 
 enum Displays {
+    /// Every connected display. Only the main one is managed; the others still matter for
+    /// parking windows off screen and for telling where a window is.
     static func current() -> [DisplayInfo] {
         let mainID = NSScreen.screens.first?.displayID
         return NSScreen.screens.map { screen in

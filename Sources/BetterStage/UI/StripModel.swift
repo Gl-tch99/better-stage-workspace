@@ -72,7 +72,6 @@ final class StripModel {
     @ObservationIgnored var icon: (pid_t) -> CGImage? = { _ in nil }
     @ObservationIgnored var onSelect: (WorkspaceID) -> Void = { _ in }
     @ObservationIgnored var onMoveFocusedWindow: (WorkspaceID) -> Void = { _ in }
-    @ObservationIgnored var onMoveWorkspaceToNextDisplay: () -> Void = {}
     @ObservationIgnored var onNoticeAction: (NoticeAction) -> Void = { _ in }
     @ObservationIgnored var onVisibleCardsChange: () -> Void = {}
     @ObservationIgnored private(set) var visibleCards: Set<WorkspaceID> = []

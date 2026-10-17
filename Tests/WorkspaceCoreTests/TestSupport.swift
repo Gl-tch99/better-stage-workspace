@@ -17,16 +17,16 @@ enum Fixtures {
         try ConfigLoader.resolve(data: Data(json.utf8)).config
     }
 
-    /// "代码" on the laptop, unnamed "2" on the laptop, "资料" on the external display.
+    /// "代码" and unnamed "2" on the laptop; the external display borrows "资料", the last one.
     static func threeWorkspaces(displays: [DisplayInfo] = [laptop, external], layout: String = "bsp",
                                 extra: String = "") throws -> WorkspaceState {
         let config = try config("""
         {
           "layout": { "default": "\(layout)" },\(extra)
           "workspaces": [
-            { "name": "代码", "display": "main" },
-            { "display": "main" },
-            { "name": "资料", "display": "secondary" }
+            { "name": "代码" },
+            {},
+            { "name": "资料" }
           ],
           "appRules": [ { "bundleId": "com.google.Chrome", "workspace": "资料" } ]
         }

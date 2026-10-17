@@ -15,9 +15,14 @@ extension WindowCaptureService: FrameSource {}
 /// focus, previews and strips out. Tiled windows are placed by their workspace's BSP tree and
 /// kept there by the placement supervisor; the user's drags and edge resizes on them are
 /// translated back into tree operations.
+///
+/// Only the main display is managed. Windows on other displays are followed but left alone:
+/// one dragged onto the main display joins its workspace, one dragged off it is let go.
 @MainActor
 final class Coordinator: WindowTrackerDelegate {
     private(set) var state: WorkspaceState
+    /// Every connected display; the state only gets the main one.
+    private var screens: [DisplayInfo]
     private(set) var config: ResolvedConfig
     private(set) var warnings: [String] = []
     let demo: DemoContent?
@@ -75,7 +80,8 @@ final class Coordinator: WindowTrackerDelegate {
         let loaded = demo ? DemoContent.config() : ConfigStore.load()
         config = loaded.config
         warnings = loaded.warnings
-        state = WorkspaceState(config: loaded.config, displays: Displays.current())
+        screens = Displays.current()
+        state = WorkspaceState(config: loaded.config, displays: Self.managed(screens))
         if demo {
             let content = DemoContent(hub: hub)
             self.demo = content
@@ -93,7 +99,7 @@ final class Coordinator: WindowTrackerDelegate {
     func start() {
         applyTheme()
         registerHotkeys()
-        supervisor.displays = { [weak self] in self?.state.displays.map(\.frame) ?? [] }
+        supervisor.displays = { [weak self] in self?.screenFrames ?? [] }
         supervisor.onRefusal = { [weak self] id, size in self?.windowRefusedCell(id, size: size) }
         // Free windows: see what the app made of the frame, as after the user moved them.
         supervisor.onPlaced = { [weak self] ids in ids.forEach { self?.scheduleSettle($0, after: 0.12) } }
@@ -155,7 +161,7 @@ final class Coordinator: WindowTrackerDelegate {
 
     /// Brings every parked window back on screen. Used on quit and from the menu.
     func restoreAllWindows() {
-        let displayFrames = state.displays.map(\.frame)
+        let displayFrames = screenFrames
         var requests: [PlacementSupervisor.Request] = []
         for (id, window) in state.windows where !window.isMinimized && !window.isFullscreen {
             guard let element = tracker.element(for: id) else { continue }
@@ -192,7 +198,7 @@ final class Coordinator: WindowTrackerDelegate {
         // Rebuild membership by workspace index so windows stay where they are; existing layouts
         // and trees are kept, new gaps and defaults apply to them from now on.
         let old = state
-        var fresh = WorkspaceState(config: loaded.config, displays: Displays.current())
+        var fresh = WorkspaceState(config: loaded.config, displays: Self.managed(screens))
         for ws in old.workspaces {
             let hint = fresh.workspaces.first { $0.index == ws.index }?.id
             for id in ws.windowOrder {
@@ -297,7 +303,7 @@ final class Coordinator: WindowTrackerDelegate {
     /// Asks the supervisor for every window's place: its cell or free frame when its workspace is
     /// on screen, a parking spot otherwise. Windows already there are left alone.
     private func reconcileWindows(focus: WindowID?) {
-        let displayFrames = state.displays.map(\.frame)
+        let displayFrames = screenFrames
         var requests: [PlacementSupervisor.Request] = []
         var framesByWorkspace: [WorkspaceID: [WindowID: CGRect]] = [:]
         // Suspended windows are placed again once they return; the pointer owns a dragged window.
@@ -353,10 +359,12 @@ final class Coordinator: WindowTrackerDelegate {
             windows.forEach(trackerWindowCreated)
             return
         }
-        let displayFrames = state.displays.map(\.frame)
+        let displayFrames = screenFrames
         for window in windows {
-            let saved = recoverySnapshot.entry(for: window.id).flatMap { $0.pid == window.pid ? $0 : nil }
             let parked = ParkingGeometry.looksParked(window.frame, displays: displayFrames)
+            // Parked windows were ours; anything else showing on another display stays unmanaged.
+            guard parked || isOnMainDisplay(window.frame) else { continue }
+            let saved = recoverySnapshot.entry(for: window.id).flatMap { $0.pid == window.pid ? $0 : nil }
             var logical = saved?.frame ?? window.frame
             if saved == nil, parked, let main = state.mainDisplay, let area = state.availableFrame(for: main) {
                 // Parked by a previous run we know nothing about: bring it to the middle of the main display.
@@ -380,13 +388,30 @@ final class Coordinator: WindowTrackerDelegate {
     }
 
     func trackerWindowCreated(_ window: TrackedWindow) {
-        guard state.windows[window.id] == nil else { return }
+        guard state.windows[window.id] == nil, isOnMainDisplay(window.frame) else { return }
         let transition = state.assignNewWindow(window.descriptor, now: Date())
         if window.isAppHidden { state.setAppHidden(pid: window.pid, true) }
         commit(transition)
     }
 
     func trackerWindowDestroyed(_ id: WindowID) {
+        let pid = state.windows[id]?.pid
+        forget(id)
+        commit(state.removeWindow(id, now: Date()))
+        dropIcon(ifUnusedBy: pid)
+    }
+
+    /// The window was moved off the main display: it stays where the user put it, unmanaged.
+    private func releaseWindow(_ id: WindowID) {
+        let pid = state.windows[id]?.pid
+        forget(id)
+        state.releaseWindow(id)
+        commit(.none)
+        dropIcon(ifUnusedBy: pid)
+    }
+
+    /// Drops what is kept about a window that is no longer managed.
+    private func forget(_ id: WindowID) {
         supervisor.forget(id)
         userTouched.remove(id)
         if interaction?.window == id {
@@ -397,9 +422,35 @@ final class Coordinator: WindowTrackerDelegate {
         pendingFrames.removeValue(forKey: id)?.cancel()
         hub.forget(id)
         outdatedPreviews.remove(id)
-        let pid = state.windows[id]?.pid
-        commit(state.removeWindow(id, now: Date()))
+    }
+
+    private func dropIcon(ifUnusedBy pid: pid_t?) {
         if let pid, !state.windows.values.contains(where: { $0.pid == pid }) { iconCache[pid] = nil }
+    }
+
+    /// A window that is not managed came onto the main display (dragged over, restored there, or
+    /// moved by macOS from a display that went away): it joins the workspace shown there once the
+    /// pointer lets go of it.
+    private func adoptIfOnMainDisplay(_ id: WindowID) {
+        if NSEvent.pressedMouseButtons & 1 != 0 {
+            scheduleSettle(id, after: 0.08)
+            return
+        }
+        guard adopt(id) else { return }
+        commit(.none)
+        // It usually has keyboard focus already, which was ignored while it was elsewhere.
+        tracker.reportFrontmostFocus()
+    }
+
+    /// Returns false when the window is not shown on the main display.
+    private func adopt(_ id: WindowID) -> Bool {
+        // The frame alone first: most windows that move are elsewhere and stay unmanaged.
+        guard state.windows[id] == nil, let frame = tracker.element(for: id)?.frame, isOnMainDisplay(frame),
+              !ParkingGeometry.looksParked(frame, displays: screenFrames),
+              let window = tracker.describe(id), !window.isMinimized else { return false }
+        state.adoptExistingWindow(window.descriptor, workspaceHint: nil)
+        if window.isAppHidden { state.setAppHidden(pid: window.pid, true) }
+        return true
     }
 
     func trackerWindowFocused(_ id: WindowID) {
@@ -544,16 +595,18 @@ final class Coordinator: WindowTrackerDelegate {
             if resized {
                 let edges = done.edges.union(FrameMath.movedEdges(from: done.start, to: frame))
                 _ = state.resizeTiledWindow(done.window, to: frame, edges: edges)
+            } else if !isOnMainDisplay(frame) {
+                releaseWindow(done.window)
             } else if !frame.isAlmostEqual(to: done.start) {
                 _ = state.dropTiledWindow(done.window, at: ScreenSpace.toAX(NSEvent.mouseLocation))
             }
         }
-        for id in involved + [done.window] { supervisor.invalidate(id) }
+        for id in involved + [done.window] where state.windows[id] != nil { supervisor.invalidate(id) }
         commit(.init(layoutChanged: true))
     }
 
     private func scheduleSettle(_ id: WindowID, after delay: TimeInterval) {
-        guard state.windows[id] != nil else { return }
+        guard tracker.element(for: id) != nil else { return }
         pendingFrames[id]?.cancel()
         let work = DispatchWorkItem { [weak self] in self?.settleFrame(of: id) }
         pendingFrames[id] = work
@@ -562,10 +615,15 @@ final class Coordinator: WindowTrackerDelegate {
 
     /// Looks at a window once it stopped moving. Native full screen takes it out of the layout;
     /// tiled and parked windows that moved on their own go back; free windows the user moved are
-    /// fitted into the window area and pushed out of the strip.
+    /// fitted into the window area and pushed out of the strip. Windows that crossed to or from
+    /// the main display are adopted or let go.
     private func settleFrame(of id: WindowID) {
         pendingFrames[id] = nil
-        guard let window = state.windows[id], !supervisor.isPlacing(id), let element = tracker.element(for: id) else { return }
+        guard let window = state.windows[id] else {
+            adoptIfOnMainDisplay(id)
+            return
+        }
+        guard !supervisor.isPlacing(id), let element = tracker.element(for: id) else { return }
         if NSEvent.pressedMouseButtons & 1 != 0 {
             // Never fight the pointer. A tiled window it holds is followed live.
             if isGrabbed(id) {
@@ -598,8 +656,9 @@ final class Coordinator: WindowTrackerDelegate {
         }
         guard case .shown(let placed) = request.target, !frame.isAlmostEqual(to: placed) else { return }
 
-        if let display = state.displayContaining(frame), display != state.workspace(window.workspace)?.display {
-            state.moveWindowToActiveWorkspace(id, of: display)
+        guard isOnMainDisplay(frame) else {
+            releaseWindow(id)
+            return
         }
         if let corrected = state.updateFrame(id, to: frame) {
             if corrected.isAlmostEqual(to: placed) {
@@ -624,6 +683,10 @@ final class Coordinator: WindowTrackerDelegate {
             supervisor.windowMoved(request, to: frame)
             return
         }
+        guard isOnMainDisplay(frame) else {
+            releaseWindow(id)
+            return
+        }
         if abs(frame.width - placed.width) > 1 || abs(frame.height - placed.height) > 1 {
             _ = state.resizeTiledWindow(id, to: frame)
         } else {
@@ -635,6 +698,10 @@ final class Coordinator: WindowTrackerDelegate {
     }
 
     func trackerWindowMinimized(_ id: WindowID, minimized: Bool) {
+        guard state.windows[id] != nil else {
+            if !minimized { scheduleSettle(id, after: 0.06) }
+            return
+        }
         supervisor.invalidate(id)
         state.setMinimized(id, minimized)
         hub.setStatus(minimized ? .minimized : .live, for: id)
@@ -644,7 +711,8 @@ final class Coordinator: WindowTrackerDelegate {
     // MARK: Displays
 
     private func displaysChanged() {
-        state.updateDisplays(Displays.current())
+        screens = Displays.current()
+        state.updateDisplays(Self.managed(screens))
         dimmer.invalidate()
         // Parking spots depend on the display arrangement; re-park everything hidden.
         supervisor.invalidateParked()
@@ -652,7 +720,23 @@ final class Coordinator: WindowTrackerDelegate {
             strip.close()
             strips[display] = nil
         }
+        // Windows on a display that just became the main one; those macOS moves over from a
+        // display that went away report their move and are adopted then.
+        for id in tracker.windowIDs { _ = adopt(id) }
         commit(.init(layoutChanged: true))
+    }
+
+    /// Only the main display is managed.
+    private static func managed(_ displays: [DisplayInfo]) -> [DisplayInfo] {
+        displays.filter(\.isMain)
+    }
+
+    private var screenFrames: [CGRect] { screens.map(\.frame) }
+
+    /// Whether most of the frame is on the main display, the only one managed.
+    private func isOnMainDisplay(_ frame: CGRect) -> Bool {
+        guard let main = state.mainDisplay else { return false }
+        return DisplayInfo.display(containing: frame, in: screens) == main
     }
 
     // MARK: Strip UI
@@ -704,11 +788,6 @@ final class Coordinator: WindowTrackerDelegate {
         model.icon = { [weak self] pid in self?.icon(for: pid) }
         model.onSelect = { [weak self] id in self?.select(id) }
         model.onMoveFocusedWindow = { [weak self] id in self?.perform(.moveWindow(id)) }
-        model.onMoveWorkspaceToNextDisplay = { [weak self] in
-            guard let self else { return }
-            _ = self.state.noteFocusedDisplay(display)
-            self.perform(.moveWorkspaceToNextDisplay)
-        }
         model.onNoticeAction = { action in
             switch action {
             case .openAccessibility: Permissions.openAccessibilitySettings()

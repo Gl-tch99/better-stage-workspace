@@ -90,7 +90,6 @@ struct WorkspaceCardView: View {
         }
         .contextMenu {
             Button("将当前窗口移到此工作区") { model.onMoveFocusedWindow(card.id) }
-            Button("将当前工作区移到下一显示器") { model.onMoveWorkspaceToNextDisplay() }
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(accessibilityText)

@@ -48,7 +48,6 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         let shortcuts = Dictionary(coordinator.config.hotkeys.map { ($0.command, $0.combo) }, uniquingKeysWith: { a, _ in a })
 
         for display in state.displays {
-            if state.displays.count > 1 { menu.addItem(.sectionHeader(title: display.name)) }
             for ws in state.workspaces(on: display.id).sorted(by: { $0.index < $1.index }) {
                 let count = ws.windowOrder.count
                 let title = "\(ws.index)  \(ws.name ?? "工作区")" + (count > 0 ? "  ·  \(count)" : "")
@@ -107,11 +106,6 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         move.submenu = moveMenu
         move.isEnabled = state.focusedWindow != nil
         menu.addItem(move)
-        if state.displays.count > 1 {
-            menu.addItem(action("将当前工作区移到下一显示器") { [weak coordinator] in
-                coordinator?.perform(.moveWorkspaceToNextDisplay)
-            })
-        }
         // Quitting always puts parked windows back (see AppDelegate), so this is the explicit recovery path.
         menu.addItem(action("恢复所有窗口并退出") { NSApp.terminate(nil) })
 

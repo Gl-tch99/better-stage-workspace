@@ -64,7 +64,7 @@ struct SwitchingTests {
     }
 
     @Test func selectingAWorkspaceOnAnotherDisplayActivatesItThereAndMovesFocus() throws {
-        let config = try Fixtures.config(#"{ "workspaces": [ {"name":"代码","display":"main"}, {"name":"聊天","display":"secondary"}, {"name":"资料","display":"secondary"} ] }"#)
+        let config = try Fixtures.config(#"{ "workspaces": [ {"name":"代码"}, {"name":"聊天"}, {"name":"资料"} ] }"#)
         var state = WorkspaceState(config: config, displays: [Fixtures.laptop, Fixtures.external])
         _ = state.noteFocusedDisplay(1)
 
@@ -89,12 +89,11 @@ struct SwitchingTests {
     }
 
     @Test func untargetedCommandsFollowKeyboardFocusDisplay() throws {
-        let config = try Fixtures.config(#"{ "workspaces": [ {"display":"main"}, {"display":"secondary"}, {"display":"secondary"} ] }"#)
-        var state = WorkspaceState(config: config, displays: [Fixtures.laptop, Fixtures.external])
+        var state = try Fixtures.threeWorkspaces()
         _ = state.noteFocusedDisplay(2)
-        _ = state.perform(.switchNext, now: Fixtures.t0)
-        #expect(state.activeLabel(on: 2) == "3")
-        #expect(state.activeLabel(on: 1) == "1")
+        _ = state.perform(.toggleLayout, now: Fixtures.t0)
+        #expect(state.workspace(state.id("资料"))?.layout == .float)
+        #expect(state.workspace(state.id("代码"))?.layout == .bsp)
     }
 
     @Test func backAndForthReturnsToPreviousWorkspace() throws {
@@ -268,35 +267,40 @@ struct ExternalActivationTests {
 
 @Suite("Displays")
 struct DisplayTests {
-    @Test func movingAWorkspaceToTheNextDisplayRemapsItsWindows() throws {
-        var state = try Fixtures.threeWorkspaces()
-        _ = state.noteFocusedDisplay(1)
+    @Test func releasingAWindowFreesItsCellWithoutMovingFocus() throws {
+        var state = try Fixtures.threeWorkspaces(displays: [Fixtures.laptop])
+        _ = state.assignNewWindow(window(1, pid: 5), now: Fixtures.t0)
+        _ = state.assignNewWindow(window(2, pid: 6), now: Fixtures.t0)
+        _ = state.noteFocus(WindowID(2), now: Fixtures.t0.addingTimeInterval(1))
+
+        state.releaseWindow(WindowID(2))
+        #expect(state.windows[WindowID(2)] == nil)
+        #expect(state.focusedWindow == nil)
+        let ws = try #require(state.workspace(state.id("代码")))
+        #expect(ws.windowOrder == [WindowID(1)])
+        #expect(ws.tree.windows == [WindowID(1)])
+        // The focus that follows is the user's, on the window they took away: not ours to answer.
+        #expect(!state.noteFocus(WindowID(2), now: Fixtures.t0.addingTimeInterval(2)).layoutChanged)
+    }
+
+    @Test func displayContainingPrefersTheLargestOverlapThenTheNearestDisplay() {
+        let displays = [Fixtures.laptop, Fixtures.external]
+        // Mostly on the external display, though it starts on the laptop.
+        #expect(DisplayInfo.display(containing: CGRect(x: 1400, y: 100, width: 800, height: 600), in: displays) == 2)
+        #expect(DisplayInfo.display(containing: CGRect(x: 100, y: 100, width: 800, height: 600), in: displays) == 1)
+        // Off every display: the nearest one.
+        #expect(DisplayInfo.display(containing: CGRect(x: -900, y: 100, width: 800, height: 600), in: displays) == 1)
+    }
+
+    @Test func mainDisplayChangeMovesEveryWorkspaceToTheNewMainDisplay() throws {
+        var state = WorkspaceState(config: try Fixtures.config(#"{ "workspaces": [ {}, {} ] }"#), displays: [Fixtures.laptop])
         _ = state.assignNewWindow(window(1), now: Fixtures.t0)
-        let result = state.perform(.moveWorkspaceToNextDisplay, now: Fixtures.t0)
-        #expect(result.layoutChanged)
-        #expect(state.workspace(state.id("代码"))?.display == 2)
-        #expect(state.activeLabel(on: 2) == "代码")
-        #expect(state.activeLabel(on: 1) == "2")
+        var newMain = Fixtures.external
+        newMain.isMain = true
+        state.updateDisplays([newMain])
+        #expect(state.workspaces.allSatisfy { $0.display == 2 })
+        #expect(state.activeLabel(on: 2) == "1")
         #expect(state.availableFrame(for: 2)!.contains(state.windows[WindowID(1)]!.frame))
-    }
-
-    @Test func draggingAWindowOntoAnotherDisplayJoinsThatDisplaysActiveWorkspace() throws {
-        var state = try Fixtures.threeWorkspaces()
-        _ = state.noteFocusedDisplay(1)
-        _ = state.assignNewWindow(window(1), now: Fixtures.t0)
-        state.moveWindowToActiveWorkspace(WindowID(1), of: 2)
-        #expect(state.label(ofWindow: WindowID(1)) == "资料")
-        #expect(state.isVisible(WindowID(1)))
-        #expect(state.workspace(state.id("代码"))?.windowOrder.isEmpty == true)
-        #expect(state.activeLabel(on: 1) == "代码")
-    }
-
-    @Test func theLastWorkspaceOfADisplayCannotBeMovedAway() throws {
-        var state = try Fixtures.threeWorkspaces()
-        _ = state.noteFocusedDisplay(2)
-        let result = state.perform(.moveWorkspaceToNextDisplay, now: Fixtures.t0)
-        #expect(!result.layoutChanged)
-        #expect(state.workspace(state.id("资料"))?.display == 2)
     }
 
     @Test func disconnectingADisplayMovesItsWorkspacesToTheRemainingOne() throws {

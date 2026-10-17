@@ -2,7 +2,7 @@
 
 macOS 工作区管理器：多工作区快捷键切换 + Stage Manager 风格的实时预览 sidebar。
 
-- 每块显示器一条 sidebar，实时预览本屏所有工作区并高亮当前工作区；各屏独立切换。
+- 只管理主显示器：sidebar 显示在主显示器上，实时预览所有工作区并高亮当前工作区；副屏上的窗口不受管理。
 - 窗口区默认 BSP 平铺，可按工作区切换为浮动布局；间距可配置。
 - 快捷键切换工作区、迁移窗口；按应用规则分配新窗口；浮动规则排除不适合平铺的窗口。
 
@@ -45,7 +45,7 @@ swift run BetterStage --demo --position top   # sidebar 放在顶部
   "workspaces": [
     { "name": "代码" },
     { "name": "设计", "layout": "float" },
-    { "name": "资料", "display": "secondary" },
+    { "name": "资料" },
     { },
     { }
   ],
@@ -96,13 +96,8 @@ swift run BetterStage --demo --position top   # sidebar 放在顶部
 
 - `name`：显示名称，也可在规则和命令中引用。省略时显示序号。名称重复、或与其他工作区的序号冲突（例如第 3 个叫 `"1"`）时改用序号。
 - `layout`：`bsp` 或 `float`，覆盖 `layout.default`。运行中可用 `toggle-layout` 切换。
-- `display`：指定显示器。可选值：
-  - `main`（或 `primary`）：主显示器
-  - `secondary`：第一个非主显示器
-  - 数字：按从左到右排列的第 N 块显示器
-  - 其他文本：显示器名称中包含该文本（不区分大小写）
 
-  未指定或该显示器不存在时，工作区放在主显示器；指定的显示器断开后工作区移到主显示器，重新连接时迁回。没有工作区的显示器会借用一个未指定 `display` 的工作区，无可借用时新建一个。
+所有工作区都在主显示器上。旧版本的 `display` 字段已不再支持，写了会被忽略并在“配置提示”中提示。
 
 ### `appRules`
 
@@ -145,8 +140,7 @@ swift run BetterStage --demo --position top   # sidebar 放在顶部
 | `move-window <名称或序号>` | 把聚焦窗口移过去，自己留在原处 | ⌥⇧1–9 |
 | `move-window-follow <名称或序号>` | 把聚焦窗口移过去并跟过去 | 未绑定 |
 | `workspace-back-and-forth` | 回到上一个工作区 | ⌥⇥ |
-| `workspace-next` / `workspace-prev` | 本屏下一个 / 上一个工作区 | ⌥] / ⌥[ |
-| `move-workspace-to-next-display` | 把当前工作区移到下一块显示器 | ⌃⌥⌘→ |
+| `workspace-next` / `workspace-prev` | 下一个 / 上一个工作区 | ⌥] / ⌥[ |
 | `focus left/down/up/right` | 按方向切换焦点 | ⌃⌥ ←↓↑→，或 ⌃⌥ H/J/K/L |
 | `swap left/down/up/right` | 与该方向的平铺窗口交换 | ⌃⌥⇧ ←↓↑→ |
 | `resize grow` / `resize shrink` | 当前拆分比例 ±5% | ⌃⌥= / ⌃⌥- |
@@ -159,7 +153,8 @@ swift run BetterStage --demo --position top   # sidebar 放在顶部
 
 ## 其他交互
 
-- **鼠标**：拖动平铺窗口落到另一个平铺窗口上会交换，落空则弹回原格子，拖到另一块屏会并入那里的当前工作区；拖动平铺窗口的边缘只移动被拖动那条边的拆分线。只有在窗口上（或其边缘附近）按下的鼠标才算拖动，应用自己挪动窗口不会被当成拖动。
+- **鼠标**：拖动平铺窗口落到另一个平铺窗口上会交换，落空则弹回原格子；拖动平铺窗口的边缘只移动被拖动那条边的拆分线。只有在窗口上（或其边缘附近）按下的鼠标才算拖动，应用自己挪动窗口不会被当成拖动。
+- **副屏**：只管理主显示器。启动时位于副屏的窗口、在副屏上新开的窗口都保持原样；把窗口拖到副屏即脱离管理，留在原处；把副屏窗口拖到主屏（或副屏断开、窗口被移到主屏）后，它加入主屏的当前工作区。
 - **布局保持**：每次放置后都会回读窗口位置，应用没跟上、把窗口挪回原位或之后自己移动窗口时会重新放回格子（同一窗口 10 秒内最多纠正 3 次，避免与不断调整尺寸的应用拉锯）；停放的窗口被移回屏幕时会重新停放。关闭的窗口即使漏发通知也会被定期清理，不留空格子。
 - **隐藏与全屏**：应用被隐藏（⌘H）或窗口进入原生全屏时，它的格子让给其他窗口；恢复显示或退出全屏后重新插入布局。
 - **菜单栏**：可切换“实时预览”“淡化其他应用窗口”“主题”（只改写配置中的对应一项）和“开机启动”（需从应用包运行），以及重新加载配置、查看配置提示、“恢复所有窗口并退出”。
@@ -169,11 +164,11 @@ swift run BetterStage --demo --position top   # sidebar 放在顶部
 
 - 原生全屏窗口只让出格子，不管理它所在的 Space；不处理系统 Spaces、弹窗与子窗口；需要关闭系统“台前调度”。
 - 已验证：核心模型测试全部通过；`--demo` 下 sidebar 渲染、实时帧管线与切换正常；端到端测试（`scripts/e2e.sh`）用真实窗口验证了放置、回读重试、最小尺寸判定、字符网格、无响应应用、连续放置只执行最后一次、停放与纠正次数上限。
-- 尚未在授权后的真机上完整验收：拖动交换与边缘调整、隐藏应用与原生全屏、停放窗口的持续采集、双屏行为。
+- 尚未在授权后的真机上完整验收：拖动交换与边缘调整、隐藏应用与原生全屏、停放窗口的持续采集、副屏窗口的脱离与接管。
 
 ## 代码结构
 
 - `Sources/WorkspaceCore`：不依赖 AppKit 的状态模型、BSP 树、配置解析与几何计算，由 `Tests/WorkspaceCoreTests` 覆盖。
 - `Sources/BetterStage/Platform`：Accessibility 窗口跟踪、放置与回读校验（`PlacementSupervisor`）、全局快捷键、权限、恢复文件、配置监听。`Tests/BetterStageE2ETests` 用 `Tests/E2EWindowHost` 的真实窗口端到端验证放置。
 - `Sources/BetterStage/Preview`：ScreenCaptureKit 逐窗口采集。
-- `Sources/BetterStage/UI`：各显示器的 sidebar（SwiftUI + Liquid Glass）。
+- `Sources/BetterStage/UI`：主显示器的 sidebar（SwiftUI + Liquid Glass）。

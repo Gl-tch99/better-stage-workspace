@@ -94,7 +94,7 @@ final class WindowTracker {
             discovered += attachNow(app)
         }
         delegate?.trackerDidDiscover(discovered, atLaunch: true)
-        if let front = NSWorkspace.shared.frontmostApplication { reportFocus(of: front.processIdentifier) }
+        reportFrontmostFocus()
     }
 
     func stop() {
@@ -108,6 +108,21 @@ final class WindowTracker {
     }
 
     func element(for id: WindowID) -> AXUIElement? { elements[id] }
+
+    /// Every window followed, including those on displays that are not managed.
+    var windowIDs: [WindowID] { Array(elements.keys) }
+
+    /// A fresh description of a followed window, e.g. once it moves onto the managed display.
+    func describe(_ id: WindowID) -> TrackedWindow? {
+        guard let element = elements[id], let pid = element.pid, let entry = apps[pid],
+              let frame = element.frame else { return nil }
+        return trackedWindow(id, element: element, frame: frame, in: entry)
+    }
+
+    /// Reports the frontmost app's focused window again, e.g. after a window became managed.
+    func reportFrontmostFocus() {
+        if let front = NSWorkspace.shared.frontmostApplication { reportFocus(of: front.processIdentifier) }
+    }
 
     func appElement(for pid: pid_t) -> AXUIElement? { apps[pid]?.element }
 
@@ -190,9 +205,13 @@ final class WindowTracker {
             AXObserverAddNotification(observer, element, kAXUIElementDestroyedNotification as CFString,
                                       Unmanaged.passUnretained(self).toOpaque())
         }
-        return TrackedWindow(id: id, pid: entry.app.processIdentifier, bundleID: entry.app.bundleIdentifier,
-                             element: element, frame: frame, isMinimized: element.isMinimized,
-                             isAppHidden: entry.app.isHidden, title: element.title, isResizable: element.isResizable)
+        return trackedWindow(id, element: element, frame: frame, in: entry)
+    }
+
+    private func trackedWindow(_ id: WindowID, element: AXUIElement, frame: CGRect, in entry: AppEntry) -> TrackedWindow {
+        TrackedWindow(id: id, pid: entry.app.processIdentifier, bundleID: entry.app.bundleIdentifier,
+                      element: element, frame: frame, isMinimized: element.isMinimized,
+                      isAppHidden: entry.app.isHidden, title: element.title, isResizable: element.isResizable)
     }
 
     // MARK: AXObserver

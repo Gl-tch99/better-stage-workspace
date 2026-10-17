@@ -4,7 +4,7 @@ import Foundation
 public struct ConfigFile: Codable, Sendable {
     public struct WorkspaceEntry: Codable, Sendable {
         public var name: String?
-        /// "main", "secondary", a 1-based left-to-right position, or part of the display name.
+        /// No longer supported: only the main display is managed. Read only to warn about it.
         public var display: String?
         /// "bsp" or "float"; falls back to `layout.default`.
         public var layout: String?
@@ -67,7 +67,6 @@ public struct WorkspaceDefinition: Equatable, Sendable {
     public let id: WorkspaceID
     public let index: Int
     public let name: String?
-    public let preferredDisplay: DisplaySelector?
     /// Explicit layout; nil uses the global default.
     public let layout: LayoutMode?
     public var label: String { name ?? String(index) }
@@ -170,7 +169,6 @@ public enum ConfigLoader {
             ("alt+tab", "workspace-back-and-forth"),
             ("alt+]", "workspace-next"),
             ("alt+[", "workspace-prev"),
-            ("ctrl+alt+cmd+right", "move-workspace-to-next-display"),
         ]
         for direction in Direction.allCases {
             bindings.append(("ctrl+alt+\(direction.rawValue)", "focus \(direction.rawValue)"))
@@ -241,8 +239,10 @@ public enum ConfigLoader {
             }
             definitions.append(WorkspaceDefinition(
                 id: WorkspaceID(index), index: index, name: name,
-                preferredDisplay: entry.display.map(DisplaySelector.init),
                 layout: layoutMode(entry.layout, context: "第 \(index) 个工作区")))
+        }
+        if entries.contains(where: { $0.display != nil }) {
+            warnings.append("只管理主显示器，工作区的 display 设置已忽略")
         }
 
         func lookup(_ reference: String) -> WorkspaceID? {
@@ -361,7 +361,6 @@ public enum ConfigLoader {
         case "workspace-next": return .success(.switchNext)
         case "workspace-prev": return .success(.switchPrevious)
         case "workspace-back-and-forth": return .success(.backAndForth)
-        case "move-workspace-to-next-display": return .success(.moveWorkspaceToNextDisplay)
         case "focus": return direction().map(Command.focus)
         case "swap": return direction().map(Command.swap)
         case "resize":

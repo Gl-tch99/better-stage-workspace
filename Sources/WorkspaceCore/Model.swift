@@ -37,39 +37,11 @@ public enum ResizeStep: String, Sendable {
     case grow, shrink
 }
 
-public enum DisplaySelector: Equatable, Sendable {
-    case main
-    case secondary
-    /// 1-based position when displays are ordered left to right.
-    case position(Int)
-    /// Case-insensitive substring of the display's localized name.
-    case name(String)
-
-    init(_ text: String) {
-        switch text.lowercased() {
-        case "main", "primary": self = .main
-        case "secondary": self = .secondary
-        default: self = Int(text).map(Self.position) ?? .name(text)
-        }
-    }
-
-    func resolve(in displays: [DisplayInfo]) -> DisplayID? {
-        let ordered = displays.sorted { ($0.frame.minX, $0.frame.minY) < ($1.frame.minX, $1.frame.minY) }
-        switch self {
-        case .main: return displays.first(where: \.isMain)?.id
-        case .secondary: return displays.first(where: { !$0.isMain })?.id
-        case .position(let n): return ordered.indices.contains(n - 1) ? ordered[n - 1].id : nil
-        case .name(let text): return displays.first { $0.name.localizedCaseInsensitiveContains(text) }?.id
-        }
-    }
-}
-
 public struct Workspace: Equatable, Sendable, Identifiable {
     public let id: WorkspaceID
     /// 1-based default index shown when the workspace has no name.
     public let index: Int
     public var name: String?
-    public var preferredDisplay: DisplaySelector?
     public internal(set) var display: DisplayID?
     /// Most recently focused first; also the stacking order used for previews.
     public internal(set) var windowOrder: [WindowID] = []
@@ -129,7 +101,6 @@ public enum Command: Hashable, Sendable {
     case backAndForth
     case moveWindow(WorkspaceID)
     case moveWindowAndFollow(WorkspaceID)
-    case moveWorkspaceToNextDisplay
     case focus(Direction)
     case swap(Direction)
     case resize(ResizeStep)

@@ -85,7 +85,8 @@ struct LayoutConfigTests {
         #expect(map[KeyCombo(key: "space", modifiers: ctrlAlt)] == .toggleLayout)
         #expect(map[KeyCombo(key: "t", modifiers: ctrlAlt)] == nil)
         #expect(map[KeyCombo(key: "f", modifiers: ctrlAlt)] == .toggleFloat)
-        #expect(map[KeyCombo(key: "right", modifiers: ctrlAlt.union([.command]))] == .moveWorkspaceToNextDisplay)
+        // Only the main display is managed: nothing moves workspaces between displays.
+        #expect(map[KeyCombo(key: "right", modifiers: ctrlAlt.union([.command]))] == nil)
     }
 
     @Test func configuredHotkeysMergeOverTheDefaults() throws {
@@ -158,6 +159,19 @@ struct LayoutConfigTests {
     @Test func badTilingArgumentsWarn() throws {
         let result = try resolve(#"{ "hotkeys": { "cmd+alt+k": "focus sideways", "cmd+alt+j": "resize huge" } }"#)
         #expect(result.warnings.count == 2)
+    }
+
+    /// Only the main display is managed, so settings that target other displays are dropped with a hint.
+    @Test func displaySettingsAreIgnoredWithAWarning() throws {
+        let result = try resolve("""
+        {
+          "workspaces": [ { "name": "代码", "display": "main" }, { "name": "资料", "display": "secondary" } ],
+          "hotkeys": { "ctrl+alt+cmd+right": "move-workspace-to-next-display" }
+        }
+        """)
+        #expect(result.config.workspaces.map(\.label) == ["代码", "资料"])
+        #expect(result.warnings.count == 2)
+        #expect(bindings(result)[KeyCombo(key: "right", modifiers: [.control, .option, .command])] == nil)
     }
 }
 

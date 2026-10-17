@@ -78,17 +78,6 @@ struct TilingTests {
         #expect(state.workspace(state.id("代码"))?.tree.windows.count == 2)
     }
 
-    @Test func treesFollowTheirWorkspaceToAnotherDisplay() throws {
-        var state = try tiledPair()
-        _ = state.switchTo(state.workspaces[1].id, now: Fixtures.t0)
-        _ = state.switchTo(state.id("代码"), now: Fixtures.t0)
-        _ = state.perform(.moveWorkspaceToNextDisplay, now: Fixtures.t0)
-        let external = try #require(state.availableFrame(for: 2))
-        for id in [w(1), w(2)] {
-            #expect(external.contains(try #require(state.placedFrame(of: id))))
-        }
-    }
-
     /// The platform layer lays out each workspace once and looks windows up in the result.
     @Test func workspaceFramesMatchEachWindowsPlacedFrame() throws {
         var state = try tiledPair()
@@ -274,15 +263,6 @@ struct TiledMouseTests {
         let drop = state.dropTiledWindow(w(2), at: CGPoint(x: 912, y: 500))
         #expect(drop == .snappedBack)
         #expect(state.placedFrame(of: w(2)) == rightHalf)
-    }
-
-    @Test func droppingOnAnotherDisplayJoinsItsActiveWorkspace() throws {
-        var state = try tiledPair()
-        let drop = state.dropTiledWindow(w(2), at: CGPoint(x: 2400, y: 500))
-        #expect(drop == .movedToDisplay(2))
-        #expect(state.label(ofWindow: w(2)) == "资料")
-        #expect(state.placedFrame(of: w(2)) == state.availableFrame(for: 2))
-        #expect(state.placedFrame(of: w(1)) == area)
     }
 
     @Test func resizingAnEdgeReflowsTheNeighbour() throws {

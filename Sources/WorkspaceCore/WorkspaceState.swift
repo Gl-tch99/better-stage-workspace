@@ -3,6 +3,7 @@ import Foundation
 
 /// The complete workspace model: a global set of workspaces assigned to displays, an
 /// independent active workspace per display, per-window membership and each workspace's layout.
+/// The app hands it only the main display; windows elsewhere are never managed.
 ///
 /// All methods are pure state transitions. The platform layer reads `isVisible(_:)` and
 /// `placedFrame(of:)` to show or park windows and acts on the returned `Transition` for focus changes.
@@ -34,7 +35,7 @@ public struct WorkspaceState: Sendable {
 
     public init(config: ResolvedConfig, displays: [DisplayInfo]) {
         workspaces = config.workspaces.map {
-            var ws = Workspace(id: $0.id, index: $0.index, name: $0.name, preferredDisplay: $0.preferredDisplay)
+            var ws = Workspace(id: $0.id, index: $0.index, name: $0.name)
             ws.layout = $0.layout ?? config.layout.defaultMode
             return ws
         }
@@ -163,16 +164,7 @@ public struct WorkspaceState: Sendable {
 
     /// Display whose area contains most of the rectangle.
     public func displayContaining(_ rect: CGRect) -> DisplayID? {
-        let scored = displays.map { d -> (DisplayID, CGFloat) in
-            let i = d.frame.intersection(rect)
-            return (d.id, i.isNull ? 0 : i.width * i.height)
-        }
-        if let best = scored.max(by: { $0.1 < $1.1 }), best.1 > 0 { return best.0 }
-        let center = FrameMath.center(rect)
-        return displays.min {
-            hypot(FrameMath.center($0.frame).x - center.x, FrameMath.center($0.frame).y - center.y)
-                < hypot(FrameMath.center($1.frame).x - center.x, FrameMath.center($1.frame).y - center.y)
-        }?.id
+        DisplayInfo.display(containing: rect, in: displays)
     }
 
     // MARK: Commands
@@ -188,7 +180,6 @@ public struct WorkspaceState: Sendable {
             return switchTo(previous, now: now)
         case .moveWindow(let id): return moveFocusedWindow(to: id, now: now)
         case .moveWindowAndFollow(let id): return moveFocusedWindowAndFollow(to: id, now: now)
-        case .moveWorkspaceToNextDisplay: return moveActiveWorkspaceToNextDisplay(now: now)
         case .focus(let direction): return focus(direction)
         case .swap(let direction): return swapFocused(direction)
         case .resize(let step): return adjustFocusedSplit(by: step == .grow ? Self.resizeStep : -Self.resizeStep)
@@ -258,38 +249,6 @@ public struct WorkspaceState: Sendable {
         return transition
     }
 
-    /// The user dragged a visible window onto another display: it joins the workspace shown there.
-    /// The caller keeps the window's on-screen frame; nothing becomes hidden.
-    public mutating func moveWindowToActiveWorkspace(_ id: WindowID, of display: DisplayID) {
-        guard let window = windows[id], let target = activeWorkspace[display], target != window.workspace else { return }
-        untile(id, from: window.workspace)
-        removeFromOrder(id, in: window.workspace)
-        insertInOrder(id, in: target, atFront: true)
-        windows[id]?.workspace = target
-        tile(id)
-        if focusedWindow == id { focusedDisplay = display }
-    }
-
-    public mutating func moveActiveWorkspaceToNextDisplay(now: Date) -> Transition {
-        guard displays.count > 1, let source = operationDisplay, let moving = activeWorkspace[source] else { return .none }
-        let remaining = workspaces(on: source).filter { $0.id != moving }
-        guard let replacement = remaining.first(where: { $0.id == previousWorkspace[source] }) ?? remaining.first
-        else { return .none }
-        let ordered = orderedDisplays
-        guard let i = ordered.firstIndex(of: source) else { return .none }
-        let target = ordered[(i + 1) % ordered.count]
-
-        relocate(moving, to: target)
-        activeWorkspace[source] = replacement.id
-        previousWorkspace[source] = nil
-        previousWorkspace[target] = activeWorkspace[target]
-        activeWorkspace[target] = moving
-        programmaticUntil = now.addingTimeInterval(Self.echoWindow)
-        focusedDisplay = target
-        let focus = workspace(moving)?.windowOrder.first
-        return Transition(layoutChanged: true, focusWindow: focus, focusDisplay: target)
-    }
-
     // MARK: Window lifecycle
 
     /// Initial membership of a newly created window: app rule first, otherwise the active
@@ -342,6 +301,17 @@ public struct WorkspaceState: Sendable {
             : nil
         focusedWindow = next
         return Transition(layoutChanged: false, focusWindow: next)
+    }
+
+    /// The window left the managed display. It is forgotten without moving focus: the user is
+    /// still working with it over there.
+    public mutating func releaseWindow(_ id: WindowID) {
+        guard let window = windows[id] else { return }
+        untile(id, from: window.workspace)
+        windows[id] = nil
+        removeFromOrder(id, in: window.workspace)
+        echoUntil[id] = nil
+        if focusedWindow == id { focusedWindow = nil }
     }
 
     /// Focus notification from the system (click, Dock, ⌘Tab, app-internal changes).
@@ -510,7 +480,6 @@ public struct WorkspaceState: Sendable {
 
     public enum TiledDrop: Equatable, Sendable {
         case swapped(with: WindowID)
-        case movedToDisplay(DisplayID)
         case snappedBack
     }
 
@@ -521,14 +490,6 @@ public struct WorkspaceState: Sendable {
         if let other = frames.keys.sorted().first(where: { $0 != id && frames[$0]!.contains(point) }) {
             modify(window.workspace) { $0.tree.swap(id, other) }
             return .swapped(with: other)
-        }
-        let home = workspace(window.workspace)?.display
-        if let target = displays.first(where: { $0.frame.contains(point) })?.id, target != home, activeWorkspace[target] != nil {
-            if let from = home.flatMap(availableFrame), let to = availableFrame(for: target) {
-                windows[id]?.frame = FrameMath.remap(window.frame, from: from, to: to)
-            }
-            moveWindowToActiveWorkspace(id, of: target)
-            return .movedToDisplay(target)
         }
         return .snappedBack
     }
@@ -571,7 +532,6 @@ public struct WorkspaceState: Sendable {
         let oldAvailable = Dictionary(uniqueKeysWithValues: displays.map {
             ($0.id, StripGeometry.availableFrame(visibleFrame: $0.visibleFrame, settings: strip))
         })
-        let previouslyPresent = Set(displays.map(\.id))
         displays = newDisplays
         let present = Set(newDisplays.map(\.id))
         guard let main = mainDisplay else {
@@ -585,36 +545,26 @@ public struct WorkspaceState: Sendable {
         }
         if let focusedDisplay, !present.contains(focusedDisplay) { self.focusedDisplay = nil }
 
-        // A preferred display reclaims its workspaces when it (re)connects, unless they are on screen elsewhere.
+        // Workspaces of a display that went away move to the main display.
         for ws in workspaces {
-            let preferred = ws.preferredDisplay?.resolve(in: newDisplays)
-            let current = ws.display.flatMap { present.contains($0) ? $0 : nil }
-            let target: DisplayID
-            if let preferred, preferred != current, !previouslyPresent.contains(preferred), !isActive(ws.id) {
-                target = preferred
-            } else if let current {
-                target = current
-            } else {
-                target = preferred ?? main
-            }
+            let target = ws.display.flatMap { present.contains($0) ? $0 : nil } ?? main
             if ws.display != target {
                 let from = ws.display.flatMap { oldAvailable[$0] }
                 relocate(ws.id, to: target, previousArea: from)
             }
         }
 
-        // Every display needs a workspace: borrow an unpinned one, or create one.
+        // Every display needs a workspace: borrow an inactive one, or create one.
         for d in orderedDisplays where workspaces(on: d).isEmpty {
             let donor = workspaces.reversed().first { ws in
-                ws.preferredDisplay == nil && !isActive(ws.id)
-                    && ws.display.map { workspaces(on: $0).count > 1 } == true
+                !isActive(ws.id) && ws.display.map { workspaces(on: $0).count > 1 } == true
             }
             if let donor {
                 relocate(donor.id, to: d, previousArea: donor.display.flatMap { oldAvailable[$0] ?? availableFrame(for: $0) })
             } else {
                 let index = workspaces.count + 1
                 var ws = Workspace(id: WorkspaceID((workspaces.map(\.id.rawValue).max() ?? 0) + 1),
-                                   index: index, name: nil, preferredDisplay: nil)
+                                   index: index, name: nil)
                 ws.display = d
                 ws.layout = layout.defaultMode
                 workspaces.append(ws)

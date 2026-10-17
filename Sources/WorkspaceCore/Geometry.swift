@@ -19,6 +19,20 @@ public struct DisplayInfo: Equatable, Sendable {
         self.visibleFrame = visibleFrame
         self.isMain = isMain
     }
+
+    /// Display whose frame contains most of the rectangle, or the nearest one when none does.
+    public static func display(containing rect: CGRect, in displays: [DisplayInfo]) -> DisplayID? {
+        let scored = displays.map { d -> (DisplayID, CGFloat) in
+            let i = d.frame.intersection(rect)
+            return (d.id, i.isNull ? 0 : i.width * i.height)
+        }
+        if let best = scored.max(by: { $0.1 < $1.1 }), best.1 > 0 { return best.0 }
+        let center = FrameMath.center(rect)
+        return displays.min {
+            hypot(FrameMath.center($0.frame).x - center.x, FrameMath.center($0.frame).y - center.y)
+                < hypot(FrameMath.center($1.frame).x - center.x, FrameMath.center($1.frame).y - center.y)
+        }?.id
+    }
 }
 
 public enum StripPosition: String, Codable, Sendable, CaseIterable {
