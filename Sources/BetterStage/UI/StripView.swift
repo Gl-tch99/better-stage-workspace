@@ -140,6 +140,9 @@ struct WorkspaceCardView: View {
                 .lineLimit(1)
                 .truncationMode(.tail)
             Spacer(minLength: 2)
+            if !card.floatingApps.isEmpty {
+                FloatingBadge(apps: card.floatingApps, hint: model.toggleFloatHint)
+            }
             LayoutBadge(layout: card.layout)
         }
         .frame(width: model.previewSize.width, height: StripMetrics.labelHeight)
@@ -152,7 +155,8 @@ struct WorkspaceCardView: View {
 
     private var accessibilityText: String {
         let title = card.name ?? "工作区 \(card.index)"
-        return "\(title)，\(card.layout.title)，\(windowCountText)\(isActive ? "，当前" : "")"
+        let floating = card.floatingApps.isEmpty ? "" : "，\(card.floatingApps.count) 个浮动窗口"
+        return "\(title)，\(card.layout.title)，\(windowCountText)\(floating)\(isActive ? "，当前" : "")"
     }
 }
 
@@ -188,6 +192,32 @@ private struct LayoutBadge: View {
         }
         .foregroundStyle(.secondary)
         .contentTransition(.symbolEffect(.replace))
+    }
+}
+
+/// Windows floating above a tiling layout take no cell, so new windows open beside the tiled ones
+/// instead of splitting them; the badge says so, with the apps and the shortcut that tiles them.
+private struct FloatingBadge: View {
+    let apps: [String]
+    let hint: String?
+
+    var body: some View {
+        HStack(spacing: 2) {
+            Image(systemName: LayoutMode.float.symbolName)
+                .font(.system(size: 9.5, weight: .semibold))
+            Text(apps.count, format: .number)
+                .font(.system(size: 10.5, weight: .semibold))
+                .monospacedDigit()
+        }
+        .foregroundStyle(.orange)
+        .help(helpText)
+        .contentTransition(.numericText())
+    }
+
+    private var helpText: String {
+        let names = apps.reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }.joined(separator: "、")
+        let fix = hint.map { "聚焦后按 \($0)" } ?? "聚焦后执行 toggle-float"
+        return "\(apps.count) 个浮动窗口（\(names)）不参与平铺，新窗口不会与它分屏。\(fix)回到平铺。"
     }
 }
 

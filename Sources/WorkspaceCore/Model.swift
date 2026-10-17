@@ -51,8 +51,6 @@ public struct Workspace: Equatable, Sendable, Identifiable {
     /// Most recently focused first; also the stacking order used for previews.
     public internal(set) var windowOrder: [WindowID] = []
     public internal(set) var layout: LayoutMode = .bsp
-    /// The tiling layout `toggle-layout` returns to from free layout.
-    public internal(set) var tilingLayout: LayoutMode = .bsp
     /// Tiled windows of the workspace in BSP layout. Kept while in another layout so switching back restores it.
     public internal(set) var tree = BSPTree()
     /// Tiled windows of the workspace in stack layout, kept like `tree`.
@@ -97,6 +95,9 @@ public struct ManagedWindow: Equatable, Sendable {
     public internal(set) var isFloating = false
     /// False until `frame` is a position the user saw in free layout; leaving BSP then keeps the tiled position.
     public internal(set) var hasFloatFrame = false
+    /// Learned from the app keeping the window larger than its cell; 0 where it never did. BSP
+    /// layout grows the window's cell to it where the neighbours leave room.
+    public internal(set) var minimumSize: CGSize = .zero
 
     /// Minimized, hidden with its app or in native full screen: not shown in its workspace and
     /// out of its tree, so no empty cell stays behind.
@@ -143,11 +144,5 @@ extension Workspace {
         case .stack: stack.contains(id)
         case .float: false
         }
-    }
-
-    /// A workspace starting in free layout returns to the default tiling layout, else to BSP.
-    mutating func setInitialLayout(_ mode: LayoutMode, default defaultMode: LayoutMode) {
-        layout = mode
-        tilingLayout = mode.isTiling ? mode : defaultMode.isTiling ? defaultMode : .bsp
     }
 }

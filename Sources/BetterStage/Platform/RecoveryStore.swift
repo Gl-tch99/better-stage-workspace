@@ -20,7 +20,6 @@ struct RecoveryStore {
         let tree: BSPTree
         /// Absent in files written before the stack layout.
         var stack: WindowStack?
-        var tilingLayout: LayoutMode?
     }
 
     struct Snapshot: Codable {
@@ -78,7 +77,7 @@ struct RecoveryStore {
         // Stable order, so an unchanged state encodes to the same bytes.
         snapshot.windows.sort { $0.windowID < $1.windowID }
         snapshot.layouts = state.workspaces.map {
-            LayoutEntry(workspaceIndex: $0.index, layout: $0.layout, tree: $0.tree, stack: $0.stack, tilingLayout: $0.tilingLayout)
+            LayoutEntry(workspaceIndex: $0.index, layout: $0.layout, tree: $0.tree, stack: $0.stack)
         }
         return try? JSONEncoder().encode(snapshot)
     }

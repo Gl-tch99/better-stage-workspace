@@ -24,11 +24,32 @@ struct BSPTreeTests {
         #expect(tree.frames(in: area, gap: gap) == [w(1): area])
     }
 
-    @Test func newWindowsSplitTheTargetAlongItsLongerSide() {
+    @Test func newWindowsSplitTheTargetInHalf() {
         let frames = threeWindowTree().frames(in: area, gap: gap)
         #expect(frames[w(1)] == CGRect(x: 0, y: 0, width: 495, height: 600))
         #expect(frames[w(2)] == CGRect(x: 505, y: 0, width: 495, height: 295))
         #expect(frames[w(3)] == CGRect(x: 505, y: 305, width: 495, height: 295))
+    }
+
+    @Test func splitsAlternateWhateverTheCellShape() {
+        // Wide enough that every cell stays wider than tall.
+        let wide = CGRect(x: 0, y: 0, width: 3000, height: 500)
+        var tree = BSPTree()
+        for n: UInt32 in 1...5 { tree.insert(w(n), splitting: n > 1 ? w(n - 1) : nil, in: wide, gap: gap) }
+        let frames = tree.frames(in: wide, gap: gap)
+        #expect(frames[w(1)] == CGRect(x: 0, y: 0, width: 1495, height: 500))
+        #expect(frames[w(2)] == CGRect(x: 1505, y: 0, width: 1495, height: 245))
+        #expect(frames[w(3)] == CGRect(x: 1505, y: 255, width: 742.5, height: 245))
+        #expect(frames[w(4)] == CGRect(x: 2257.5, y: 255, width: 742.5, height: 117.5))
+        #expect(frames[w(5)] == CGRect(x: 2257.5, y: 382.5, width: 742.5, height: 117.5))
+    }
+
+    @Test func theFirstSplitFollowsTheLongerSideOfTheArea() {
+        let tall = CGRect(x: 0, y: 0, width: 600, height: 1000)
+        var tree = BSPTree()
+        tree.insert(w(1), splitting: nil, in: tall, gap: gap)
+        tree.insert(w(2), splitting: w(1), in: tall, gap: gap)
+        #expect(tree.frames(in: tall, gap: gap)[w(2)] == CGRect(x: 0, y: 505, width: 600, height: 495))
     }
 
     @Test func withoutATargetTheLargestCellIsSplit() {
@@ -75,6 +96,37 @@ struct BSPTreeTests {
         single.insert(w(1), splitting: nil, in: area, gap: gap)
         let singleChanged = single.adjustRatio(of: w(1), by: 0.05)
         #expect(!singleChanged)
+    }
+
+    @Test func fittingMinimumsMovesTheSplitLinesTowardTheNeighbours() {
+        var tree = threeWindowTree()
+        let changed = tree.fit(minimums: [w(2): CGSize(width: 700, height: 400)], in: area, gap: gap)
+        #expect(changed)
+        let frames = tree.frames(in: area, gap: gap)
+        #expect(abs(frames[w(1)]!.width - 290) < 0.001)
+        #expect(abs(frames[w(2)]!.width - 700) < 0.001)
+        #expect(abs(frames[w(2)]!.height - 400) < 0.001)
+        #expect(abs(frames[w(3)]!.height - 190) < 0.001)
+        let again = tree.fit(minimums: [w(2): CGSize(width: 700, height: 400)], in: area, gap: gap)
+        #expect(!again)
+    }
+
+    @Test func fittingKeepsTheNeighboursMinimumsAndSharesAShortfall() {
+        var tree = threeWindowTree()
+        tree.fit(minimums: [w(1): CGSize(width: 400, height: 0), w(2): CGSize(width: 550, height: 0)], in: area, gap: gap)
+        #expect(abs(tree.frames(in: area, gap: gap)[w(1)]!.width - 440) < 0.001)
+
+        // 400 + 700 is more than the 990 pt there are: each side falls short by its share.
+        tree.fit(minimums: [w(1): CGSize(width: 400, height: 0), w(3): CGSize(width: 700, height: 0)], in: area, gap: gap)
+        let frames = tree.frames(in: area, gap: gap)
+        #expect(abs(frames[w(1)]!.width - 360) < 0.001)
+        #expect(abs(frames[w(3)]!.width - 630) < 0.001)
+    }
+
+    @Test func fittingLeavesNeighboursTheSmallestShare() {
+        var tree = threeWindowTree()
+        tree.fit(minimums: [w(2): CGSize(width: 2000, height: 0)], in: area, gap: gap)
+        #expect(abs(tree.frames(in: area, gap: gap)[w(1)]!.width - 990 * BSPTree.ratioRange.lowerBound) < 0.001)
     }
 
     @Test func draggingAnEdgeMovesTheMatchingSplitLine() {

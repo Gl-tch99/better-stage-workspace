@@ -18,6 +18,9 @@ struct CardModel: Identifiable, Equatable {
     var layout: LayoutMode
     /// Back to front.
     var slots: [SlotModel]
+    /// App names of the windows floating above a tiling layout, one per window; see
+    /// `WorkspaceState.floatingWindows(in:)`.
+    var floatingApps: [String] = []
 }
 
 struct StripNotice: Equatable {
@@ -67,6 +70,8 @@ final class StripModel {
     var previewSize: CGSize = CGSize(width: 192, height: 120)
     var wallpaper: CGImage?
     var notice: StripNotice?
+    /// The `toggle-float` shortcut, named in the floating windows badge.
+    var toggleFloatHint: String?
 
     @ObservationIgnored let hub: PreviewHub
     @ObservationIgnored var icon: (pid_t) -> CGImage? = { _ in nil }

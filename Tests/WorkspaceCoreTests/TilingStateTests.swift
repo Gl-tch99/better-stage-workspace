@@ -95,9 +95,23 @@ struct TilingTests {
 
 @Suite("Layout switching")
 struct LayoutSwitchingTests {
+    @Test func toggleLayoutCyclesThroughAllLayouts() throws {
+        var state = try tiledPair()
+        var layouts: [LayoutMode?] = []
+        for _ in 0..<4 {
+            _ = state.perform(.toggleLayout, now: Fixtures.t0)
+            layouts.append(state.workspace(state.id("代码"))?.layout)
+        }
+        #expect(layouts == [.stack, .float, .bsp, .stack])
+        // Back in BSP, the tree is the one it left.
+        _ = state.perform(.setLayout(.bsp), now: Fixtures.t0)
+        #expect(state.placedFrame(of: w(1)) == leftHalf)
+        #expect(state.placedFrame(of: w(2)) == rightHalf)
+    }
+
     @Test func switchingToFreeLayoutKeepsWindowsWhereTheyAre() throws {
         var state = try tiledPair()
-        let transition = state.perform(.toggleLayout, now: Fixtures.t0)
+        let transition = state.perform(.setLayout(.float), now: Fixtures.t0)
         #expect(transition.layoutChanged)
         #expect(state.workspace(state.id("代码"))?.layout == .float)
         #expect(state.placedFrame(of: w(1)) == leftHalf)
@@ -108,12 +122,12 @@ struct LayoutSwitchingTests {
         var state = try tiledPair()
         _ = state.perform(.resize(.grow), now: Fixtures.t0)
         let tiled = state.placedFrame(of: w(2))
-        _ = state.perform(.toggleLayout, now: Fixtures.t0)
+        _ = state.perform(.setLayout(.float), now: Fixtures.t0)
         _ = state.updateFrame(w(2), to: CGRect(x: 500, y: 300, width: 400, height: 300))
-        _ = state.perform(.toggleLayout, now: Fixtures.t0)
+        _ = state.perform(.setLayout(.bsp), now: Fixtures.t0)
         #expect(state.placedFrame(of: w(2)) == tiled)
         // The free position is remembered for the next switch.
-        _ = state.perform(.toggleLayout, now: Fixtures.t0)
+        _ = state.perform(.setLayout(.float), now: Fixtures.t0)
         #expect(state.placedFrame(of: w(2)) == CGRect(x: 500, y: 300, width: 400, height: 300))
     }
 
@@ -125,7 +139,7 @@ struct LayoutSwitchingTests {
         }
         let tiled = state.placedFrames(in: state.id("代码"))
         _ = state.noteFocusedDisplay(1)
-        _ = state.perform(.toggleLayout, now: Fixtures.t0)
+        _ = state.perform(.setLayout(.float), now: Fixtures.t0)
         #expect(state.workspace(state.id("代码"))?.layout == .float)
         #expect(state.placedFrames(in: state.id("代码")) == tiled)
     }
@@ -135,7 +149,7 @@ struct LayoutSwitchingTests {
         _ = state.noteFocusedDisplay(1)
         _ = state.assignNewWindow(window(1, frame: CGRect(x: 900, y: 100, width: 500, height: 400)), now: Fixtures.t0)
         _ = state.assignNewWindow(window(2, frame: CGRect(x: 300, y: 100, width: 500, height: 400)), now: Fixtures.t0)
-        _ = state.perform(.toggleLayout, now: Fixtures.t0)
+        _ = state.perform(.setLayout(.bsp), now: Fixtures.t0)
         #expect(state.placedFrame(of: w(2)) == leftHalf)
         #expect(state.placedFrame(of: w(1)) == rightHalf)
     }
@@ -153,9 +167,24 @@ struct LayoutSwitchingTests {
         #expect(state.placedFrame(of: w(2)) == rightHalf)
     }
 
+    @Test func floatingWindowsOfATilingWorkspaceAreListed() throws {
+        var state = try tiledPair()
+        let ws = state.id("代码")
+        #expect(state.floatingWindows(in: ws).isEmpty)
+        _ = state.perform(.toggleFloat, now: Fixtures.t0)
+        #expect(state.floatingWindows(in: ws) == [w(2)])
+        // Minimized, it is not covering anything.
+        state.setMinimized(w(2), true)
+        #expect(state.floatingWindows(in: ws).isEmpty)
+        state.setMinimized(w(2), false)
+        // In free layout every window is free; none stands out.
+        _ = state.perform(.setLayout(.float), now: Fixtures.t0)
+        #expect(state.floatingWindows(in: ws).isEmpty)
+    }
+
     @Test func toggleFloatDoesNothingInFreeLayout() throws {
         var state = try tiledPair()
-        _ = state.perform(.toggleLayout, now: Fixtures.t0)
+        _ = state.perform(.setLayout(.float), now: Fixtures.t0)
         #expect(state.perform(.toggleFloat, now: Fixtures.t0) == .none)
         #expect(state.windows[w(2)]?.isFloating == false)
     }
@@ -173,7 +202,7 @@ struct TilingCommandTests {
 
     @Test func focusAlsoWorksInFreeLayout() throws {
         var state = try tiledPair()
-        _ = state.perform(.toggleLayout, now: Fixtures.t0)
+        _ = state.perform(.setLayout(.float), now: Fixtures.t0)
         #expect(state.perform(.focus(.left), now: Fixtures.t0).focusWindow == w(1))
     }
 
@@ -298,14 +327,51 @@ struct TiledMouseTests {
         #expect(state.placedFrame(of: w(3))?.minY == 519)
     }
 
-    @Test func windowsThatRefuseTheirCellBecomeFloating() throws {
+    @Test func windowsThatRefuseTheirCellStayTiledAndGrowTheirCell() throws {
         var state = try tiledPair()
-        let floated = state.floatWindowRefusingCell(w(2), actualSize: CGSize(width: 900, height: 500))
-        #expect(floated)
-        let frame = try #require(state.placedFrame(of: w(2)))
-        #expect(frame.size == CGSize(width: 900, height: 500))
-        #expect(state.windows[w(2)]?.isFloating == true)
-        #expect(state.placedFrame(of: w(1)) == area)
+        let changed = state.windowRefusedCell(w(2), actualSize: CGSize(width: 900, height: 500))
+        #expect(changed)
+        #expect(state.windows[w(2)]?.isFloating == false)
+        #expect(state.isTiled(w(2)))
+        // Only the width did not fit; the height is not a minimum.
+        #expect(state.windows[w(2)]?.minimumSize == CGSize(width: 900, height: 0))
+        #expect(state.placedFrame(of: w(2)).map { PlacementCheck.matches($0, CGRect(x: 688, y: 42, width: 900, height: 946)) } == true)
+        #expect(state.placedFrame(of: w(1)).map { PlacementCheck.matches($0, CGRect(x: 236, y: 42, width: 444, height: 946)) } == true)
+        // Refusing a cell that already is as large as it gets changes nothing.
+        let again = state.windowRefusedCell(w(2), actualSize: CGSize(width: 900, height: 500))
+        #expect(!again)
+    }
+
+    @Test func windowsThatCannotAllFitStayTiled() throws {
+        var state = try tiledPair()
+        state.windowRefusedCell(w(2), actualSize: CGSize(width: 900, height: 500))
+        state.windowRefusedCell(w(1), actualSize: CGSize(width: 600, height: 500))
+        #expect(state.isTiled(w(1)) && state.isTiled(w(2)))
+        #expect(abs(state.placedFrame(of: w(1))!.width - 537.6) < 0.001)
+        #expect(abs(state.placedFrame(of: w(2))!.width - 806.4) < 0.001)
+    }
+
+    @Test func newWindowsTakeHalfOfTheCellTheySplit() throws {
+        var state = try tiledPair()
+        _ = state.assignNewWindow(window(3), now: Fixtures.t0)
+        state.windowRefusedCell(w(2), actualSize: CGSize(width: 800, height: 469))
+        #expect(state.placedFrame(of: w(2)).map { PlacementCheck.matches($0, CGRect(x: 788, y: 42, width: 800, height: 469)) } == true)
+        _ = state.noteFocus(w(2), now: Fixtures.t0)
+        _ = state.assignNewWindow(window(4), now: Fixtures.t0)
+        // Window 2 sits in a vertical split, so window 4 splits it side by side, both at half its
+        // width; its minimum is only honoured again once the app refuses the smaller cell.
+        #expect(state.placedFrame(of: w(2)).map { PlacementCheck.matches($0, CGRect(x: 788, y: 42, width: 396, height: 469)) } == true)
+        #expect(state.placedFrame(of: w(4)).map { PlacementCheck.matches($0, CGRect(x: 1192, y: 42, width: 396, height: 469)) } == true)
+    }
+
+    @Test func aStackCardRefusingTheAreaStaysInTheStack() throws {
+        var state = try Fixtures.threeWorkspaces(layout: "stack")
+        _ = state.noteFocusedDisplay(1)
+        _ = state.assignNewWindow(window(1), now: Fixtures.t0)
+        let changed = state.windowRefusedCell(w(1), actualSize: CGSize(width: 2000, height: 500))
+        #expect(!changed)
+        #expect(state.isTiled(w(1)))
+        #expect(state.windows[w(1)]?.isFloating == false)
     }
 }
 

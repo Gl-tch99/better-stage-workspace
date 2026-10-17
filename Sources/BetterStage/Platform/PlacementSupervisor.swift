@@ -7,8 +7,8 @@ import WorkspaceCore
 /// AeroSpace treats its tree as the truth and applies its layout again after every event. Here
 /// each placement of a tiled or parked window is read back once it ran and applied again until the
 /// window is in place (`PlacementCheck`); windows that move on their own later are put back within
-/// a budget; and an app that keeps a window larger than its cell is reported, so the window can
-/// float instead of covering its neighbours.
+/// a budget; and an app that keeps a window larger than its cell is left at that size and reported,
+/// so the layout can make room for it.
 @MainActor
 final class PlacementSupervisor {
     enum Target: Equatable {
@@ -41,7 +41,7 @@ final class PlacementSupervisor {
         }
     }
 
-    /// The app keeps the window larger than its cell.
+    /// The app keeps the window larger than its cell; the window is left as the app keeps it.
     var onRefusal: ((WindowID, CGSize) -> Void)?
     /// Placements with `.report` ran.
     var onPlaced: (([WindowID]) -> Void)?
@@ -231,7 +231,11 @@ final class PlacementSupervisor {
             leftAt[id] = frame
             stale.insert(id)
         case .refuse(let size):
+            // Left at its own size until the layout changes, not fought over.
+            leftAt[id] = frame
             episodes[id] = nil
+            onSettled?()
+            // Last: the layout it changes places the window again and starts a new check.
             onRefusal?(id, size)
             return
         }

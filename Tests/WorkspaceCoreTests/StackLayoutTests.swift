@@ -164,11 +164,10 @@ struct StackLayoutTests {
         #expect(deck(state).first == w(2))
         #expect(Set(deck(state)) == [w(1), w(2), w(3)])
 
-        // toggle-layout goes to free layout and back to stack.
-        _ = state.perform(.toggleLayout, now: Fixtures.t0)
-        #expect(state.workspace(state.id("代码"))?.layout == .float)
-        _ = state.perform(.toggleLayout, now: Fixtures.t0)
-        #expect(state.workspace(state.id("代码"))?.layout == .stack)
+        // Free layout and back keeps the deck.
+        _ = state.perform(.setLayout(.float), now: Fixtures.t0)
+        _ = state.perform(.setLayout(.stack), now: Fixtures.t0)
+        #expect(deck(state).first == w(2))
         _ = state.perform(.setLayout(.bsp), now: Fixtures.t0)
         #expect(state.workspace(state.id("代码"))?.tree.windows.count == 3)
     }
@@ -180,6 +179,5 @@ struct StackLayoutTests {
         _ = state.perform(.setLayout(.bsp), now: Fixtures.t0)
         state.restoreLayout(of: state.id("代码"), mode: .stack, tree: BSPTree(), stack: saved)
         #expect(state.workspace(state.id("代码"))?.stack == saved)
-        #expect(state.workspace(state.id("代码"))?.tilingLayout == .stack)
     }
 }

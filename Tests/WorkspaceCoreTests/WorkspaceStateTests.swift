@@ -92,7 +92,7 @@ struct SwitchingTests {
         var state = try Fixtures.threeWorkspaces()
         _ = state.noteFocusedDisplay(2)
         _ = state.perform(.toggleLayout, now: Fixtures.t0)
-        #expect(state.workspace(state.id("资料"))?.layout == .float)
+        #expect(state.workspace(state.id("资料"))?.layout == .stack)
         #expect(state.workspace(state.id("代码"))?.layout == .bsp)
     }
 

@@ -82,6 +82,14 @@ struct PlacementE2ETests {
         #expect(refusal.0 == window.id)
         #expect(refusal.1 == CGSize(width: 900, height: 500))
         #expect(refusal.2.timeIntervalSince(placed) >= PlacementCheck.insistence)
+        // Left at the size the app keeps, not fought over: the same layout does not place it again.
+        let kept = try #require(window.frame)
+        #expect(kept.size == refusal.1)
+        #expect(supervisor.frame(of: window.id).map { PlacementCheck.matches($0, kept) } == true)
+        let changes = host.log.filter { $0.hasPrefix("changed min") }.count
+        supervisor.apply([request(window, .shown(cell))], focus: nil)
+        try await Task.sleep(for: .milliseconds(400))
+        #expect(host.log.filter { $0.hasPrefix("changed min") }.count == changes)
     }
 
     @Test func aCharacterGridInsideTheCellIsAccepted() async throws {

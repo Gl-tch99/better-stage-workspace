@@ -216,7 +216,7 @@ final class Coordinator: WindowTrackerDelegate {
                 if window.isAppHidden { fresh.setAppHidden(pid: window.pid, true) }
             }
             if let hint {
-                fresh.restoreLayout(of: hint, mode: ws.layout, tree: ws.tree, stack: ws.stack, tilingLayout: ws.tilingLayout)
+                fresh.restoreLayout(of: hint, mode: ws.layout, tree: ws.tree, stack: ws.stack)
             }
         }
         for (display, active) in old.activeWorkspace {
@@ -344,18 +344,17 @@ final class Coordinator: WindowTrackerDelegate {
         return .init(id: id, pid: window.pid, element: element, target: target, followup: followup)
     }
 
-    /// The app keeps the window larger than its cell: it floats at that size over the cell. A
-    /// window that went to native full screen meanwhile only gives its cell back.
+    /// The app keeps the window larger than its cell: it stays in the layout, whose cells make
+    /// room for it where they can. A window that went to native full screen meanwhile only gives
+    /// its cell back.
     private func windowRefusedCell(_ id: WindowID, size: CGSize) {
-        guard let window = state.windows[id], state.isTiled(id) else { return }
+        guard state.isTiled(id) else { return }
         if tracker.element(for: id)?.isFullScreen == true {
             state.setFullscreen(id, true)
+            supervisor.invalidate(id)
         } else {
-            guard state.floatWindowRefusingCell(id, actualSize: size) else { return }
-            let app = tracker.application(for: window.pid)?.localizedName ?? "窗口"
-            warnings.append("「\(app)」的最小尺寸放不进平铺格子，已改为浮动")
+            guard state.windowRefusedCell(id, actualSize: size) else { return }
         }
-        supervisor.invalidate(id)
         commit(.init(layoutChanged: true))
     }
 
@@ -388,8 +387,7 @@ final class Coordinator: WindowTrackerDelegate {
         }
         for saved in recoverySnapshot.layouts {
             guard let ws = state.workspaces.first(where: { $0.index == saved.workspaceIndex }) else { continue }
-            state.restoreLayout(of: ws.id, mode: saved.layout, tree: saved.tree, stack: saved.stack ?? WindowStack(),
-                                tilingLayout: saved.tilingLayout)
+            state.restoreLayout(of: ws.id, mode: saved.layout, tree: saved.tree, stack: saved.stack ?? WindowStack())
         }
         recoverySnapshot = RecoveryStore.Snapshot()
         commit(.none)
@@ -775,6 +773,8 @@ final class Coordinator: WindowTrackerDelegate {
                 cardModel(for: ws, in: available)
             }
             if model.notice != notice { model.notice = notice }
+            let floatHint = config.hotkeys.first { $0.command == .toggleFloat }?.combo.description
+            if model.toggleFloatHint != floatHint { model.toggleFloatHint = floatHint }
             model.update(cards: cards, activeID: state.activeWorkspace[display.id], previewSize: previewSize,
                          position: state.strip.position, animation: animated ? StripMotion.select : nil)
             controller.place(stripFrame)
@@ -868,7 +868,9 @@ final class Coordinator: WindowTrackerDelegate {
             return SlotModel(id: id, rect: rect, pid: window.pid,
                              status: window.isSuspended ? .minimized : hub.status(for: id))
         }
-        return CardModel(id: ws.id, index: ws.index, name: ws.name, layout: ws.layout, slots: slots)
+        let floatingApps = state.floatingWindows(in: ws.id).compactMap { state.windows[$0].map { appName(for: $0.pid) } }
+        return CardModel(id: ws.id, index: ws.index, name: ws.name, layout: ws.layout, slots: slots,
+                         floatingApps: floatingApps)
     }
 
     /// Only windows of cards currently scrolled into view are captured.

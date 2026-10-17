@@ -166,8 +166,7 @@ struct LayoutConfigTests {
         #expect(result.warnings.isEmpty)
         #expect(result.config.layout.defaultMode == .stack)
         let state = WorkspaceState(config: result.config, displays: [Fixtures.laptop])
-        // toggle-layout leaves free layout for the default tiling layout.
-        #expect(state.workspaces[0].tilingLayout == .stack)
+        #expect(state.workspaces[0].layout == .float)
     }
 
     /// Only the main display is managed, so settings that target other displays are dropped with a hint.

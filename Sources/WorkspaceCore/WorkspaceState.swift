@@ -37,7 +37,7 @@ public struct WorkspaceState: Sendable {
     public init(config: ResolvedConfig, displays: [DisplayInfo]) {
         workspaces = config.workspaces.map {
             var ws = Workspace(id: $0.id, index: $0.index, name: $0.name)
-            ws.setInitialLayout($0.layout ?? config.layout.defaultMode, default: config.layout.defaultMode)
+            ws.layout = $0.layout ?? config.layout.defaultMode
             return ws
         }
         appRules = config.appRules
@@ -158,6 +158,13 @@ public struct WorkspaceState: Sendable {
     public func isTiled(_ id: WindowID) -> Bool {
         guard let window = windows[id], let ws = workspace(window.workspace) else { return false }
         return ws.tiles(id)
+    }
+
+    /// Windows floating above a tiling layout, most recently focused first: they take no cell, so
+    /// new windows do not split them. Empty in free layout, where no window tiles.
+    public func floatingWindows(in id: WorkspaceID) -> [WindowID] {
+        guard let ws = workspace(id), ws.layout.isTiling else { return [] }
+        return ws.windowOrder.filter { windows[$0]?.isFloating == true && windows[$0]?.isSuspended == false }
     }
 
     private func tiledFrames(in id: WorkspaceID) -> [WindowID: CGRect] {
@@ -410,11 +417,13 @@ public struct WorkspaceState: Sendable {
 
     // MARK: Layout
 
-    /// Switches the operation display's active workspace between free layout and the tiling
-    /// layout it last used.
+    /// Moves the operation display's active workspace on to the next layout: BSP, stack, free
+    /// layout, then BSP again.
     public mutating func toggleLayout() -> Transition {
         guard let ws = operationWorkspace.flatMap(workspace) else { return .none }
-        return setLayout(ws.layout == .float ? ws.tilingLayout : .float)
+        let all = LayoutMode.allCases
+        let next = all[(all.firstIndex(of: ws.layout)! + 1) % all.count]
+        return setLayout(next)
     }
 
     /// Switches the operation display's active workspace to a layout. Windows that never had a
@@ -429,10 +438,7 @@ public struct WorkspaceState: Sendable {
                 windows[window]?.hasFloatFrame = true
             }
         }
-        modify(id) {
-            $0.layout = mode
-            if mode.isTiling { $0.tilingLayout = mode }
-        }
+        modify(id) { $0.layout = mode }
         rebuildTiling(of: id, order: placed)
         if let focused = focusedWindow, windows[focused]?.workspace == id { reveal(focused) }
         return Transition(layoutChanged: true)
@@ -454,12 +460,18 @@ public struct WorkspaceState: Sendable {
         return Transition(layoutChanged: true)
     }
 
-    /// The app refused the cell (minimum size): float the window at its own size on that cell.
-    public mutating func floatWindowRefusingCell(_ id: WindowID, actualSize: CGSize) -> Bool {
-        guard let window = windows[id], let cell = tiledFrames(in: window.workspace)[id],
-              let area = area(of: window.workspace) else { return false }
-        float(id, centeredOn: cell, size: actualSize, in: area)
-        return true
+    /// The app keeps the window larger than its cell (minimum size). The window stays in the
+    /// layout: what did not fit becomes its minimum size and in BSP layout its cell grows toward
+    /// it. Returns whether any cell changed; where none could, the window overlaps its neighbours.
+    @discardableResult
+    public mutating func windowRefusedCell(_ id: WindowID, actualSize: CGSize) -> Bool {
+        guard let window = windows[id], let cell = tiledFrames(in: window.workspace)[id] else { return false }
+        let tolerance = PlacementCheck.tolerance
+        var minimum = window.minimumSize
+        if actualSize.width > cell.width + tolerance { minimum.width = max(minimum.width, actualSize.width) }
+        if actualSize.height > cell.height + tolerance { minimum.height = max(minimum.height, actualSize.height) }
+        windows[id]?.minimumSize = minimum
+        return fitMinimums(in: window.workspace)
     }
 
     private mutating func float(_ id: WindowID, centeredOn cell: CGRect, size: CGSize, in area: CGRect) {
@@ -592,12 +604,11 @@ public struct WorkspaceState: Sendable {
     /// Applies a saved layout. Windows that are gone or elsewhere are dropped from the tree and
     /// stack, and tiling windows missing from them are added.
     public mutating func restoreLayout(of id: WorkspaceID, mode: LayoutMode, tree: BSPTree,
-                                       stack: WindowStack = WindowStack(), tilingLayout: LayoutMode? = nil) {
+                                       stack: WindowStack = WindowStack()) {
         guard let ws = workspace(id) else { return }
         let members = Set(ws.windowOrder.filter(wantsTile))
         modify(id) {
             $0.layout = mode
-            if let tiling = tilingLayout ?? (mode.isTiling ? mode : nil), tiling.isTiling { $0.tilingLayout = tiling }
             $0.tree = tree
             $0.tree.prune(keeping: members)
             $0.stack = stack
@@ -646,7 +657,7 @@ public struct WorkspaceState: Sendable {
                 var ws = Workspace(id: WorkspaceID((workspaces.map(\.id.rawValue).max() ?? 0) + 1),
                                    index: index, name: nil)
                 ws.display = d
-                ws.setInitialLayout(layout.defaultMode, default: layout.defaultMode)
+                ws.layout = layout.defaultMode
                 workspaces.append(ws)
             }
         }
@@ -744,6 +755,20 @@ public struct WorkspaceState: Sendable {
             case .float: break
             }
         }
+    }
+
+    /// Grows BSP cells to the minimum sizes their windows are known to keep.
+    @discardableResult
+    private mutating func fitMinimums(in workspace: WorkspaceID) -> Bool {
+        guard let ws = self.workspace(workspace), ws.layout == .bsp, let area = area(of: workspace) else { return false }
+        var minimums: [WindowID: CGSize] = [:]
+        for id in ws.tree.windows {
+            if let size = windows[id]?.minimumSize, size != .zero { minimums[id] = size }
+        }
+        let gap = CGFloat(layout.innerGap)
+        var changed = false
+        modify(workspace) { changed = $0.tree.fit(minimums: minimums, in: area, gap: gap) }
+        return changed
     }
 
     /// Keeps the tree or stack of the current layout for windows that still tile, then adds the
