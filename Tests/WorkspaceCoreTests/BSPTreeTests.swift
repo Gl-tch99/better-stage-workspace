@@ -18,6 +18,41 @@ private func threeWindowTree() -> BSPTree {
 
 @Suite("BSP tree")
 struct BSPTreeTests {
+    @Test func aWindowCanTakeAnySideOfAnotherOnesCell() {
+        var tree = threeWindowTree()
+        tree.remove(w(3))
+        tree.insert(w(3), beside: w(1), on: .left)
+        let frames = tree.frames(in: area, gap: gap)
+        // 1's half is split side by side, 3 first.
+        #expect(frames[w(3)] == CGRect(x: 0, y: 0, width: 242.5, height: 600))
+        #expect(frames[w(1)] == CGRect(x: 252.5, y: 0, width: 242.5, height: 600))
+        #expect(frames[w(2)] == CGRect(x: 505, y: 0, width: 495, height: 600))
+        var below = threeWindowTree()
+        below.remove(w(2))
+        below.insert(w(2), beside: w(1), on: .down)
+        #expect(below.frames(in: area, gap: gap)[w(2)] == CGRect(x: 0, y: 305, width: 495, height: 295))
+        // Already in the tree, or no such target: nothing changes.
+        var unchanged = threeWindowTree()
+        unchanged.insert(w(1), beside: w(2), on: .up)
+        unchanged.insert(w(9), beside: w(8), on: .up)
+        #expect(unchanged == threeWindowTree())
+    }
+
+    @Test func splitsListEveryDividerOutermostFirst() {
+        let splits = threeWindowTree().splits(in: area, gap: gap)
+        #expect(splits.map(\.path) == [[], [true]])
+        #expect(splits[0].divider == CGRect(x: 495, y: 0, width: 10, height: 600))
+        #expect(splits[1].axis == .vertical)
+        #expect(splits[1].divider == CGRect(x: 505, y: 295, width: 495, height: 10))
+        var tree = threeWindowTree()
+        let changed = tree.setRatio(at: [true], to: 0.25)
+        #expect(changed)
+        #expect(tree.frames(in: area, gap: gap)[w(2)]?.height == 147.5)
+        let again = tree.setRatio(at: [true], to: 0.25)
+        let onALeaf = tree.setRatio(at: [false], to: 0.3)
+        #expect(!again && !onALeaf)
+    }
+
     @Test func theFirstWindowFillsTheArea() {
         var tree = BSPTree()
         tree.insert(w(1), splitting: nil, in: area, gap: gap)

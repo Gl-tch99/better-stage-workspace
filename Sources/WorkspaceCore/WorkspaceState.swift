@@ -25,7 +25,7 @@ public struct WorkspaceState: Sendable {
     public private(set) var focusedDisplay: DisplayID?
     public let appRules: [String: AppRoute]
     public let floatRules: [FloatRule]
-    public let strip: StripSettings
+    public let stage: StageSettings
     public let layout: LayoutSettings
     public let dim: DimSettings
 
@@ -36,13 +36,13 @@ public struct WorkspaceState: Sendable {
 
     public init(config: ResolvedConfig, displays: [DisplayInfo]) {
         workspaces = config.workspaces.map {
-            var ws = Workspace(id: $0.id, index: $0.index, name: $0.name)
+            var ws = Workspace(id: $0.id, index: $0.index, name: $0.name, color: $0.color)
             ws.layout = $0.layout ?? config.layout.defaultMode
             return ws
         }
         appRules = config.appRules
         floatRules = config.floatRules
-        strip = config.strip
+        stage = config.stage
         layout = config.layout
         dim = config.dim
         self.displays = []
@@ -83,19 +83,24 @@ public struct WorkspaceState: Sendable {
         return !isBehindFront(window)
     }
 
-    /// A card of a stack-layout workspace other than its front one. It is parked like the windows
+    /// A card of a deck-layout workspace other than its front one. It is parked like the windows
     /// of inactive workspaces.
     public func isBehindFront(_ id: WindowID) -> Bool {
         guard let window = windows[id], let ws = workspace(window.workspace), ws.layout == .stack else { return false }
         return ws.stack.contains(id) && ws.stack.front != id
     }
 
-    /// The band above the front card of a stack-layout workspace where the next cards peek out,
-    /// nearest first, with the number of cards behind those; nil when no card peeks out.
-    public func stackBand(of workspace: WorkspaceID) -> (frame: CGRect, peeking: [WindowID], hidden: Int)? {
-        guard let ws = self.workspace(workspace), ws.layout == .stack, let area = area(of: workspace),
-              let band = ws.stack.band(in: area) else { return nil }
-        return (band, Array(ws.stack.peeking), ws.stack.hiddenCount)
+    /// The cards of a deck-layout workspace, front first; empty in other layouts.
+    public func deck(of workspace: WorkspaceID) -> [WindowID] {
+        guard let ws = self.workspace(workspace), ws.layout == .stack else { return [] }
+        return ws.stack.windows
+    }
+
+    /// The band above the front card of a deck where the cards behind it peek out; nil in other
+    /// layouts and with a single card.
+    public func deckBand(of workspace: WorkspaceID) -> CGRect? {
+        guard let ws = self.workspace(workspace), ws.layout == .stack, let area = area(of: workspace) else { return nil }
+        return ws.stack.band(in: area)
     }
 
     public func displayOf(workspace id: WorkspaceID) -> DisplayInfo? {
@@ -103,11 +108,11 @@ public struct WorkspaceState: Sendable {
     }
 
     public func availableFrame(for display: DisplayID) -> CGRect? {
-        self.display(display).map { StripGeometry.availableFrame(visibleFrame: $0.visibleFrame, settings: strip) }
+        self.display(display).map { StageGeometry.availableFrame(visibleFrame: $0.visibleFrame, settings: stage) }
     }
 
-    public func stripFrame(for display: DisplayID) -> CGRect? {
-        self.display(display).map { StripGeometry.stripFrame(visibleFrame: $0.visibleFrame, settings: strip) }
+    public func shelfFrame(for display: DisplayID) -> CGRect? {
+        self.display(display).map { StageGeometry.shelfFrame(visibleFrame: $0.visibleFrame, settings: stage) }
     }
 
     /// Window area of the display the workspace is assigned to.
@@ -248,7 +253,14 @@ public struct WorkspaceState: Sendable {
     /// Sends the focused window to another workspace. The user stays where they are and no
     /// display changes its active workspace.
     public mutating func moveFocusedWindow(to target: WorkspaceID, now: Date) -> Transition {
-        guard let id = focusedWindow, let window = windows[id], window.workspace != target,
+        guard let id = focusedWindow else { return .none }
+        return moveWindow(id, to: target, now: now)
+    }
+
+    /// Sends a window to another workspace, as when it is dropped on that workspace's preview.
+    /// The user stays where they are; focus passes on only if the window had it.
+    public mutating func moveWindow(_ id: WindowID, to target: WorkspaceID, now: Date) -> Transition {
+        guard let window = windows[id], window.workspace != target,
               let targetWorkspace = workspace(target), let targetDisplay = targetWorkspace.display else { return .none }
         let source = window.workspace
         let sourceDisplay = workspace(source)?.display
@@ -265,6 +277,7 @@ public struct WorkspaceState: Sendable {
         echoUntil[id] = now.addingTimeInterval(Self.echoWindow)
         reveal(id)
 
+        guard focusedWindow == id else { return Transition(layoutChanged: true) }
         let next = nextFocus(in: source)
         focusedWindow = next
         reveal(next)
@@ -407,8 +420,7 @@ public struct WorkspaceState: Sendable {
         guard let window = windows[id], let d = workspace(window.workspace)?.display,
               let info = display(d), let available = availableFrame(for: d) else { return nil }
         let accepted = constrain
-            ? FrameMath.fit(frame, visible: info.visibleFrame, available: available, position: strip.position,
-                            previous: window.frame)
+            ? FrameMath.fit(frame, visible: info.visibleFrame, available: available, previous: window.frame)
             : frame
         windows[id]?.frame = accepted
         windows[id]?.hasFloatFrame = true
@@ -561,22 +573,55 @@ public struct WorkspaceState: Sendable {
 
     public enum TiledDrop: Equatable, Sendable {
         case swapped(with: WindowID)
+        /// Took the given side of the other window's cell, which was split for it.
+        case inserted(beside: WindowID, side: Direction)
         case snappedBack
+    }
+
+    /// The tiled window the pointer is over while another one is dragged, its cell and what a
+    /// drop there would do. Only tiles layout splits cells; a deck only swaps.
+    public func dropTarget(for id: WindowID, at point: CGPoint) -> (window: WindowID, frame: CGRect, zone: DropZone)? {
+        guard let window = windows[id], isTiled(id), let ws = workspace(window.workspace) else { return nil }
+        let frames = tiledFrames(in: window.workspace)
+        // Cards behind the front one are parked, whatever their frame.
+        guard let other = frames.keys.sorted().first(where: { $0 != id && isVisible($0) && frames[$0]!.contains(point) }),
+              let frame = frames[other] else { return nil }
+        let zone = ws.layout == .bsp ? DropZone.at(point, in: frame) : .swap
+        return (other, frame, zone)
     }
 
     /// The user released a dragged tiled window with the pointer at `point`.
     public mutating func dropTiledWindow(_ id: WindowID, at point: CGPoint) -> TiledDrop {
-        guard let window = windows[id], isTiled(id) else { return .snappedBack }
-        let frames = tiledFrames(in: window.workspace)
-        // Cards behind the front one are parked, whatever their frame.
-        if let other = frames.keys.sorted().first(where: { $0 != id && isVisible($0) && frames[$0]!.contains(point) }) {
+        guard let target = dropTarget(for: id, at: point), let window = windows[id] else { return .snappedBack }
+        switch target.zone {
+        case .swap:
             modify(window.workspace) {
-                $0.tree.swap(id, other)
-                $0.stack.swap(id, other)
+                $0.tree.swap(id, target.window)
+                $0.stack.swap(id, target.window)
             }
-            return .swapped(with: other)
+            return .swapped(with: target.window)
+        case .side(let side):
+            modify(window.workspace) {
+                $0.tree.remove(id)
+                $0.tree.insert(id, beside: target.window, on: side)
+            }
+            return .inserted(beside: target.window, side: side)
         }
-        return .snappedBack
+    }
+
+    /// The split lines between tiled windows of a workspace in tiles layout.
+    public func splits(in workspace: WorkspaceID) -> [BSPSplit] {
+        guard let ws = self.workspace(workspace), ws.layout == .bsp, let area = area(of: workspace) else { return [] }
+        return ws.tree.splits(in: area, gap: CGFloat(layout.innerGap))
+    }
+
+    /// Moves a split line, as when its handle is dragged; `ratio` is the first side's share.
+    @discardableResult
+    public mutating func setSplitRatio(in workspace: WorkspaceID, at path: [Bool], to ratio: Double) -> Bool {
+        guard self.workspace(workspace)?.layout == .bsp else { return false }
+        var changed = false
+        modify(workspace) { changed = $0.tree.setRatio(at: path, to: ratio) }
+        return changed
     }
 
     /// The user dragged an edge of a tiled window; the matching split lines follow it. The front
@@ -621,7 +666,7 @@ public struct WorkspaceState: Sendable {
 
     public mutating func updateDisplays(_ newDisplays: [DisplayInfo]) {
         let oldAvailable = Dictionary(uniqueKeysWithValues: displays.map {
-            ($0.id, StripGeometry.availableFrame(visibleFrame: $0.visibleFrame, settings: strip))
+            ($0.id, StageGeometry.availableFrame(visibleFrame: $0.visibleFrame, settings: stage))
         })
         displays = newDisplays
         let present = Set(newDisplays.map(\.id))
@@ -695,7 +740,7 @@ public struct WorkspaceState: Sendable {
         if let d = workspace(target)?.display, let area = availableFrame(for: d) {
             if let source = displayContaining(frame), let info = display(source), let sourceArea = availableFrame(for: source) {
                 // Fit against the display the window opened on, then carry it over if it was routed elsewhere.
-                frame = FrameMath.fit(frame, visible: info.visibleFrame, available: sourceArea, position: strip.position)
+                frame = FrameMath.fit(frame, visible: info.visibleFrame, available: sourceArea)
                 frame = source == d ? FrameMath.clamp(frame, to: area) : FrameMath.remap(frame, from: sourceArea, to: area)
             } else {
                 frame = FrameMath.clamp(frame, to: area)

@@ -1,9 +1,11 @@
-/// Which windows the sidebar captures right now.
+/// Which windows are captured right now.
 ///
-/// The active workspace is on screen, so its previews are not captured: they keep the frame
-/// they had when the user switched in, and capture resumes once the user switches away. Other
-/// workspaces stream live, or with `livePreview` off get a single still whenever their preview
-/// is out of date. A window that has never been captured always gets one still.
+/// Previews are on screen only while the shelf, the overview or the menu bar panel shows them.
+/// Then the workspaces they show stream live (or, with `livePreview` off, get a still whenever
+/// their preview is out of date), the one on screen included, so its card matches the screen.
+/// The rest of the time nothing streams: windows off screen only get a still once their preview is
+/// out of date, so the next switch and the next overview start from a recent frame, and windows on
+/// screen are not captured at all.
 public struct PreviewPlan: Equatable, Sendable {
     /// Windows captured continuously.
     public var live: Set<WindowID> = []
@@ -16,16 +18,16 @@ public struct PreviewPlan: Equatable, Sendable {
     }
 
     /// - Parameters:
-    ///   - visibleCards: workspaces whose cards are scrolled into view.
+    ///   - showing: workspaces whose previews are on screen.
     ///   - current: windows whose preview is up to date, i.e. captured since they were last on screen.
-    public static func make(for state: WorkspaceState, visibleCards: Set<WorkspaceID>, current: Set<WindowID>) -> PreviewPlan {
+    public static func make(for state: WorkspaceState, showing: Set<WorkspaceID>, current: Set<WindowID>) -> PreviewPlan {
         var plan = PreviewPlan()
-        for ws in state.workspaces where visibleCards.contains(ws.id) {
-            let onScreen = state.isActive(ws.id)
+        for ws in state.workspaces {
+            let shown = showing.contains(ws.id)
             for id in ws.windowOrder where state.windows[id]?.isSuspended == false {
-                if state.strip.livePreview, !onScreen {
+                if shown, state.stage.livePreview {
                     plan.live.insert(id)
-                } else if !current.contains(id) {
+                } else if !current.contains(id), shown || !state.isVisible(id) {
                     plan.still.insert(id)
                 }
             }

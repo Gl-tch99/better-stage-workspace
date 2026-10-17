@@ -1,19 +1,24 @@
 import AppKit
 import WorkspaceCore
 
+/// The config file, or in `--demo` an in-memory copy that settings change without touching disk.
 enum ConfigStore {
     static let url: URL = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent(".config/better-stage/config.json")
 
+    /// Set by `--demo`: the text edited instead of the file.
+    @MainActor static var demoText: String?
+
     /// Loads the config, writing the sample on first launch. A broken file falls back to defaults.
-    static func load() -> ConfigLoadResult {
+    @MainActor static func load() -> ConfigLoadResult {
         let fm = FileManager.default
-        if !fm.fileExists(atPath: url.path) {
+        if demoText == nil, !fm.fileExists(atPath: url.path) {
             try? fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             try? ConfigLoader.sampleConfig.write(to: url, atomically: true, encoding: .utf8)
         }
         do {
-            return try ConfigLoader.resolve(data: Data(contentsOf: url))
+            let data = try demoText.map { Data($0.utf8) } ?? Data(contentsOf: url)
+            return try ConfigLoader.resolve(data: data)
         } catch {
             let fallback = ConfigLoader.resolve(ConfigFile())
             return ConfigLoadResult(config: fallback.config,
@@ -22,29 +27,27 @@ enum ConfigStore {
         }
     }
 
-    /// Writes `livePreview` into the config file; the config watcher then applies it.
-    static func setLivePreview(_ enabled: Bool) -> Bool {
-        guard let text = try? String(contentsOf: url, encoding: .utf8),
-              let updated = ConfigEditor.setting(livePreview: enabled, in: text) else { return false }
-        return (try? updated.write(to: url, atomically: true, encoding: .utf8)) != nil
+    @MainActor static var text: String? {
+        demoText ?? (try? String(contentsOf: url, encoding: .utf8))
     }
 
-    static func setTheme(_ theme: Theme) -> Bool {
-        guard let text = try? String(contentsOf: url, encoding: .utf8),
-              let updated = ConfigEditor.setting(theme: theme, in: text) else { return false }
-        return (try? updated.write(to: url, atomically: true, encoding: .utf8)) != nil
+    /// Applies text edits in turn and saves the result; false when any edit fails or the file
+    /// cannot be written.
+    @MainActor static func edit(_ edits: [(String) -> String?]) -> Bool {
+        guard var text else { return false }
+        for edit in edits {
+            guard let edited = edit(text) else { return false }
+            text = edited
+        }
+        if demoText != nil {
+            demoText = text
+            return true
+        }
+        return (try? text.write(to: url, atomically: true, encoding: .utf8)) != nil
     }
 
-    static func setLanguage(_ language: Language) -> Bool {
-        guard let text = try? String(contentsOf: url, encoding: .utf8),
-              let updated = ConfigEditor.setting(language: language, in: text) else { return false }
-        return (try? updated.write(to: url, atomically: true, encoding: .utf8)) != nil
-    }
-
-    static func setDimInactiveWindows(_ enabled: Bool) -> Bool {
-        guard let text = try? String(contentsOf: url, encoding: .utf8),
-              let updated = ConfigEditor.setting(dimInactiveWindows: enabled, in: text) else { return false }
-        return (try? updated.write(to: url, atomically: true, encoding: .utf8)) != nil
+    @MainActor static func set(_ path: [String], to value: ConfigValue) -> Bool {
+        edit([{ ConfigEditor.setting(path, to: value, in: $0) }])
     }
 
     static func reveal() {

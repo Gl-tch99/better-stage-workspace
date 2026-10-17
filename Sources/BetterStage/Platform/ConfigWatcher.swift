@@ -30,6 +30,11 @@ final class ConfigWatcher {
         fileSource = nil
     }
 
+    /// The app wrote the file itself and applied it already; the write is not a change to reload.
+    func noteWritten() {
+        lastData = try? Data(contentsOf: url)
+    }
+
     private func watch(_ path: String) -> DispatchSourceFileSystemObject? {
         let fd = open(path, O_EVTONLY)
         guard fd >= 0 else { return nil }

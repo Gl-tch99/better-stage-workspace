@@ -3,7 +3,7 @@ import Testing
 @testable import WorkspaceCore
 
 private func livePreview(of text: String) throws -> Bool {
-    try ConfigLoader.resolve(data: Data(text.utf8)).config.strip.livePreview
+    try ConfigLoader.resolve(data: Data(text.utf8)).config.stage.livePreview
 }
 
 @Suite("Config editing")
@@ -11,7 +11,7 @@ struct ConfigEditorTests {
     @Test func anExistingValueIsReplacedInPlace() throws {
         let text = """
         {
-          "sidebar": { "position": "left", "livePreview": true },
+          "shelf": { "pinned": false, "livePreview": true },
           "previewFPS": 8
         }
         """
@@ -19,60 +19,96 @@ struct ConfigEditorTests {
         #expect(edited == text.replacingOccurrences(of: #""livePreview": true"#, with: #""livePreview": false"#))
     }
 
-    @Test func theValueIsAddedToTheSidebarKeepingItsLayout() throws {
+    @Test func theValueIsAddedToTheShelfKeepingItsLayout() throws {
         let text = """
         {
-          "sidebar": {
-            "position": "left",
-            "size": 212
+          "shelf": {
+            "pinned": true
           }
         }
         """
         let edited = try #require(ConfigEditor.setting(livePreview: false, in: text))
         #expect(edited == """
         {
-          "sidebar": {
+          "shelf": {
             "livePreview": false,
-            "position": "left",
-            "size": 212
+            "pinned": true
           }
         }
         """)
         #expect(try !livePreview(of: edited))
     }
 
-    @Test func theLegacyStripIsUsedWhenThereIsNoSidebar() throws {
-        let text = #"{ "strip": { "position": "left" }, "previewFPS": 8 }"#
+    @Test func aShelfIsAddedWhenMissingAndWinsOverTheOldSidebar() throws {
+        let text = """
+        {
+          "sidebar": { "position": "left", "livePreview": true },
+          "previewFPS": 8
+        }
+        """
         let edited = try #require(ConfigEditor.setting(livePreview: false, in: text))
-        #expect(edited == #"{ "strip": { "livePreview": false, "position": "left" }, "previewFPS": 8 }"#)
+        #expect(edited == """
+        {
+          "shelf": { "livePreview": false },
+          "sidebar": { "position": "left", "livePreview": true },
+          "previewFPS": 8
+        }
+        """)
         #expect(try !livePreview(of: edited))
     }
 
     @Test func emptyObjectsGetNoTrailingComma() throws {
-        let edited = try #require(ConfigEditor.setting(livePreview: false, in: #"{ "sidebar": {} }"#))
+        let edited = try #require(ConfigEditor.setting(livePreview: false, in: #"{ "shelf": {} }"#))
         #expect(try !livePreview(of: edited))
         let fresh = try #require(ConfigEditor.setting(livePreview: true, in: "{}"))
         #expect(try livePreview(of: fresh))
     }
 
-    @Test func aSidebarIsAddedWhenMissing() throws {
-        let text = """
-        {
-          "previewFPS": 8
-        }
-        """
-        let edited = try #require(ConfigEditor.setting(livePreview: false, in: text))
-        #expect(edited == """
-        {
-          "sidebar": { "livePreview": false },
-          "previewFPS": 8
-        }
-        """)
-    }
-
     @Test func textThatIsNotAJSONObjectIsLeftAlone() {
         #expect(ConfigEditor.setting(livePreview: false, in: "{ nope") == nil)
         #expect(ConfigEditor.setting(livePreview: false, in: "[1, 2]") == nil)
+    }
+
+    @Test func arraysAreReplacedWholeAtTheirIndentation() throws {
+        let text = """
+        {
+          "theme": "dark",
+          "workspaces": [ { "name": "Old" } ],
+          "hotkeys": { "alt+1": "workspace 1" }
+        }
+        """
+        let workspaces = ConfigValue.array([
+            .object([("name", .string("Code")), ("layout", .string("tiles")), ("color", .string("#4A8DFF"))]),
+            .object([]),
+        ])
+        let edited = try #require(ConfigEditor.setting(["workspaces"], to: workspaces, in: text))
+        #expect(edited == """
+        {
+          "theme": "dark",
+          "workspaces": [
+            { "name": "Code", "layout": "tiles", "color": "#4A8DFF" },
+            {}
+          ],
+          "hotkeys": { "alt+1": "workspace 1" }
+        }
+        """)
+        let config = try ConfigLoader.resolve(data: Data(edited.utf8)).config
+        #expect(config.workspaces.map(\.label) == ["Code", "2"])
+    }
+
+    @Test func nestedValuesAreFoundPastStringsThatLookLikeKeys() throws {
+        let text = #"{ "workspaces": [ { "name": "\"gaps\": {" } ], "gaps": { "outer": 12, "inner": 8 } }"#
+        let edited = try #require(ConfigEditor.setting(["gaps", "inner"], to: .number(4), in: text))
+        #expect(edited == #"{ "workspaces": [ { "name": "\"gaps\": {" } ], "gaps": { "outer": 12, "inner": 4 } }"#)
+        let replacedScalar = try #require(ConfigEditor.setting(["gaps", "outer"], to: .number(0), in: #"{ "gaps": 3 }"#))
+        #expect(replacedScalar == #"{ "gaps": { "outer": 0 } }"#)
+    }
+
+    @Test func parsedValuesConvertBackWithKnownKeysFirst() throws {
+        let text = #"{ "appRules": [ { "workspace": "Code", "follow": true, "bundleId": "com.apple.dt.Xcode" } ] }"#
+        let parsed = try #require(ConfigEditor.value(at: "appRules", in: text))
+        let value = try #require(ConfigValue(parsed, order: ["bundleId", "workspace", "follow"]))
+        #expect(value.json() == #"[ { "bundleId": "com.apple.dt.Xcode", "workspace": "Code", "follow": true } ]"#.replacingOccurrences(of: "[ {", with: "[\n  {").replacingOccurrences(of: "} ]", with: "}\n]"))
     }
 }
 

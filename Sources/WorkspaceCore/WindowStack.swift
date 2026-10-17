@@ -1,12 +1,11 @@
 import CoreGraphics
 
 /// The tiled windows of one workspace as a deck of cards: the front window fills the window area
-/// below a band where the edges of the next cards peek out, and the others wait parked. Flipping
-/// turns the deck round like a carousel, so flipping on in one direction visits every window.
+/// below a band where the top edge of every card behind it peeks out, each a step higher than the
+/// one in front of it, and those cards wait parked. Holding ⌃⌥ fans the deck out to pick a card;
+/// flipping turns the deck round like a carousel, so flipping on in one direction visits every window.
 public struct WindowStack: Equatable, Sendable, Codable {
-    /// Cards whose edges peek out above the front window; deeper ones are only counted.
-    public static let peekingCards = 3
-    /// Height of the edge each peeking card shows.
+    /// Height of the edge each card behind the front one shows, room for its app and title.
     public static let peekHeight: CGFloat = 30
 
     /// Front first, then the cards behind it in order.
@@ -18,20 +17,17 @@ public struct WindowStack: Equatable, Sendable, Codable {
     public var front: WindowID? { windows.first }
     public func contains(_ id: WindowID) -> Bool { windows.contains(id) }
 
-    /// The cards peeking out behind the front window, nearest first.
-    public var peeking: ArraySlice<WindowID> { windows.dropFirst().prefix(Self.peekingCards) }
+    /// The cards peeking out behind the front window, nearest first: all of them.
+    public var peeking: ArraySlice<WindowID> { windows.dropFirst() }
 
-    /// Cards behind the peeking ones.
-    public var hiddenCount: Int { max(windows.count - 1 - Self.peekingCards, 0) }
-
-    /// Where the peeking cards show their edges, above the front window; nil with a single card.
+    /// Where the cards behind show their edges, above the front window; nil with a single card.
     public func band(in area: CGRect) -> CGRect? {
         guard !peeking.isEmpty else { return nil }
         return CGRect(x: area.minX, y: area.minY, width: area.width, height: CGFloat(peeking.count) * Self.peekHeight)
     }
 
-    /// Every card has the front window's frame: the cards behind it are parked, and take that
-    /// frame as they come to the front.
+    /// Every card has the front window's frame, below the band and the gap: the cards behind it
+    /// are parked, and take that frame as they come to the front.
     public func frames(in area: CGRect, gap: CGFloat) -> [WindowID: CGRect] {
         var front = area
         if let band = band(in: area) {

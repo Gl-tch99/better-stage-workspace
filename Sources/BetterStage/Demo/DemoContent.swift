@@ -3,8 +3,9 @@ import CoreText
 import CoreVideo
 import WorkspaceCore
 
-/// `--demo`: synthetic windows with continuously changing content. Exercises the strip, its
-/// animations and the frame pipeline without Accessibility or Screen Recording permission.
+/// `--demo`: synthetic windows with continuously changing content on a simulated desktop.
+/// Exercises the overview, the shelf, the curtain, the deck and the frame pipeline without
+/// Accessibility or Screen Recording permission.
 @MainActor
 final class DemoContent: FrameSource {
     enum Style: CaseIterable { case editor, terminal, browser, notes, music, chat }
@@ -53,19 +54,17 @@ final class DemoContent: FrameSource {
         self.hub = hub
     }
 
-    /// Built-in configuration: "Code" tiles, "Design" uses free layout, "Research" stacks its windows.
-    /// `--position top|left|right` previews the other sidebar positions.
-    static func config() -> ConfigLoadResult {
-        let args = CommandLine.arguments
-        let position = args.firstIndex(of: "--position").flatMap { args.indices.contains($0 + 1) ? args[$0 + 1] : nil } ?? "left"
-        let json = """
+    /// Built-in configuration: "Code" tiles, "Design" is free, "Research" is a deck. Settings
+    /// edit this text in memory; nothing is written to disk.
+    static func configText() -> String {
+        """
         {
-          "workspaces": [ { "name": "Code" }, { "name": "Design", "layout": "float" }, { "name": "Research", "layout": "stack" }, { "name": "Chat" }, {}, {}, {} ],
+          "workspaces": [ { "name": "Code" }, { "name": "Design", "layout": "free" }, { "name": "Research", "layout": "deck" },
+                          { "name": "Chat" }, {}, {}, {} ],
           "gaps": { "outer": 12, "inner": 8 },
-          "sidebar": { "position": "\(position)" }
+          "shelf": { "pinned": \(CommandLine.arguments.contains("--pinned")) }
         }
         """
-        return (try? ConfigLoader.resolve(data: Data(json.utf8))) ?? ConfigLoader.resolve(ConfigFile())
     }
 
     func populate(_ state: inout WorkspaceState) {

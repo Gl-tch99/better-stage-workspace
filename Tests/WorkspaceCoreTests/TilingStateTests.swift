@@ -10,7 +10,7 @@ private func window(_ id: UInt32, pid: Int32 = 100, bundle: String? = "com.examp
 
 private func w(_ n: UInt32) -> WindowID { WindowID(n) }
 
-/// Window area of the laptop: visible (0, 30, 1600, 970) minus the 212 pt strip and 12 pt outer gaps.
+/// Window area of the laptop: its visible frame (224, 30, 1376, 970) inside the 12 pt outer gap.
 private let area = CGRect(x: 236, y: 42, width: 1352, height: 946)
 /// Halves with the default 8 pt inner gap.
 private let leftHalf = CGRect(x: 236, y: 42, width: 672, height: 946)
@@ -280,11 +280,50 @@ struct TiledMoveTests {
 
 @Suite("Mouse on tiled windows")
 struct TiledMouseTests {
-    @Test func droppingOnAnotherWindowSwapsThem() throws {
+    @Test func droppingOnTheMiddleOfAnotherWindowSwapsThem() throws {
         var state = try tiledPair()
-        let drop = state.dropTiledWindow(w(2), at: CGPoint(x: 400, y: 500))
+        let drop = state.dropTiledWindow(w(2), at: CGPoint(x: 572, y: 515))
         #expect(drop == .swapped(with: w(1)))
         #expect(state.placedFrame(of: w(2)) == leftHalf)
+    }
+
+    @Test func droppingNearAnEdgeSplitsThatSideOfTheOtherWindow() throws {
+        var state = try tiledPair()
+        _ = state.assignNewWindow(window(3), now: Fixtures.t0)
+        _ = state.noteFocus(w(3), now: Fixtures.t0)
+        // 1 on the left; 2 above 3 on the right. Drop 3 on the top edge of 1.
+        let target = try #require(state.dropTarget(for: w(3), at: CGPoint(x: 572, y: 60)))
+        #expect(target.window == w(1))
+        #expect(target.zone == .side(.up))
+        #expect(state.dropTiledWindow(w(3), at: CGPoint(x: 572, y: 60)) == .inserted(beside: w(1), side: .up))
+        #expect(state.placedFrame(of: w(3)) == CGRect(x: 236, y: 42, width: 672, height: 469))
+        #expect(state.placedFrame(of: w(1)) == CGRect(x: 236, y: 519, width: 672, height: 469))
+        // 2 takes the whole right side again.
+        #expect(state.placedFrame(of: w(2)) == rightHalf)
+    }
+
+    @Test func dropTargetsAreOnlyOtherTiledWindowsInView() throws {
+        let state = try tiledPair()
+        #expect(state.dropTarget(for: w(2), at: CGPoint(x: 1200, y: 500)) == nil)
+        #expect(state.dropTarget(for: w(2), at: CGPoint(x: 912, y: 500)) == nil)
+        #expect(state.dropTarget(for: w(2), at: CGPoint(x: 300, y: 500))?.zone == .side(.left))
+    }
+
+    @Test func splitLinesCanBeDraggedAndListed() throws {
+        var state = try tiledPair()
+        let ws = state.id("代码")
+        let split = try #require(state.splits(in: ws).first)
+        #expect(split.axis == .horizontal)
+        #expect(split.divider == CGRect(x: 908, y: 42, width: 8, height: 946))
+        let ratio = split.ratio(at: CGPoint(x: 576, y: 500), gap: 8)
+        #expect(abs(ratio - 0.25) < 0.001)
+        let moved = state.setSplitRatio(in: ws, at: split.path, to: ratio)
+        #expect(moved)
+        #expect(state.placedFrame(of: w(1)) == CGRect(x: 236, y: 42, width: 336, height: 946))
+        // Dragged past the end, the split stops at the smallest share.
+        #expect(split.ratio(at: CGPoint(x: 0, y: 0), gap: 8) == BSPTree.ratioRange.lowerBound)
+        let noSplitThere = state.setSplitRatio(in: ws, at: [true], to: 0.5)
+        #expect(!noSplitThere)
     }
 
     @Test func droppingOnTheGutterSnapsBack() throws {
@@ -409,7 +448,7 @@ struct SuspendedWindowTests {
         #expect(transition.focusWindow == w(2))
         #expect(state.windowsToDim().isEmpty)
         #expect(state.previewOrder(of: state.id("代码")).first == w(3))
-        let plan = PreviewPlan.make(for: state, visibleCards: [state.id("代码")], current: [])
+        let plan = PreviewPlan.make(for: state, showing: [state.id("代码")], current: [])
         #expect(!plan.still.contains(w(3)) && !plan.live.contains(w(3)))
     }
 

@@ -2,12 +2,17 @@
 
 [English](README.md) | 简体中文
 
-macOS 工作区管理器：用快捷键切换多个工作区，侧栏以 Stage Manager 的方式实时预览每个工作区。
+把屏幕留给窗口的 macOS 工作区管理器。平时它只是菜单栏里的一排彩色小点；按住 ⌥ 看到所有工作区排成一排，松开就过去。
 
+- **菜单栏小点**：每个点是一个工作区。当前的拉长并发光，有窗口的是实心点，空的是空心圈。
+- **按住 ⌥ 显示总览**：所有工作区的实时预览排成一排，选中的那个被一束光照亮。用 ← → ↑ ↓ 或 ⌥N 选择，松开 ⌥ 切换，esc 取消。快速按 ⌥N 仍然直接切换。
+- **按顺序切换**：离开的工作区往后退，新的从它所在的一侧滑进来，窗口在底下同时就位。
+- **预览架**：鼠标指向小点，菜单栏下方落下一排预览。把窗口拖到屏幕顶部，放到某个预览上，就移到那个工作区。
+- **三种布局**，可按工作区设置：平铺（默认）、牌组（窗口像一叠卡片叠在一起，后面每张牌的顶部都露出在最前面那张上方，写着标题）、自由。
+- **用鼠标调整平铺**：把窗口拖到另一个窗口上，放在某一侧就从那一侧切开，放在中间就交换。拖动窗口之间的缝隙移动分割线，双击让两边一样大。
+- **设置窗口**管理常用选项；把 App 拖到工作区上，它的新窗口就会打开到那里。
 - **只管理主显示器**，副屏窗口保持原样。
-- **三种布局**，可按工作区设置：BSP 平铺（默认）、层叠（窗口叠成一摞，用快捷键翻动）、浮动。
-- **规则**：按应用把新窗口分到指定工作区；指定不参与平铺的窗口。
-- **界面语言**：英文（默认）和简体中文，可在菜单栏“语言”中切换。
+- **界面语言**：英文（默认）和简体中文。
 
 ## 安装与运行
 
@@ -19,53 +24,58 @@ export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 open "dist/Better Stage.app"
 ```
 
-首次启动需授予“辅助功能”和“屏幕录制”权限，并关闭系统“台前调度”。ad-hoc 签名重新构建后可能要重新授权，设置 `SIGN_IDENTITY` 使用固定证书可避免。
+首次启动会弹出引导窗口：授予“辅助功能”和“屏幕录制”权限，关闭系统“台前调度”，三步完成后窗口自动关闭。预览和切换动画需要“屏幕录制”权限，授权后需重新打开 Better Stage。ad-hoc 签名重新构建后可能要重新授权，设置 `SIGN_IDENTITY` 使用固定证书可避免。
 
-不授权也能用模拟窗口试用：
+不授权也能在模拟桌面上试用。模拟桌面会盖住整个屏幕，从菜单栏小点右键 › 退出即可关闭：
 
 ```sh
-swift run BetterStage --demo                  # 模拟窗口，支持全部布局与快捷键
-swift run BetterStage --demo --cycle          # 每 1.2 秒自动切换工作区
-swift run BetterStage --demo --position top   # 侧栏放在顶部
+swift run BetterStage --demo                  # 模拟窗口，快捷键、总览、牌组、预览架都能用
+swift run BetterStage --demo --tour           # 自动把每个手势演示一遍
+swift run BetterStage --demo --cycle          # 每 1.6 秒自动切换工作区
+swift run BetterStage --demo --pinned         # 固定显示预览架
+swift run BetterStage --demo --open overview  # 直接打开某个界面：overview、fan、shelf、panel 或 settings
 ```
 
 测试：`swift test` 运行核心模型测试；`./scripts/e2e.sh` 用真实窗口做端到端测试（终端需有辅助功能权限）。
 
-## 默认键位
+## 手势与默认键位
 
 | 键位 | 命令 | 作用 |
 | --- | --- | --- |
+| 按住 ⌥ | | 总览：← → ↑ ↓ 或 ⌥N 选择，松开 ⌥ 前往，esc 取消 |
+| 按住 ⌃⌥ | | 在牌组里展开；↑ ↓ 挑选，松开把它放到最前 |
 | ⌥1 – ⌥9 | `workspace <N>` | 切换到第 N 个工作区 |
 | ⌥⇧1 – ⌥⇧9 | `move-window <N>` | 把聚焦窗口移到第 N 个工作区，自己留在原处 |
 | ⌥⇥ | `workspace-back-and-forth` | 回到上一个工作区 |
 | ⌥] / ⌥[ | `workspace-next` / `workspace-prev` | 下一个 / 上一个工作区 |
-| ⌃⌥←↓↑→ 或 ⌃⌥H J K L | `focus left/down/up/right` | 按方向切换焦点；层叠布局中 ↑ ↓ 翻动 |
+| ⌃⌥←↓↑→ 或 ⌃⌥H J K L | `focus left/down/up/right` | 按方向切换焦点；在牌组里按 ↑ ↓ 展开并翻看 |
 | ⌃⌥⇧←↓↑→ | `swap left/down/up/right` | 与该方向的窗口交换 |
-| ⌃⌥= / ⌃⌥- | `resize grow` / `resize shrink` | 当前拆分比例 ±5% |
-| ⌃⌥0 | `balance` | 均分所有拆分 |
+| ⌃⌥= / ⌃⌥- | `resize grow` / `resize shrink` | 当前分割比例 ±5% |
+| ⌃⌥0 | `balance` | 均分所有分割 |
 | ⌃⌥R | `rotate` | 聚焦窗口所在子树旋转 90° |
-| ⌃⌥Space | `toggle-layout` | 切换布局：BSP → 层叠 → 浮动 |
+| ⌃⌥Space | `toggle-layout` | 切换布局：平铺 → 牌组 → 自由 |
 | ⌃⌥F | `toggle-float` | 聚焦窗口在浮动与平铺之间切换 |
 
-另有两个默认未绑定的命令：`move-window-follow <名称或序号>`（移过去并跟过去）、`layout bsp/stack/float`（直接指定布局）。
+另有两个默认未绑定的命令：`move-window-follow <名称或序号>`（移过去并跟过去）、`layout tiles/deck/free`（直接指定布局）。
 
-`swap`、`resize`、`balance`、`rotate` 只作用于 BSP 布局；超出工作区数量的 ⌥N 键位不生效。
+`swap`、`resize`、`balance`、`rotate` 只作用于平铺布局；超出工作区数量的 ⌥N 键位不生效。按住 ⌥ 0.2 秒后才显示总览，所以快速输入的 ⌥ 组合键不会触发；可用 `"overviewKey": "off"` 关闭。
 
 ## 配置
 
-配置文件 `~/.config/better-stage/config.json`，首次启动自动生成，保存后自动重新加载。所有字段均可省略；无效条目会被跳过，并列在菜单栏的“配置提示”里。
+常用选项在设置窗口里（点菜单栏小点 › 设置…）。所有设置都保存在 `~/.config/better-stage/config.json`，首次启动自动生成，保存后自动重新加载。所有字段均可省略；无效条目会被跳过，并列在设置窗口的“配置提示”里。
 
 ```json
 {
   "language": "zh",
   "theme": "system",
+  "overviewKey": "option",
   "dimInactiveWindows": true,
-  "dimAmount": 0.25,
-  "layout": { "default": "bsp" },
+  "dimAmount": 0.18,
+  "layout": { "default": "tiles" },
   "workspaces": [
-    { "name": "代码" },
-    { "name": "设计", "layout": "float" },
-    { "name": "资料", "layout": "stack" },
+    { "name": "代码", "color": "#4A8DFF" },
+    { "name": "设计", "layout": "free" },
+    { "name": "资料", "layout": "deck" },
     { },
     { }
   ],
@@ -78,7 +88,7 @@ swift run BetterStage --demo --position top   # 侧栏放在顶部
     { "bundleId": "com.tinyspeck.slackmacgap", "title": "Huddle" }
   ],
   "gaps": { "outer": 12, "inner": 8 },
-  "sidebar": { "position": "left", "size": 212, "showWallpaper": true, "livePreview": true },
+  "shelf": { "pinned": false, "height": 150, "showWallpaper": true, "livePreview": true },
   "hotkeys": {
     "ctrl+alt+b": "balance",
     "alt+shift+cmd+1": "move-window-follow 代码",
@@ -90,55 +100,59 @@ swift run BetterStage --demo --position top   # 侧栏放在顶部
 
 | 字段 | 取值 | 默认 | 说明 |
 | --- | --- | --- | --- |
-| `language` | `en` / `zh` | `en` | 界面语言（菜单、侧栏、配置提示） |
-| `theme` | `system` / `dark` / `light` | `system` | 外观 |
+| `language` | `en` / `zh` | `en` | 界面语言 |
+| `theme` | `system` / `dark` / `light` | `system` | 预览架、面板和设置的外观；总览始终是深色 |
+| `overviewKey` | `option` / `off` | `option` | 按住 ⌥ 显示所有工作区 |
 | `dimInactiveWindows` | bool | `true` | 调暗聚焦应用以外的窗口 |
-| `dimAmount` | 0.05–0.8 | `0.25` | 调暗程度 |
-| `layout.default` | `bsp` / `stack` / `float` | `bsp` | 默认布局 |
-| `workspaces` | 数组 | 5 个未命名工作区 | 按顺序编号；`name` 可在规则和命令中引用，`layout` 覆盖默认布局 |
-| `appRules` | 数组 | 无 | 应用新开的窗口进入 `workspace`；`follow: true` 时跟过去 |
-| `floatRules` | 数组 | 无 | 匹配 `bundleId`（及可选的标题片段 `title`）的窗口浮动 |
-| `gaps.outer` / `gaps.inner` | 0–64 | `12` / `8` | 外边距 / 窗口间距 |
-| `sidebar.position` | `left` / `right` / `top` | `left` | 侧栏位置 |
-| `sidebar.size` | 96–480 | `212`（顶部 `150`） | 侧栏宽度（顶部时为高度） |
-| `sidebar.showWallpaper` | bool | `true` | 预览卡片绘制桌面背景 |
-| `sidebar.livePreview` | bool | `true` | 其他工作区持续实时预览；关闭后停在离开时的画面 |
+| `dimAmount` | 0.05–0.8 | `0.18` | 调暗程度 |
+| `layout.default` | `tiles` / `deck` / `free` | `tiles` | 默认布局（`bsp`、`stack`、`float` 仍然可用） |
+| `workspaces` | 数组 | 5 个未命名工作区 | 按顺序编号；`name` 可在规则和命令中引用，`layout` 覆盖默认布局，`color`（`#RRGGBB`）是它的小点和高亮颜色 |
+| `appRules` | 数组 | 无 | 该应用的新窗口进入 `workspace`；`follow: true` 时跟过去 |
+| `floatRules` | 数组 | 无 | 匹配 `bundleId`（及可选的标题子串 `title`）的窗口浮动 |
+| `gaps.outer` / `gaps.inner` | 0–64 | `12` / `8` | 窗口区外边距 / 平铺窗口间距 |
+| `shelf.pinned` | bool | `false` | 预览架常驻菜单栏下方，窗口从它下面开始 |
+| `shelf.height` | 96–320 | `150` | 预览架高度 |
+| `shelf.showWallpaper` | bool | `true` | 预览中绘制桌面壁纸 |
+| `shelf.livePreview` | bool | `true` | 显示时实时更新预览；关闭后只保留静态画面 |
 | `hotkeys` | 对象 | 默认键位 | 见下文 |
-| `previewFPS` | 1–15 | `8` | 预览帧率上限 |
+| `previewFPS` | 1–15 | `8` | 预览最高帧率 |
 
-数值超出范围时取最近的边界。Bundle ID 可用 `osascript -e 'id of app "Xcode"'` 查询。不可调整尺寸的窗口自动浮动。
+超出范围的数值会取最近的边界。旧版本的 `sidebar` 设置仍会用于 `showWallpaper` 和 `livePreview`，位置和大小不再生效。Bundle ID 可用 `osascript -e 'id of app "Xcode"'` 查询。无法调整大小的窗口自动浮动。
 
-### 自定义键位
+### 自定义快捷键
 
-`hotkeys` 的格式是 `"组合键": "命令"`，合并到默认键位之上：
+`hotkeys` 写成 `"组合键": "命令"`，与默认键位合并：
 
-- 同一组合键以配置为准；命令写 `"none"` 即解绑。
-- 为某个命令配置了键位后，它的默认键位全部释放（例如上例的 `balance` 不再占用 ⌃⌥0）。
+- 同一组合键以配置为准；命令写 `"none"` 表示取消该组合键。
+- 一旦给某个命令绑定了组合键，它的默认组合键全部释放（上例中 `balance` 不再占用 ⌃⌥0）。
 
-组合键用 `+` 连接，至少一个修饰键：
+组合键用 `+` 连接，至少包含一个修饰键：
 
 - 修饰键：`ctrl`、`alt`（`opt`）、`shift`、`cmd`，或符号 `⌃⌥⇧⌘`。
-- 按键：字母、数字、`- = [ ] ; ' , . / \` 和反引号、`left` `right` `up` `down`、`tab` `space` `return` `delete` `escape`、`f1`–`f12`。按美式键盘布局识别，加号键写 `=`。
+- 按键：字母、数字、`- = [ ] ; ' , . / \` 和反引号、`left` `right` `up` `down`、`tab` `space` `return` `delete` `escape`、`f1`–`f12`。按键以美式键盘布局为准，加号写作 `=`。
 
 ## 使用
 
-- **层叠布局**：最前面的窗口占满窗口区，后面的窗口在顶部露出卡片（最多 3 张，其余记作“+N”）。⌃⌥↑ / ⌃⌥↓ 翻动；点击卡片或用 ⌘Tab 激活某个窗口会把它翻到最前。
-- **鼠标**：把平铺窗口拖到另一个窗口上即交换，拖动窗口边缘调整拆分。
-- **副屏**：窗口拖到副屏即脱离管理；拖回主屏后加入当前工作区。
+- **牌组**：最前面的窗口占满窗口区域，上方是一条层叠带，后面每张牌的顶部都露出来，一张比一张高一点、窄一点，写着 App 和窗口标题；点一下就把那张放到最前。按住 ⌃⌥ 时背景压暗，牌组像扇子一样展开，前台窗口在中间；↑ ↓（或点击）把另一张转到中间，松开 ⌃⌥ 就把它放到最前；esc 取消。预览架和总览里，牌组画成一小叠。用 ⌘Tab 切到牌组里的窗口也会把它放到最前。
+- **移动窗口**：拖住窗口标题栏到屏幕顶部，预览架落下，放到某个预览上。也可以右键预览 › 将当前窗口移到这里。
+- **平铺**：把窗口拖到另一个窗口上，放在哪一侧就从哪一侧切开，放在中间就交换。拖动窗口缝隙里出现的手柄移动分割线，双击让两边一样大。拖动窗口边缘也会移动分割线。
+- **菜单栏**：点击小点打开面板（工作区、当前工作区布局、调暗、实时预览、设置）；右键打开配置文件、重新加载、登录时启动和退出。
+- **副屏**：把窗口拖到副屏即不再管理；拖回主屏后加入当前工作区。
 - **隐藏与全屏**：⌘H 隐藏或原生全屏的窗口让出格子，恢复后重新加入。
-- **浮动标记**：平铺工作区里有浮动窗口时，侧栏卡片上显示橙色图标和数量。
-- **菜单栏**：切换工作区和布局、实时预览、调暗、外观、语言、登录时启动，打开或重新加载配置。
-- **窗口恢复**：非当前工作区的窗口停放在屏幕角落，退出时全部放回；崩溃后重新启动会从 `~/Library/Application Support/BetterStage/recovery.json` 恢复。
+- **窗口恢复**：非活动工作区的窗口停放在屏幕角落，退出时全部放回；崩溃后下次启动会从 `~/Library/Application Support/BetterStage/recovery.json` 恢复。
 
 ## 限制
 
-- 不管理系统 Spaces、原生全屏所在的 Space、弹窗与子窗口；需关闭系统“台前调度”。
-- 层叠布局的卡片由 Better Stage 绘制，不是真实窗口：macOS 激活应用时会把它的所有窗口一起提前，无法让不同应用的窗口交错叠放。
-- 拖动交换、隐藏与全屏、副屏接管、层叠布局的点击与 ⌘Tab 尚未在真机上完整验收。
+- 不管理系统 Spaces、原生全屏窗口所在的 Space、弹出框和子窗口；系统“台前调度”须关闭。
+- 切换动画、总览和牌组展开都用窗口预览绘制，需要“屏幕录制”权限；没有权限时直接切换。
+- 按住 ⌥ 是全局监听，按键仍会传给当前应用。点击鼠标或输入按键会取消尚未触发的总览，但如果先按住 ⌥ 超过 0.2 秒再 ⌥-点击，会先打开总览；如有干扰，设置 `"overviewKey": "off"`。
+- 把窗口拖到屏幕最顶边可能同时触发系统的调度中心或窗口平铺手势；在碰到顶边前放到预览架上即可。
+- 拖拽交换、放置区、分割线手柄、隐藏与全屏、从副屏接管等尚未在真机上完整测试。
 
 ## 代码结构
 
-- `Sources/WorkspaceCore`：不依赖 AppKit 的状态模型、BSP 树、层叠、配置解析与几何计算，由 `Tests/WorkspaceCoreTests` 覆盖。
-- `Sources/BetterStage/Platform`：Accessibility 窗口跟踪与放置、全局快捷键、权限、恢复文件、配置监听；`Tests/BetterStageE2ETests` 端到端验证放置。
-- `Sources/BetterStage/Preview`：ScreenCaptureKit 窗口采集。
-- `Sources/BetterStage/UI`：侧栏（SwiftUI + Liquid Glass）与层叠卡片带。
+- `Sources/WorkspaceCore`：不依赖 AppKit 的状态模型、BSP 树、牌组、配置解析与写回、几何和采集计划，由 `Tests/WorkspaceCoreTests` 覆盖。
+- `Sources/BetterStage/Platform`：辅助功能窗口追踪与放置、全局快捷键和修饰键监听、权限、恢复文件与配置监听；`Tests/BetterStageE2ETests` 做端到端放置验证。
+- `Sources/BetterStage/Preview`：ScreenCaptureKit 窗口采集，以及切换盖板用的整屏截图。
+- `Sources/BetterStage/UI`：菜单栏小点和面板、预览架、总览、切换盖板、牌组展开、拖放反馈、设置和首次引导（SwiftUI、Core Animation 与 Liquid Glass）。
+- `Sources/BetterStage/Coordinator+Stage.swift`：手势、盖板和拖放如何驱动状态。

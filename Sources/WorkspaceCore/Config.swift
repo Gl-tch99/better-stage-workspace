@@ -6,8 +6,10 @@ public struct ConfigFile: Codable, Sendable {
         public var name: String?
         /// No longer supported: only the main display is managed. Read only to warn about it.
         public var display: String?
-        /// "bsp", "stack" or "float"; falls back to `layout.default`.
+        /// "tiles", "deck" or "free" (or "bsp", "stack", "float"); falls back to `layout.default`.
         public var layout: String?
+        /// "#RRGGBB"; falls back to the palette color of the workspace's position.
+        public var color: String?
     }
 
     public struct AppRule: Codable, Sendable {
@@ -34,11 +36,21 @@ public struct ConfigFile: Codable, Sendable {
         public var inner: Double?
     }
 
-    public struct Sidebar: Codable, Sendable {
-        public var position: StripPosition?
-        public var size: Double?
+    public struct Shelf: Codable, Sendable {
+        /// Keep the shelf on screen below the menu bar instead of dropping it down on demand.
+        public var pinned: Bool?
+        public var height: Double?
         public var showWallpaper: Bool?
         /// Continuously update previews of other workspaces (default), or keep the last still.
+        public var livePreview: Bool?
+    }
+
+    /// The sidebar of earlier versions. Its preview settings still apply; position and size are
+    /// read only so old files keep decoding.
+    public struct Sidebar: Codable, Sendable {
+        public var position: String?
+        public var size: Double?
+        public var showWallpaper: Bool?
         public var livePreview: Bool?
     }
 
@@ -55,8 +67,11 @@ public struct ConfigFile: Codable, Sendable {
     public var appRules: [AppRule]?
     public var floatRules: [FloatRuleEntry]?
     public var gaps: Gaps?
+    public var shelf: Shelf?
+    /// "option" (hold ⌥ to see every workspace) or "off".
+    public var overviewKey: String?
+    /// Earlier names of the shelf settings, still read.
     public var sidebar: Sidebar?
-    /// Former name of `sidebar`, still accepted.
     public var strip: Sidebar?
     /// Combo → command, e.g. `"alt+1": "workspace 1"`. Merged over the default bindings; "none" unbinds.
     public var hotkeys: [String: String]?
@@ -71,7 +86,16 @@ public struct WorkspaceDefinition: Equatable, Sendable {
     public let name: String?
     /// Explicit layout; nil uses the global default.
     public let layout: LayoutMode?
+    public let color: StageColor
     public var label: String { name ?? String(index) }
+
+    public init(id: WorkspaceID, index: Int, name: String?, layout: LayoutMode?, color: StageColor? = nil) {
+        self.id = id
+        self.index = index
+        self.name = name
+        self.layout = layout
+        self.color = color ?? .default(forIndex: index)
+    }
 }
 
 public struct AppRoute: Equatable, Sendable {
@@ -103,7 +127,7 @@ public struct FloatRule: Equatable, Sendable {
 
 public struct LayoutSettings: Equatable, Sendable {
     public var defaultMode: LayoutMode
-    /// Space between neighbouring tiled windows. The outer gap lives in `StripSettings.gap`.
+    /// Space between neighbouring tiled windows. The outer gap lives in `StageSettings.gap`.
     public var innerGap: Double
 
     public init(defaultMode: LayoutMode = .bsp, innerGap: Double = 8) {
@@ -112,7 +136,7 @@ public struct LayoutSettings: Equatable, Sendable {
     }
 }
 
-/// Appearance of the sidebar and menus.
+/// Appearance of the shelf, overview and menus.
 public enum Theme: String, Sendable, CaseIterable {
     case system, dark, light
 }
@@ -121,7 +145,7 @@ public struct DimSettings: Equatable, Sendable {
     public var enabled: Bool
     public var amount: Double
 
-    public init(enabled: Bool = true, amount: Double = 0.25) {
+    public init(enabled: Bool = true, amount: Double = 0.18) {
         self.enabled = enabled
         self.amount = amount
     }
@@ -137,7 +161,7 @@ public struct ResolvedConfig: Equatable, Sendable {
     public var appRules: [String: AppRoute]
     public var floatRules: [FloatRule]
     public var hotkeys: [HotkeyBinding]
-    public var strip: StripSettings
+    public var stage: StageSettings
     public var layout: LayoutSettings
     public var theme: Theme
     public var language: Language
@@ -214,9 +238,9 @@ public enum ConfigLoader {
 
         func layoutMode(_ text: String?, context: (en: String, zh: String)) -> LayoutMode? {
             guard let text else { return nil }
-            if let mode = LayoutMode(rawValue: text.trimmingCharacters(in: .whitespaces).lowercased()) { return mode }
-            warnings.append(t("\(context.en) \"\(text)\" is invalid; expected bsp, stack or float",
-                              "\(context.zh)“\(text)”无效，可选 bsp、stack、float"))
+            if let mode = LayoutMode(configName: text) { return mode }
+            warnings.append(t("\(context.en) \"\(text)\" is invalid; expected tiles, deck or free",
+                              "\(context.zh)“\(text)”无效，可选 tiles、deck、free"))
             return nil
         }
 
@@ -255,9 +279,18 @@ public enum ConfigLoader {
                     usedNames.insert(n)
                 }
             }
+            var color: StageColor?
+            if let text = entry.color {
+                color = StageColor(hex: text)
+                if color == nil {
+                    warnings.append(t("Color \"\(text)\" of workspace \(index) is invalid; expected #RRGGBB",
+                                      "第 \(index) 个工作区的颜色“\(text)”无效，格式应为 #RRGGBB"))
+                }
+            }
             definitions.append(WorkspaceDefinition(
                 id: WorkspaceID(index), index: index, name: name,
-                layout: layoutMode(entry.layout, context: ("Layout of workspace \(index)", "第 \(index) 个工作区的布局"))))
+                layout: layoutMode(entry.layout, context: ("Layout of workspace \(index)", "第 \(index) 个工作区的布局")),
+                color: color))
         }
         if entries.contains(where: { $0.display != nil }) {
             warnings.append(t("The workspace \"display\" field is no longer supported (only the main display is managed) and was ignored",
@@ -286,24 +319,21 @@ public enum ConfigLoader {
 
         let hotkeys = resolveHotkeys(file.hotkeys, lookup: lookup, language: language, warnings: &warnings)
 
-        var strip = StripSettings()
-        let sidebar: ConfigFile.Sidebar?
-        switch (file.sidebar, file.strip) {
-        case (let s?, _?):
-            warnings.append(t("Both sidebar and strip are set; using sidebar", "sidebar 与 strip 同时存在，已使用 sidebar"))
-            sidebar = s
-        case (nil, let legacy?):
-            warnings.append(t("strip was renamed to sidebar; please update the config file", "strip 已改名为 sidebar，请更新配置文件"))
-            sidebar = legacy
-        case (let s, nil):
-            sidebar = s
+        var stage = StageSettings()
+        let legacy = file.sidebar ?? file.strip
+        if let pinned = file.shelf?.pinned { stage.shelfPinned = pinned }
+        if let height = file.shelf?.height { stage.shelfHeight = min(max(height, 96), 320) }
+        if let wallpaper = file.shelf?.showWallpaper ?? legacy?.showWallpaper { stage.showsWallpaper = wallpaper }
+        if let live = file.shelf?.livePreview ?? legacy?.livePreview { stage.livePreview = live }
+        if let text = file.overviewKey {
+            if let key = OverviewKey(rawValue: text.trimmingCharacters(in: .whitespaces).lowercased()) {
+                stage.overviewKey = key
+            } else {
+                warnings.append(t("Overview key \"\(text)\" is invalid; expected option or off",
+                                  "总览键“\(text)”无效，可选 option、off"))
+            }
         }
-        if let position = sidebar?.position { strip.position = position }
-        if strip.position == .top { strip.thickness = 150 }
-        if let size = sidebar?.size { strip.thickness = min(max(size, 96), 480) }
-        if let wallpaper = sidebar?.showWallpaper { strip.showsWallpaper = wallpaper }
-        if let live = sidebar?.livePreview { strip.livePreview = live }
-        if let outer = file.gaps?.outer { strip.gap = min(max(outer, gapRange.lowerBound), gapRange.upperBound) }
+        if let outer = file.gaps?.outer { stage.gap = min(max(outer, gapRange.lowerBound), gapRange.upperBound) }
         if let inner = file.gaps?.inner { layout.innerGap = min(max(inner, gapRange.lowerBound), gapRange.upperBound) }
 
         let fps = min(max(file.previewFPS ?? 8, previewRateRange.lowerBound), previewRateRange.upperBound)
@@ -314,7 +344,7 @@ public enum ConfigLoader {
 
         return ConfigLoadResult(
             config: ResolvedConfig(workspaces: definitions, appRules: rules, floatRules: floatRules, hotkeys: hotkeys,
-                                   strip: strip, layout: layout, theme: theme, language: language, dim: dim, previewFramesPerSecond: fps),
+                                   stage: stage, layout: layout, theme: theme, language: language, dim: dim, previewFramesPerSecond: fps),
             warnings: warnings)
     }
 
@@ -397,8 +427,8 @@ public enum ConfigLoader {
         case "rotate": return .success(.rotate)
         case "toggle-layout": return .success(.toggleLayout)
         case "layout":
-            guard let argument, let mode = LayoutMode(rawValue: argument.lowercased()) else {
-                return .failure(CommandError(message: t("\"layout\" needs bsp, stack or float", "“layout”需要 bsp、stack 或 float")))
+            guard let argument, let mode = LayoutMode(configName: argument) else {
+                return .failure(CommandError(message: t("\"layout\" needs tiles, deck or free", "“layout”需要 tiles、deck 或 free")))
             }
             return .success(.setLayout(mode))
         case "toggle-float": return .success(.toggleFloat)
@@ -411,13 +441,14 @@ public enum ConfigLoader {
     {
       "language": "en",
       "theme": "system",
+      "overviewKey": "option",
       "dimInactiveWindows": true,
-      "dimAmount": 0.25,
-      "layout": { "default": "bsp" },
+      "dimAmount": 0.18,
+      "layout": { "default": "tiles" },
       "workspaces": [
         { "name": "Code" },
-        { "name": "Design", "layout": "float" },
-        { "name": "Research" },
+        { "name": "Design", "layout": "free" },
+        { "name": "Research", "layout": "deck" },
         { },
         { }
       ],
@@ -428,7 +459,7 @@ public enum ConfigLoader {
         { "bundleId": "com.apple.systempreferences" }
       ],
       "gaps": { "outer": 12, "inner": 8 },
-      "sidebar": { "position": "left", "size": 212, "showWallpaper": true, "livePreview": true },
+      "shelf": { "pinned": false, "showWallpaper": true, "livePreview": true },
       "hotkeys": {},
       "previewFPS": 8
     }
