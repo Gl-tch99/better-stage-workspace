@@ -150,7 +150,7 @@ struct WorkspaceCardView: View {
     }
 
     private var windowCountText: String {
-        card.slots.isEmpty ? "空" : "\(card.slots.count) 个窗口"
+        card.slots.isEmpty ? "无窗口" : "\(card.slots.count) 个窗口"
     }
 
     private var accessibilityText: String {
@@ -217,7 +217,7 @@ private struct FloatingBadge: View {
     private var helpText: String {
         let names = apps.reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }.joined(separator: "、")
         let fix = hint.map { "聚焦后按 \($0)" } ?? "聚焦后执行 toggle-float"
-        return "\(apps.count) 个浮动窗口（\(names)）不参与平铺，新窗口不会与它分屏。\(fix)回到平铺。"
+        return "\(apps.count) 个浮动窗口：\(names)\n不占平铺格子，\(fix)改回平铺"
     }
 }
 

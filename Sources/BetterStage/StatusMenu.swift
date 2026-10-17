@@ -39,7 +39,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         shownTitle = (symbol, title)
         button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
         button.title = title
-        button.setAccessibilityLabel("Better Stage，当前工作区 \(ws.label)")
+        button.setAccessibilityLabel("Better Stage：当前工作区 \(ws.label)")
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
@@ -50,7 +50,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         for display in state.displays {
             for ws in state.workspaces(on: display.id).sorted(by: { $0.index < $1.index }) {
                 let count = ws.windowOrder.count
-                let title = "\(ws.index)  \(ws.name ?? "工作区")" + (count > 0 ? "  ·  \(count)" : "")
+                let title = Self.menuTitle(of: ws) + (count > 0 ? "  ·  \(count)" : "")
                 let entry = action(title) { [weak coordinator] in coordinator?.select(ws.id) }
                 entry.state = state.activeWorkspace[display.id] == ws.id ? .on : .off
                 if let combo = shortcuts[.switchTo(ws.id)] { entry.toolTip = combo.description }
@@ -76,17 +76,17 @@ final class StatusMenu: NSObject, NSMenuDelegate {
             coordinator.setLivePreview(!coordinator.state.strip.livePreview)
         }
         live.state = state.strip.livePreview ? .on : .off
-        live.toolTip = "关闭后，其他工作区只显示最后一张画面"
+        live.toolTip = "关闭后，其他工作区的预览停在离开时的画面"
         live.isEnabled = coordinator.demo == nil
         menu.addItem(live)
-        let dim = action("淡化其他应用窗口") { [weak coordinator] in
+        let dim = action("调暗其他应用的窗口") { [weak coordinator] in
             guard let coordinator else { return }
             coordinator.setDimInactiveWindows(!coordinator.config.dim.enabled)
         }
         dim.state = coordinator.config.dim.enabled ? .on : .off
-        dim.toolTip = "聚焦窗口所属的应用保持明亮，其他应用的窗口变暗"
+        dim.toolTip = "只有当前聚焦的应用保持明亮"
         menu.addItem(dim)
-        let theme = NSMenuItem(title: "主题", action: nil, keyEquivalent: "")
+        let theme = NSMenuItem(title: "外观", action: nil, keyEquivalent: "")
         let themes = NSMenu()
         for (value, title) in [(Theme.system, "跟随系统"), (.dark, "深色"), (.light, "浅色")] {
             let choice = action(title) { [weak coordinator] in coordinator?.setTheme(value) }
@@ -95,32 +95,30 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         }
         theme.submenu = themes
         menu.addItem(theme)
-        let login = action(LoginItem.isAvailable ? "开机启动" : "开机启动（需从应用包运行）") { [weak coordinator] in
+        let login = action(LoginItem.isAvailable ? "登录时启动" : "登录时启动（需从 .app 运行）") { [weak coordinator] in
             coordinator?.toggleLaunchAtLogin()
         }
         login.state = LoginItem.isEnabled ? .on : LoginItem.needsApproval ? .mixed : .off
-        if LoginItem.needsApproval { login.toolTip = "等待在“系统设置 › 通用 › 登录项”中允许" }
+        if LoginItem.needsApproval { login.toolTip = "请在“系统设置 › 通用 › 登录项与扩展”中允许" }
         menu.addItem(login)
         let move = NSMenuItem(title: "将当前窗口移到", action: nil, keyEquivalent: "")
         let moveMenu = NSMenu()
         for ws in state.workspaces.sorted(by: { $0.index < $1.index }) {
-            moveMenu.addItem(action("\(ws.index)  \(ws.name ?? "工作区")") { [weak coordinator] in
+            moveMenu.addItem(action(Self.menuTitle(of: ws)) { [weak coordinator] in
                 coordinator?.perform(.moveWindow(ws.id))
             })
         }
         move.submenu = moveMenu
         move.isEnabled = state.focusedWindow != nil
         menu.addItem(move)
-        // Quitting always puts parked windows back (see AppDelegate), so this is the explicit recovery path.
-        menu.addItem(action("恢复所有窗口并退出") { NSApp.terminate(nil) })
 
         menu.addItem(.separator())
         if coordinator.demo == nil {
             if !Permissions.hasAccessibility {
-                menu.addItem(action("授予辅助功能权限…") { Permissions.openAccessibilitySettings() })
+                menu.addItem(action("授予“辅助功能”权限…") { Permissions.openAccessibilitySettings() })
             }
             if !Permissions.hasScreenRecording {
-                menu.addItem(action("授予屏幕录制权限…") { Permissions.openScreenRecordingSettings() })
+                menu.addItem(action("授予“屏幕录制”权限…") { Permissions.openScreenRecordingSettings() })
             }
         }
         menu.addItem(action("打开配置文件") { ConfigStore.reveal() })
@@ -133,7 +131,13 @@ final class StatusMenu: NSObject, NSMenuDelegate {
             menu.addItem(warnings)
         }
         menu.addItem(.separator())
-        menu.addItem(NSMenuItem(title: "退出 Better Stage", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
+        // Quitting always puts parked windows back (see AppDelegate); the title says so.
+        menu.addItem(NSMenuItem(title: "退出并恢复所有窗口", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
+    }
+
+    /// "1  代码" for a named workspace, "工作区 2" otherwise.
+    private static func menuTitle(of ws: Workspace) -> String {
+        ws.name.map { "\(ws.index)  \($0)" } ?? "工作区 \(ws.index)"
     }
 
     private func action(_ title: String, _ handler: @escaping @MainActor () -> Void) -> NSMenuItem {

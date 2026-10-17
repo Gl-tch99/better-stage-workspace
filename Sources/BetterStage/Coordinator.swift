@@ -238,7 +238,7 @@ final class Coordinator: WindowTrackerDelegate {
         config.theme = theme
         applyTheme()
         if demo == nil, !ConfigStore.setTheme(theme) {
-            warnings.append("无法写入配置文件，主题设置未保存")
+            warnings.append("外观未保存：无法写入配置文件")
         }
         onChange?()
     }
@@ -255,7 +255,7 @@ final class Coordinator: WindowTrackerDelegate {
     func setDimInactiveWindows(_ enabled: Bool) {
         guard demo == nil else { return }
         if !ConfigStore.setDimInactiveWindows(enabled) {
-            warnings.append("无法写入配置文件，淡化设置未保存")
+            warnings.append("调暗设置未保存：无法写入配置文件")
             onChange?()
         }
     }
@@ -270,7 +270,7 @@ final class Coordinator: WindowTrackerDelegate {
                 if LoginItem.needsApproval { LoginItem.openSettings() }
             }
         } catch {
-            warnings.append("开机启动设置失败：\(error.localizedDescription)")
+            warnings.append("无法设置登录时启动：\(error.localizedDescription)")
         }
         onChange?()
     }
@@ -279,7 +279,7 @@ final class Coordinator: WindowTrackerDelegate {
     func setLivePreview(_ enabled: Bool) {
         guard demo == nil else { return }
         if !ConfigStore.setLivePreview(enabled) {
-            warnings.append("无法写入配置文件，实时预览设置未保存")
+            warnings.append("实时预览设置未保存：无法写入配置文件")
             onChange?()
         }
     }
@@ -916,13 +916,13 @@ final class Coordinator: WindowTrackerDelegate {
 
     private func computeNotice() -> StripNotice? {
         if !Permissions.hasAccessibility {
-            return StripNotice(text: "需要辅助功能权限才能管理窗口，点按打开设置", symbol: "hand.raised.fill", action: .openAccessibility)
+            return StripNotice(text: "需要“辅助功能”权限来管理窗口，点按前往设置", symbol: "hand.raised.fill", action: .openAccessibility)
         }
         if !Permissions.hasScreenRecording {
-            return StripNotice(text: "需要屏幕录制权限才能显示实时预览，点按打开设置", symbol: "record.circle", action: .openScreenRecording)
+            return StripNotice(text: "需要“屏幕录制”权限来显示实时预览，点按前往设置", symbol: "record.circle", action: .openScreenRecording)
         }
         if Permissions.systemStageManagerEnabled {
-            return StripNotice(text: "请关闭系统「台前调度」以免与工作区冲突", symbol: "exclamationmark.triangle.fill", action: nil)
+            return StripNotice(text: "系统“台前调度”已开启，请关闭以免与工作区冲突", symbol: "exclamationmark.triangle.fill", action: nil)
         }
         return nil
     }

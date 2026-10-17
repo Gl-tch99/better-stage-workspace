@@ -17,7 +17,7 @@ enum ConfigStore {
         } catch {
             let fallback = ConfigLoader.resolve(ConfigFile())
             return ConfigLoadResult(config: fallback.config,
-                                    warnings: ["配置文件无法解析，已使用默认配置：\(error.localizedDescription)"] + fallback.warnings)
+                                    warnings: ["配置文件格式有误，已改用默认配置：\(error.localizedDescription)"] + fallback.warnings)
         }
     }
 

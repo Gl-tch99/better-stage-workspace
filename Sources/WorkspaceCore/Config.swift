@@ -201,19 +201,19 @@ public enum ConfigLoader {
         func layoutMode(_ text: String?, context: String) -> LayoutMode? {
             guard let text else { return nil }
             if let mode = LayoutMode(rawValue: text.trimmingCharacters(in: .whitespaces).lowercased()) { return mode }
-            warnings.append("\(context)的布局“\(text)”无法识别，可选 bsp、stack 或 float")
+            warnings.append("\(context)“\(text)”无效，可选 bsp、stack、float")
             return nil
         }
 
         var layout = LayoutSettings()
-        if let mode = layoutMode(file.layout?.defaultMode, context: "默认") { layout.defaultMode = mode }
+        if let mode = layoutMode(file.layout?.defaultMode, context: "默认布局") { layout.defaultMode = mode }
 
         var theme = Theme.system
         if let text = file.theme {
             if let parsed = Theme(rawValue: text.trimmingCharacters(in: .whitespaces).lowercased()) {
                 theme = parsed
             } else {
-                warnings.append("主题“\(text)”无法识别，可选 system、dark 或 light，已跟随系统")
+                warnings.append("外观“\(text)”无效，可选 system、dark、light，已跟随系统")
             }
         }
 
@@ -239,10 +239,10 @@ public enum ConfigLoader {
             }
             definitions.append(WorkspaceDefinition(
                 id: WorkspaceID(index), index: index, name: name,
-                layout: layoutMode(entry.layout, context: "第 \(index) 个工作区")))
+                layout: layoutMode(entry.layout, context: "第 \(index) 个工作区的布局")))
         }
         if entries.contains(where: { $0.display != nil }) {
-            warnings.append("只管理主显示器，工作区的 display 设置已忽略")
+            warnings.append("工作区的 display 字段已不再支持（只管理主显示器），已忽略")
         }
 
         func lookup(_ reference: String) -> WorkspaceID? {
@@ -257,7 +257,7 @@ public enum ConfigLoader {
             if let target = lookup(rule.workspace) {
                 rules[rule.bundleId] = AppRoute(workspace: target, follow: rule.follow ?? false)
             } else {
-                warnings.append("应用规则 \(rule.bundleId) 指向不存在的工作区“\(rule.workspace)”，已忽略")
+                warnings.append("应用规则 \(rule.bundleId)：工作区“\(rule.workspace)”不存在，已忽略")
             }
         }
         let floatRules = (file.floatRules ?? []).map {
@@ -270,10 +270,10 @@ public enum ConfigLoader {
         let sidebar: ConfigFile.Sidebar?
         switch (file.sidebar, file.strip) {
         case (let s?, _?):
-            warnings.append("同时写了 sidebar 和 strip，已使用 sidebar")
+            warnings.append("sidebar 与 strip 同时存在，已使用 sidebar")
             sidebar = s
         case (nil, let legacy?):
-            warnings.append("配置项 strip 已改名为 sidebar，请更新配置文件")
+            warnings.append("strip 已改名为 sidebar，请更新配置文件")
             sidebar = legacy
         case (let s, nil):
             sidebar = s
@@ -307,7 +307,7 @@ public enum ConfigLoader {
         var configuredBindings: [HotkeyBinding] = []
         for (comboText, commandText) in (configured ?? [:]).sorted(by: { $0.key < $1.key }) {
             guard let combo = KeyCombo(parsing: comboText) else {
-                warnings.append("无法识别的快捷键“\(comboText)”")
+                warnings.append("快捷键“\(comboText)”无法识别")
                 continue
             }
             guard claimed.insert(combo).inserted else {
@@ -342,7 +342,7 @@ public enum ConfigLoader {
         let argument = parts.count > 1 ? parts[1].trimmingCharacters(in: .whitespaces) : nil
 
         func target() -> Result<WorkspaceID, CommandError> {
-            guard let argument else { return .failure(CommandError(message: "“\(verb)”缺少工作区")) }
+            guard let argument else { return .failure(CommandError(message: "“\(verb)”需要工作区名称或序号")) }
             guard let id = lookup(argument) else { return .failure(CommandError(message: "工作区“\(argument)”不存在")) }
             return .success(id)
         }
