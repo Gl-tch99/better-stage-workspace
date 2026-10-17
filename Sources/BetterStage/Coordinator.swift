@@ -84,6 +84,7 @@ final class Coordinator: WindowTrackerDelegate {
         let loaded = demo ? DemoContent.config() : ConfigStore.load()
         config = loaded.config
         warnings = loaded.warnings
+        L10n.language = loaded.config.language
         screens = Displays.current()
         state = WorkspaceState(config: loaded.config, displays: Self.managed(screens))
         if demo {
@@ -200,6 +201,8 @@ final class Coordinator: WindowTrackerDelegate {
         let loaded = ConfigStore.load()
         warnings = loaded.warnings
         config = loaded.config
+        L10n.language = config.language
+        noticeCache = nil
         // Rebuild membership by workspace index so windows stay where they are; existing layouts,
         // trees and stacks are kept, new gaps and defaults apply to them from now on.
         let old = state
@@ -238,7 +241,23 @@ final class Coordinator: WindowTrackerDelegate {
         config.theme = theme
         applyTheme()
         if demo == nil, !ConfigStore.setTheme(theme) {
-            warnings.append("外观未保存：无法写入配置文件")
+            warnings.append(tr("Appearance not saved: cannot write the config file", "外观未保存：无法写入配置文件"))
+        }
+        onChange?()
+    }
+
+    /// Applies at once and is saved to the config file; the reload that follows also translates
+    /// the config warnings. The demo keeps it in memory only.
+    func setLanguage(_ language: Language) {
+        config.language = language
+        L10n.language = language
+        noticeCache = nil
+        // Rebuilt so every text in the sidebar is drawn again in the new language.
+        strips.values.forEach { $0.close() }
+        strips.removeAll()
+        refreshUI(animated: false)
+        if demo == nil, !ConfigStore.setLanguage(language) {
+            warnings.append(tr("Language not saved: cannot write the config file", "语言未保存：无法写入配置文件"))
         }
         onChange?()
     }
@@ -255,7 +274,7 @@ final class Coordinator: WindowTrackerDelegate {
     func setDimInactiveWindows(_ enabled: Bool) {
         guard demo == nil else { return }
         if !ConfigStore.setDimInactiveWindows(enabled) {
-            warnings.append("调暗设置未保存：无法写入配置文件")
+            warnings.append(tr("Dimming setting not saved: cannot write the config file", "调暗设置未保存：无法写入配置文件"))
             onChange?()
         }
     }
@@ -270,7 +289,7 @@ final class Coordinator: WindowTrackerDelegate {
                 if LoginItem.needsApproval { LoginItem.openSettings() }
             }
         } catch {
-            warnings.append("无法设置登录时启动：\(error.localizedDescription)")
+            warnings.append(tr("Cannot set launch at login: \(error.localizedDescription)", "无法设置登录时启动：\(error.localizedDescription)"))
         }
         onChange?()
     }
@@ -279,7 +298,7 @@ final class Coordinator: WindowTrackerDelegate {
     func setLivePreview(_ enabled: Bool) {
         guard demo == nil else { return }
         if !ConfigStore.setLivePreview(enabled) {
-            warnings.append("实时预览设置未保存：无法写入配置文件")
+            warnings.append(tr("Live preview setting not saved: cannot write the config file", "实时预览设置未保存：无法写入配置文件"))
             onChange?()
         }
     }
@@ -849,7 +868,7 @@ final class Coordinator: WindowTrackerDelegate {
 
     private func appName(for pid: pid_t) -> String {
         demo?.appName(for: pid) ?? tracker.application(for: pid)?.localizedName
-            ?? NSRunningApplication(processIdentifier: pid)?.localizedName ?? "窗口"
+            ?? NSRunningApplication(processIdentifier: pid)?.localizedName ?? tr("Window", "窗口")
     }
 
     private func title(of id: WindowID) -> String? {
@@ -916,13 +935,16 @@ final class Coordinator: WindowTrackerDelegate {
 
     private func computeNotice() -> StripNotice? {
         if !Permissions.hasAccessibility {
-            return StripNotice(text: "需要“辅助功能”权限来管理窗口，点按前往设置", symbol: "hand.raised.fill", action: .openAccessibility)
+            return StripNotice(text: tr("Accessibility permission is needed to manage windows. Click to open Settings",
+                                         "需要“辅助功能”权限来管理窗口，点按前往设置"), symbol: "hand.raised.fill", action: .openAccessibility)
         }
         if !Permissions.hasScreenRecording {
-            return StripNotice(text: "需要“屏幕录制”权限来显示实时预览，点按前往设置", symbol: "record.circle", action: .openScreenRecording)
+            return StripNotice(text: tr("Screen Recording permission is needed for live previews. Click to open Settings",
+                                         "需要“屏幕录制”权限来显示实时预览，点按前往设置"), symbol: "record.circle", action: .openScreenRecording)
         }
         if Permissions.systemStageManagerEnabled {
-            return StripNotice(text: "系统“台前调度”已开启，请关闭以免与工作区冲突", symbol: "exclamationmark.triangle.fill", action: nil)
+            return StripNotice(text: tr("Stage Manager is on. Turn it off so it does not conflict with workspaces",
+                                         "系统“台前调度”已开启，请关闭以免与工作区冲突"), symbol: "exclamationmark.triangle.fill", action: nil)
         }
         return nil
     }

@@ -226,7 +226,7 @@ private final class SlotLayer: CALayer {
             // Without live capture the last frame stands in as is; only a window never captured shows its icon.
             break
         case .minimized:
-            text = "已最小化"
+            text = tr("Minimized", "已最小化")
             contentOpacity = 0.45
         }
         let showIcon = !hasFrame || status == .minimized

@@ -17,7 +17,8 @@ enum ConfigStore {
         } catch {
             let fallback = ConfigLoader.resolve(ConfigFile())
             return ConfigLoadResult(config: fallback.config,
-                                    warnings: ["配置文件格式有误，已改用默认配置：\(error.localizedDescription)"] + fallback.warnings)
+                                    warnings: [tr("The config file is malformed; using the defaults: \(error.localizedDescription)",
+                                                          "配置文件格式有误，已改用默认配置：\(error.localizedDescription)")] + fallback.warnings)
         }
     }
 
@@ -31,6 +32,12 @@ enum ConfigStore {
     static func setTheme(_ theme: Theme) -> Bool {
         guard let text = try? String(contentsOf: url, encoding: .utf8),
               let updated = ConfigEditor.setting(theme: theme, in: text) else { return false }
+        return (try? updated.write(to: url, atomically: true, encoding: .utf8)) != nil
+    }
+
+    static func setLanguage(_ language: Language) -> Bool {
+        guard let text = try? String(contentsOf: url, encoding: .utf8),
+              let updated = ConfigEditor.setting(language: language, in: text) else { return false }
         return (try? updated.write(to: url, atomically: true, encoding: .utf8)) != nil
     }
 

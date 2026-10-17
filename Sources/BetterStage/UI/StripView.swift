@@ -89,7 +89,7 @@ struct WorkspaceCardView: View {
             withAnimation(reduceMotion ? StripMotion.reduced : StripMotion.hover) { hovering = inside }
         }
         .contextMenu {
-            Button("将当前窗口移到此工作区") { model.onMoveFocusedWindow(card.id) }
+            Button(tr("Move Current Window Here", "将当前窗口移到此工作区")) { model.onMoveFocusedWindow(card.id) }
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(accessibilityText)
@@ -150,13 +150,16 @@ struct WorkspaceCardView: View {
     }
 
     private var windowCountText: String {
-        card.slots.isEmpty ? "无窗口" : "\(card.slots.count) 个窗口"
+        card.slots.isEmpty ? tr("no windows", "无窗口")
+            : tr(card.slots.count == 1 ? "1 window" : "\(card.slots.count) windows", "\(card.slots.count) 个窗口")
     }
 
     private var accessibilityText: String {
-        let title = card.name ?? "工作区 \(card.index)"
-        let floating = card.floatingApps.isEmpty ? "" : "，\(card.floatingApps.count) 个浮动窗口"
-        return "\(title)，\(card.layout.title)，\(windowCountText)\(floating)\(isActive ? "，当前" : "")"
+        let title = card.name ?? tr("Workspace \(card.index)", "工作区 \(card.index)")
+        let count = card.floatingApps.count
+        let floating = count == 0 ? "" : tr(", \(count) floating", "，\(count) 个浮动窗口")
+        return tr("\(title), \(card.layout.title), \(windowCountText)\(floating)\(isActive ? ", current" : "")",
+                  "\(title)，\(card.layout.title)，\(windowCountText)\(floating)\(isActive ? "，当前" : "")")
     }
 }
 
@@ -165,8 +168,8 @@ extension LayoutMode {
     var title: String {
         switch self {
         case .bsp: "BSP"
-        case .stack: "层叠"
-        case .float: "浮动"
+        case .stack: tr("Stack", "层叠")
+        case .float: tr("Float", "浮动")
         }
     }
 
@@ -215,9 +218,10 @@ private struct FloatingBadge: View {
     }
 
     private var helpText: String {
-        let names = apps.reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }.joined(separator: "、")
-        let fix = hint.map { "聚焦后按 \($0)" } ?? "聚焦后执行 toggle-float"
-        return "\(apps.count) 个浮动窗口：\(names)\n不占平铺格子，\(fix)改回平铺"
+        let names = apps.reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }.joined(separator: tr(", ", "、"))
+        let fix = hint.map { tr("focus it and press \($0)", "聚焦后按 \($0)") } ?? tr("focus it and run toggle-float", "聚焦后执行 toggle-float")
+        return tr("\(apps.count) floating \(apps.count == 1 ? "window" : "windows"): \(names)\nFloating windows take no tile; \(fix) to tile again",
+                  "\(apps.count) 个浮动窗口：\(names)\n不占平铺格子，\(fix)改回平铺")
     }
 }
 

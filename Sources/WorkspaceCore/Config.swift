@@ -42,6 +42,8 @@ public struct ConfigFile: Codable, Sendable {
         public var livePreview: Bool?
     }
 
+    /// "en" or "zh".
+    public var language: String?
     /// "system", "dark" or "light".
     public var theme: String?
     /// Dim the windows of apps other than the focused one.
@@ -138,6 +140,7 @@ public struct ResolvedConfig: Equatable, Sendable {
     public var strip: StripSettings
     public var layout: LayoutSettings
     public var theme: Theme
+    public var language: Language
     public var dim: DimSettings
     public var previewFramesPerSecond: Double
 }
@@ -198,22 +201,35 @@ public enum ConfigLoader {
     public static func resolve(_ file: ConfigFile) -> ConfigLoadResult {
         var warnings: [String] = []
 
-        func layoutMode(_ text: String?, context: String) -> LayoutMode? {
+        // Read first: every warning below is written in this language.
+        var language = Language.en
+        if let text = file.language {
+            if let parsed = Language(rawValue: text.trimmingCharacters(in: .whitespaces).lowercased()) {
+                language = parsed
+            } else {
+                warnings.append("Language \"\(text)\" is invalid; expected en or zh. Using English")
+            }
+        }
+        let t = language.text
+
+        func layoutMode(_ text: String?, context: (en: String, zh: String)) -> LayoutMode? {
             guard let text else { return nil }
             if let mode = LayoutMode(rawValue: text.trimmingCharacters(in: .whitespaces).lowercased()) { return mode }
-            warnings.append("\(context)“\(text)”无效，可选 bsp、stack、float")
+            warnings.append(t("\(context.en) \"\(text)\" is invalid; expected bsp, stack or float",
+                              "\(context.zh)“\(text)”无效，可选 bsp、stack、float"))
             return nil
         }
 
         var layout = LayoutSettings()
-        if let mode = layoutMode(file.layout?.defaultMode, context: "默认布局") { layout.defaultMode = mode }
+        if let mode = layoutMode(file.layout?.defaultMode, context: ("Default layout", "默认布局")) { layout.defaultMode = mode }
 
         var theme = Theme.system
         if let text = file.theme {
             if let parsed = Theme(rawValue: text.trimmingCharacters(in: .whitespaces).lowercased()) {
                 theme = parsed
             } else {
-                warnings.append("外观“\(text)”无效，可选 system、dark、light，已跟随系统")
+                warnings.append(t("Theme \"\(text)\" is invalid; expected system, dark or light. Following the system",
+                                  "外观“\(text)”无效，可选 system、dark、light，已跟随系统"))
             }
         }
 
@@ -228,10 +244,12 @@ public enum ConfigLoader {
             if name?.isEmpty == true { name = nil }
             if let n = name {
                 if usedNames.contains(n) {
-                    warnings.append("工作区名称“\(n)”重复，第 \(index) 个工作区改用序号")
+                    warnings.append(t("Workspace name \"\(n)\" is used twice; workspace \(index) uses its number",
+                                      "工作区名称“\(n)”重复，第 \(index) 个工作区改用序号"))
                     name = nil
                 } else if let number = Int(n), (1...count).contains(number), number != index {
-                    warnings.append("工作区名称“\(n)”与第 \(number) 个工作区的序号冲突，第 \(index) 个工作区改用序号")
+                    warnings.append(t("Workspace name \"\(n)\" clashes with the number of workspace \(number); workspace \(index) uses its number",
+                                      "工作区名称“\(n)”与第 \(number) 个工作区的序号冲突，第 \(index) 个工作区改用序号"))
                     name = nil
                 } else {
                     usedNames.insert(n)
@@ -239,10 +257,11 @@ public enum ConfigLoader {
             }
             definitions.append(WorkspaceDefinition(
                 id: WorkspaceID(index), index: index, name: name,
-                layout: layoutMode(entry.layout, context: "第 \(index) 个工作区的布局")))
+                layout: layoutMode(entry.layout, context: ("Layout of workspace \(index)", "第 \(index) 个工作区的布局"))))
         }
         if entries.contains(where: { $0.display != nil }) {
-            warnings.append("工作区的 display 字段已不再支持（只管理主显示器），已忽略")
+            warnings.append(t("The workspace \"display\" field is no longer supported (only the main display is managed) and was ignored",
+                              "工作区的 display 字段已不再支持（只管理主显示器），已忽略"))
         }
 
         func lookup(_ reference: String) -> WorkspaceID? {
@@ -257,23 +276,24 @@ public enum ConfigLoader {
             if let target = lookup(rule.workspace) {
                 rules[rule.bundleId] = AppRoute(workspace: target, follow: rule.follow ?? false)
             } else {
-                warnings.append("应用规则 \(rule.bundleId)：工作区“\(rule.workspace)”不存在，已忽略")
+                warnings.append(t("App rule \(rule.bundleId): workspace \"\(rule.workspace)\" does not exist; ignored",
+                                  "应用规则 \(rule.bundleId)：工作区“\(rule.workspace)”不存在，已忽略"))
             }
         }
         let floatRules = (file.floatRules ?? []).map {
             FloatRule(bundleID: $0.bundleId, titleContains: $0.title.flatMap { $0.isEmpty ? nil : $0 })
         }
 
-        let hotkeys = resolveHotkeys(file.hotkeys, lookup: lookup, warnings: &warnings)
+        let hotkeys = resolveHotkeys(file.hotkeys, lookup: lookup, language: language, warnings: &warnings)
 
         var strip = StripSettings()
         let sidebar: ConfigFile.Sidebar?
         switch (file.sidebar, file.strip) {
         case (let s?, _?):
-            warnings.append("sidebar 与 strip 同时存在，已使用 sidebar")
+            warnings.append(t("Both sidebar and strip are set; using sidebar", "sidebar 与 strip 同时存在，已使用 sidebar"))
             sidebar = s
         case (nil, let legacy?):
-            warnings.append("strip 已改名为 sidebar，请更新配置文件")
+            warnings.append(t("strip was renamed to sidebar; please update the config file", "strip 已改名为 sidebar，请更新配置文件"))
             sidebar = legacy
         case (let s, nil):
             sidebar = s
@@ -294,7 +314,7 @@ public enum ConfigLoader {
 
         return ConfigLoadResult(
             config: ResolvedConfig(workspaces: definitions, appRules: rules, floatRules: floatRules, hotkeys: hotkeys,
-                                   strip: strip, layout: layout, theme: theme, dim: dim, previewFramesPerSecond: fps),
+                                   strip: strip, layout: layout, theme: theme, language: language, dim: dim, previewFramesPerSecond: fps),
             warnings: warnings)
     }
 
@@ -302,24 +322,26 @@ public enum ConfigLoader {
     /// releases every default combo bound to it. A configured binding that fails to parse still
     /// takes its combo away from the default, but releases no command.
     private static func resolveHotkeys(_ configured: [String: String]?, lookup: (String) -> WorkspaceID?,
-                                       warnings: inout [String]) -> [HotkeyBinding] {
+                                       language: Language, warnings: inout [String]) -> [HotkeyBinding] {
+        let t = language.text
         var claimed = Set<KeyCombo>()
         var configuredBindings: [HotkeyBinding] = []
         for (comboText, commandText) in (configured ?? [:]).sorted(by: { $0.key < $1.key }) {
             guard let combo = KeyCombo(parsing: comboText) else {
-                warnings.append("快捷键“\(comboText)”无法识别")
+                warnings.append(t("Shortcut \"\(comboText)\" is not recognized", "快捷键“\(comboText)”无法识别"))
                 continue
             }
             guard claimed.insert(combo).inserted else {
-                warnings.append("快捷键 \(combo) 重复绑定，已忽略“\(commandText)”")
+                warnings.append(t("Shortcut \(combo) is bound twice; ignored \"\(commandText)\"",
+                                  "快捷键 \(combo) 重复绑定，已忽略“\(commandText)”"))
                 continue
             }
             if commandText.trimmingCharacters(in: .whitespaces).lowercased() == "none" { continue }
-            switch parseCommand(commandText, lookup: lookup) {
+            switch parseCommand(commandText, lookup: lookup, language: language) {
             case .success(let command):
                 configuredBindings.append(HotkeyBinding(combo: combo, command: command))
-            case .failure(let message):
-                warnings.append("快捷键 \(combo)：\(message)")
+            case .failure(let error):
+                warnings.append(t("Shortcut \(combo): \(error.message)", "快捷键 \(combo)：\(error.message)"))
             }
         }
 
@@ -327,7 +349,7 @@ public enum ConfigLoader {
         // Default bindings beyond the configured workspace count are silently dropped.
         let defaults = defaultHotkeys.compactMap { text, commandText -> HotkeyBinding? in
             guard let combo = KeyCombo(parsing: text), !claimed.contains(combo),
-                  case .success(let command) = parseCommand(commandText, lookup: lookup),
+                  case .success(let command) = parseCommand(commandText, lookup: lookup, language: language),
                   !configuredCommands.contains(command) else { return nil }
             return HotkeyBinding(combo: combo, command: command)
         }
@@ -336,20 +358,23 @@ public enum ConfigLoader {
 
     struct CommandError: Error { let message: String }
 
-    static func parseCommand(_ text: String, lookup: (String) -> WorkspaceID?) -> Result<Command, CommandError> {
+    static func parseCommand(_ text: String, lookup: (String) -> WorkspaceID?,
+                             language: Language) -> Result<Command, CommandError> {
+        let t = language.text
         let parts = text.trimmingCharacters(in: .whitespaces).split(separator: " ", maxSplits: 1).map(String.init)
         let verb = parts.first ?? ""
         let argument = parts.count > 1 ? parts[1].trimmingCharacters(in: .whitespaces) : nil
 
         func target() -> Result<WorkspaceID, CommandError> {
-            guard let argument else { return .failure(CommandError(message: "“\(verb)”需要工作区名称或序号")) }
-            guard let id = lookup(argument) else { return .failure(CommandError(message: "工作区“\(argument)”不存在")) }
+            guard let argument else { return .failure(CommandError(message: t("\"\(verb)\" needs a workspace name or number", "“\(verb)”需要工作区名称或序号"))) }
+            guard let id = lookup(argument) else { return .failure(CommandError(message: t("Workspace \"\(argument)\" does not exist", "工作区“\(argument)”不存在"))) }
             return .success(id)
         }
 
         func direction() -> Result<Direction, CommandError> {
             guard let argument, let d = Direction(rawValue: argument.lowercased()) else {
-                return .failure(CommandError(message: "“\(verb)”需要方向 left、down、up 或 right"))
+                return .failure(CommandError(message: t("\"\(verb)\" needs a direction: left, down, up or right",
+                                                     "“\(verb)”需要方向 left、down、up 或 right")))
             }
             return .success(d)
         }
@@ -365,7 +390,7 @@ public enum ConfigLoader {
         case "swap": return direction().map(Command.swap)
         case "resize":
             guard let argument, let step = ResizeStep(rawValue: argument.lowercased()) else {
-                return .failure(CommandError(message: "“resize”需要 grow 或 shrink"))
+                return .failure(CommandError(message: t("\"resize\" needs grow or shrink", "“resize”需要 grow 或 shrink")))
             }
             return .success(.resize(step))
         case "balance": return .success(.balance)
@@ -373,30 +398,31 @@ public enum ConfigLoader {
         case "toggle-layout": return .success(.toggleLayout)
         case "layout":
             guard let argument, let mode = LayoutMode(rawValue: argument.lowercased()) else {
-                return .failure(CommandError(message: "“layout”需要 bsp、stack 或 float"))
+                return .failure(CommandError(message: t("\"layout\" needs bsp, stack or float", "“layout”需要 bsp、stack 或 float")))
             }
             return .success(.setLayout(mode))
         case "toggle-float": return .success(.toggleFloat)
-        default: return .failure(CommandError(message: "未知命令“\(text)”"))
+        default: return .failure(CommandError(message: t("Unknown command \"\(text)\"", "未知命令“\(text)”")))
         }
     }
 
     /// Example written on first launch.
     public static let sampleConfig = """
     {
+      "language": "en",
       "theme": "system",
       "dimInactiveWindows": true,
       "dimAmount": 0.25,
       "layout": { "default": "bsp" },
       "workspaces": [
-        { "name": "代码" },
-        { "name": "设计", "layout": "float" },
-        { "name": "资料" },
+        { "name": "Code" },
+        { "name": "Design", "layout": "float" },
+        { "name": "Research" },
         { },
         { }
       ],
       "appRules": [
-        { "bundleId": "com.apple.Safari", "workspace": "资料" }
+        { "bundleId": "com.apple.Safari", "workspace": "Research" }
       ],
       "floatRules": [
         { "bundleId": "com.apple.systempreferences" }

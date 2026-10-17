@@ -28,7 +28,8 @@ final class HotkeyCenter {
                 refs.append(ref)
                 commands[id] = binding.command
             } else {
-                failures.append("快捷键 \(binding.combo) 注册失败，可能已被其他应用占用")
+                failures.append(tr("Shortcut \(binding.combo) could not be registered; another app may be using it",
+                                   "快捷键 \(binding.combo) 注册失败，可能已被其他应用占用"))
             }
         }
         return failures

@@ -197,3 +197,28 @@ struct ThemeConfigTests {
         #expect(result.warnings.count == 1)
     }
 }
+
+@Suite("Language configuration")
+struct LanguageConfigTests {
+    @Test func languageDefaultsToEnglishAndIsRead() throws {
+        #expect(try resolve("{}").config.language == .en)
+        #expect(try resolve(#"{ "language": "zh" }"#).config.language == .zh)
+        #expect(try resolve(#"{ "language": " ZH " }"#).config.language == .zh)
+    }
+
+    @Test func unknownLanguagesWarnInEnglishAndFallBackToEnglish() throws {
+        let result = try resolve(#"{ "language": "fr" }"#)
+        #expect(result.config.language == .en)
+        #expect(result.warnings == [#"Language "fr" is invalid; expected en or zh. Using English"#])
+    }
+
+    /// Warnings follow the configured language wherever it appears in the file.
+    @Test func warningsFollowTheConfiguredLanguage() throws {
+        let english = try resolve(#"{ "theme": "sepia" }"#)
+        #expect(english.warnings == [#"Theme "sepia" is invalid; expected system, dark or light. Following the system"#])
+        let chinese = try resolve(#"{ "theme": "sepia", "language": "zh" }"#)
+        #expect(chinese.warnings == ["外观“sepia”无效，可选 system、dark、light，已跟随系统"])
+        let command = try resolve(#"{ "language": "zh", "hotkeys": { "cmd+alt+k": "jump" } }"#)
+        #expect(command.warnings == ["快捷键 ⌥⌘K：未知命令“jump”"])
+    }
+}

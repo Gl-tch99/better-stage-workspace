@@ -44,7 +44,7 @@ final class WindowCaptureService {
         }
         guard Permissions.hasScreenRecordingRecently else {
             for id in Array(desired.keys) + Array(stillsWanted.keys) where !hub.hasFrame(id) {
-                hub.setStatus(.unavailable("需要屏幕录制权限"), for: id)
+                hub.setStatus(.unavailable(tr("Screen Recording permission required", "需要屏幕录制权限")), for: id)
             }
             return
         }
@@ -91,7 +91,7 @@ final class WindowCaptureService {
                         self.hub.publish(buffer, for: id)
                         return
                     }
-                    if !self.hub.hasFrame(id) { self.hub.setStatus(.unavailable(message ?? "无法采集此窗口"), for: id) }
+                    if !self.hub.hasFrame(id) { self.hub.setStatus(.unavailable(message ?? tr("Cannot capture this window", "无法采集此窗口")), for: id) }
                     self.retryAfter[id] = Date().addingTimeInterval(3)
                     DispatchQueue.main.asyncAfter(deadline: .now() + 3.1) { [weak service = self] in service?.reconcile() }
                 }
@@ -134,7 +134,7 @@ final class WindowCaptureService {
                 self.shareable = Dictionary(windows.map { ($0.windowID, $0) }, uniquingKeysWith: { a, _ in a })
                 let wanted = Array(self.desired.keys) + Array(self.stillsWanted.keys)
                 for id in wanted where self.shareable[id.rawValue] == nil && self.streams[id] == nil {
-                    if !self.hub.hasFrame(id) { self.hub.setStatus(.unavailable(message ?? "无法采集此窗口"), for: id) }
+                    if !self.hub.hasFrame(id) { self.hub.setStatus(.unavailable(message ?? tr("Cannot capture this window", "无法采集此窗口")), for: id) }
                     self.retryAfter[id] = Date().addingTimeInterval(2)
                 }
                 self.reconcile()

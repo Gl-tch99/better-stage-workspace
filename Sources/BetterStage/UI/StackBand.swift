@@ -100,7 +100,8 @@ private struct StackCardView: View {
             withAnimation(reduceMotion ? StripMotion.reduced : StripMotion.hover) { hovering = inside }
         }
         .help(card.title.map { "\(card.app) — \($0)" } ?? card.app)
-        .accessibilityLabel("\(card.app)\(card.title.map { "，\($0)" } ?? "")，层叠中的第 \(depth + 1) 个窗口")
+        .accessibilityLabel(tr("\(card.app)\(card.title.map { ", \($0)" } ?? ""), window \(depth + 1) in the stack",
+                               "\(card.app)\(card.title.map { "，\($0)" } ?? "")，层叠中的第 \(depth + 1) 个窗口"))
         .accessibilityAddTraits(.isButton)
     }
 

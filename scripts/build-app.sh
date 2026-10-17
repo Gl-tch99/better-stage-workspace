@@ -20,6 +20,8 @@ cp "$BIN" "$APP/Contents/MacOS/BetterStage"
 cp Support/Info.plist "$APP/Contents/Info.plist"
 # Regenerate with `swift scripts/make-icon.swift` after changing the design.
 cp Support/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
+# Localized Info.plist strings, e.g. the Screen Recording prompt.
+cp -R Support/*.lproj "$APP/Contents/Resources/"
 
 codesign --force --sign "${SIGN_IDENTITY:--}" --options runtime "$APP"
 echo "Built $APP"

@@ -105,3 +105,23 @@ struct ThemeEditorTests {
         #expect(try ConfigLoader.resolve(data: Data(edited.utf8)).config.theme == .light)
     }
 }
+
+@Suite("Language editing")
+struct LanguageEditorTests {
+    @Test func anExistingLanguageIsReplacedInPlace() throws {
+        let text = """
+        {
+          "language": "en",
+          "theme": "system"
+        }
+        """
+        let edited = try #require(ConfigEditor.setting(language: .zh, in: text))
+        #expect(edited == text.replacingOccurrences(of: #""language": "en""#, with: #""language": "zh""#))
+    }
+
+    @Test func aMissingLanguageIsAddedAtTheTop() throws {
+        let edited = try #require(ConfigEditor.setting(language: .zh, in: #"{ "theme": "dark" }"#))
+        #expect(edited == #"{ "language": "zh", "theme": "dark" }"#)
+        #expect(try ConfigLoader.resolve(data: Data(edited.utf8)).config.language == .zh)
+    }
+}

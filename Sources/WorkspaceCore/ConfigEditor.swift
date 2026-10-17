@@ -25,6 +25,11 @@ public enum ConfigEditor {
         settingTopLevel("theme", to: "\"\(theme.rawValue)\"", currentValue: #""(?:[^"\\]|\\.)*""#, in: text)
     }
 
+    /// Sets the top-level `language`.
+    public static func setting(language: Language, in text: String) -> String? {
+        settingTopLevel("language", to: "\"\(language.rawValue)\"", currentValue: #""(?:[^"\\]|\\.)*""#, in: text)
+    }
+
     /// Sets the top-level `dimInactiveWindows`.
     public static func setting(dimInactiveWindows enabled: Bool, in text: String) -> String? {
         settingTopLevel("dimInactiveWindows", to: enabled ? "true" : "false", currentValue: "true|false", in: text)

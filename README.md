@@ -1,73 +1,77 @@
 # better-stage-workspace
 
-macOS 工作区管理器：用快捷键切换多个工作区，侧栏以 Stage Manager 的方式实时预览每个工作区。
+English | [简体中文](README.zh-CN.md)
 
-- **只管理主显示器**，副屏窗口保持原样。
-- **三种布局**，可按工作区设置：BSP 平铺（默认）、层叠（窗口叠成一摞，用快捷键翻动）、浮动。
-- **规则**：按应用把新窗口分到指定工作区；指定不参与平铺的窗口。
+A macOS workspace manager: switch between workspaces with hotkeys, with a Stage Manager–style sidebar showing a live preview of every workspace.
 
-## 安装与运行
+- **Main display only**: windows on other displays are left as they are.
+- **Three layouts**, set per workspace: BSP tiling (default), stack (windows piled into a deck you flip through with hotkeys), and float.
+- **Rules**: send new windows of an app to a given workspace; exclude windows from tiling.
+- **Interface language**: English (default) and Simplified Chinese, switchable from the menu bar under Language.
 
-需要 macOS 26+ 和 Xcode 27（Swift 6.2+）。
+## Install and run
+
+Requires macOS 26+ and Xcode 27 (Swift 6.2+).
 
 ```sh
 export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
-./scripts/build-app.sh          # 生成 dist/Better Stage.app
+./scripts/build-app.sh          # builds dist/Better Stage.app
 open "dist/Better Stage.app"
 ```
 
-首次启动需授予“辅助功能”和“屏幕录制”权限，并关闭系统“台前调度”。ad-hoc 签名重新构建后可能要重新授权，设置 `SIGN_IDENTITY` 使用固定证书可避免。
+On first launch, grant Accessibility and Screen Recording permissions, and turn off the system Stage Manager. With ad-hoc signing you may need to grant them again after each rebuild; set `SIGN_IDENTITY` to a stable certificate to avoid that.
 
-不授权也能用模拟窗口试用：
+Try it with simulated windows, no permissions needed:
 
 ```sh
-swift run BetterStage --demo                  # 模拟窗口，支持全部布局与快捷键
-swift run BetterStage --demo --cycle          # 每 1.2 秒自动切换工作区
-swift run BetterStage --demo --position top   # 侧栏放在顶部
+swift run BetterStage --demo                  # simulated windows, every layout and hotkey works
+swift run BetterStage --demo --cycle          # switch workspaces every 1.2 seconds
+swift run BetterStage --demo --position top   # sidebar at the top
 ```
 
-测试：`swift test` 运行核心模型测试；`./scripts/e2e.sh` 用真实窗口做端到端测试（终端需有辅助功能权限）。
+Tests: `swift test` runs the core model tests; `./scripts/e2e.sh` runs end-to-end tests with real windows (the terminal needs Accessibility permission).
 
-## 默认键位
+## Default hotkeys
 
-| 键位 | 命令 | 作用 |
+| Keys | Command | Action |
 | --- | --- | --- |
-| ⌥1 – ⌥9 | `workspace <N>` | 切换到第 N 个工作区 |
-| ⌥⇧1 – ⌥⇧9 | `move-window <N>` | 把聚焦窗口移到第 N 个工作区，自己留在原处 |
-| ⌥⇥ | `workspace-back-and-forth` | 回到上一个工作区 |
-| ⌥] / ⌥[ | `workspace-next` / `workspace-prev` | 下一个 / 上一个工作区 |
-| ⌃⌥←↓↑→ 或 ⌃⌥H J K L | `focus left/down/up/right` | 按方向切换焦点；层叠布局中 ↑ ↓ 翻动 |
-| ⌃⌥⇧←↓↑→ | `swap left/down/up/right` | 与该方向的窗口交换 |
-| ⌃⌥= / ⌃⌥- | `resize grow` / `resize shrink` | 当前拆分比例 ±5% |
-| ⌃⌥0 | `balance` | 均分所有拆分 |
-| ⌃⌥R | `rotate` | 聚焦窗口所在子树旋转 90° |
-| ⌃⌥Space | `toggle-layout` | 切换布局：BSP → 层叠 → 浮动 |
-| ⌃⌥F | `toggle-float` | 聚焦窗口在浮动与平铺之间切换 |
+| ⌥1 – ⌥9 | `workspace <N>` | Switch to workspace N |
+| ⌥⇧1 – ⌥⇧9 | `move-window <N>` | Move the focused window to workspace N and stay here |
+| ⌥⇥ | `workspace-back-and-forth` | Go back to the previous workspace |
+| ⌥] / ⌥[ | `workspace-next` / `workspace-prev` | Next / previous workspace |
+| ⌃⌥←↓↑→ or ⌃⌥H J K L | `focus left/down/up/right` | Move focus in a direction; flips the deck in stack layout with ↑ ↓ |
+| ⌃⌥⇧←↓↑→ | `swap left/down/up/right` | Swap with the window in that direction |
+| ⌃⌥= / ⌃⌥- | `resize grow` / `resize shrink` | Change the current split ratio by ±5% |
+| ⌃⌥0 | `balance` | Even out all splits |
+| ⌃⌥R | `rotate` | Rotate the focused window's subtree by 90° |
+| ⌃⌥Space | `toggle-layout` | Cycle layouts: BSP → stack → float |
+| ⌃⌥F | `toggle-float` | Toggle the focused window between floating and tiled |
 
-另有两个默认未绑定的命令：`move-window-follow <名称或序号>`（移过去并跟过去）、`layout bsp/stack/float`（直接指定布局）。
+Two more commands are unbound by default: `move-window-follow <name or number>` (move the window and follow it) and `layout bsp/stack/float` (set a layout directly).
 
-`swap`、`resize`、`balance`、`rotate` 只作用于 BSP 布局；超出工作区数量的 ⌥N 键位不生效。
+`swap`, `resize`, `balance` and `rotate` only apply to the BSP layout; ⌥N hotkeys beyond the number of workspaces do nothing.
 
-## 配置
+## Configuration
 
-配置文件 `~/.config/better-stage/config.json`，首次启动自动生成，保存后自动重新加载。所有字段均可省略；无效条目会被跳过，并列在菜单栏的“配置提示”里。
+The config file is `~/.config/better-stage/config.json`. It is created on first launch and reloaded automatically when saved. Every field is optional; invalid entries are skipped and listed under Config Warnings in the menu bar.
 
 ```json
 {
+  "language": "en",
   "theme": "system",
   "dimInactiveWindows": true,
   "dimAmount": 0.25,
   "layout": { "default": "bsp" },
   "workspaces": [
-    { "name": "代码" },
-    { "name": "设计", "layout": "float" },
-    { "name": "资料", "layout": "stack" },
+    { "name": "Code" },
+    { "name": "Design", "layout": "float" },
+    { "name": "Research", "layout": "stack" },
     { },
     { }
   ],
   "appRules": [
-    { "bundleId": "com.apple.dt.Xcode", "workspace": "代码", "follow": true },
-    { "bundleId": "com.apple.Safari", "workspace": "资料" }
+    { "bundleId": "com.apple.dt.Xcode", "workspace": "Code", "follow": true },
+    { "bundleId": "com.apple.Safari", "workspace": "Research" }
   ],
   "floatRules": [
     { "bundleId": "com.apple.systempreferences" },
@@ -77,63 +81,64 @@ swift run BetterStage --demo --position top   # 侧栏放在顶部
   "sidebar": { "position": "left", "size": 212, "showWallpaper": true, "livePreview": true },
   "hotkeys": {
     "ctrl+alt+b": "balance",
-    "alt+shift+cmd+1": "move-window-follow 代码",
+    "alt+shift+cmd+1": "move-window-follow Code",
     "ctrl+alt+r": "none"
   },
   "previewFPS": 8
 }
 ```
 
-| 字段 | 取值 | 默认 | 说明 |
+| Field | Values | Default | Description |
 | --- | --- | --- | --- |
-| `theme` | `system` / `dark` / `light` | `system` | 外观 |
-| `dimInactiveWindows` | bool | `true` | 调暗聚焦应用以外的窗口 |
-| `dimAmount` | 0.05–0.8 | `0.25` | 调暗程度 |
-| `layout.default` | `bsp` / `stack` / `float` | `bsp` | 默认布局 |
-| `workspaces` | 数组 | 5 个未命名工作区 | 按顺序编号；`name` 可在规则和命令中引用，`layout` 覆盖默认布局 |
-| `appRules` | 数组 | 无 | 应用新开的窗口进入 `workspace`；`follow: true` 时跟过去 |
-| `floatRules` | 数组 | 无 | 匹配 `bundleId`（及可选的标题片段 `title`）的窗口浮动 |
-| `gaps.outer` / `gaps.inner` | 0–64 | `12` / `8` | 外边距 / 窗口间距 |
-| `sidebar.position` | `left` / `right` / `top` | `left` | 侧栏位置 |
-| `sidebar.size` | 96–480 | `212`（顶部 `150`） | 侧栏宽度（顶部时为高度） |
-| `sidebar.showWallpaper` | bool | `true` | 预览卡片绘制桌面背景 |
-| `sidebar.livePreview` | bool | `true` | 其他工作区持续实时预览；关闭后停在离开时的画面 |
-| `hotkeys` | 对象 | 默认键位 | 见下文 |
-| `previewFPS` | 1–15 | `8` | 预览帧率上限 |
+| `language` | `en` / `zh` | `en` | Interface language (menus, sidebar, config warnings) |
+| `theme` | `system` / `dark` / `light` | `system` | Appearance |
+| `dimInactiveWindows` | bool | `true` | Dim windows of apps other than the focused one |
+| `dimAmount` | 0.05–0.8 | `0.25` | How much to dim |
+| `layout.default` | `bsp` / `stack` / `float` | `bsp` | Default layout |
+| `workspaces` | array | 5 unnamed workspaces | Numbered in order; `name` can be used in rules and commands, `layout` overrides the default layout |
+| `appRules` | array | none | New windows of the app go to `workspace`; with `follow: true` you follow them |
+| `floatRules` | array | none | Windows matching `bundleId` (and optionally a `title` substring) float |
+| `gaps.outer` / `gaps.inner` | 0–64 | `12` / `8` | Outer margin / gap between windows |
+| `sidebar.position` | `left` / `right` / `top` | `left` | Sidebar position |
+| `sidebar.size` | 96–480 | `212` (`150` at top) | Sidebar width (height when at the top) |
+| `sidebar.showWallpaper` | bool | `true` | Draw the desktop wallpaper in preview cards |
+| `sidebar.livePreview` | bool | `true` | Keep previews of other workspaces live; when off they keep the frame from when you left |
+| `hotkeys` | object | default hotkeys | See below |
+| `previewFPS` | 1–15 | `8` | Maximum preview frame rate |
 
-数值超出范围时取最近的边界。Bundle ID 可用 `osascript -e 'id of app "Xcode"'` 查询。不可调整尺寸的窗口自动浮动。
+Out-of-range numbers are clamped to the nearest bound. Look up a bundle ID with `osascript -e 'id of app "Xcode"'`. Windows that cannot be resized float automatically.
 
-### 自定义键位
+### Custom hotkeys
 
-`hotkeys` 的格式是 `"组合键": "命令"`，合并到默认键位之上：
+`hotkeys` maps `"combo": "command"` and is merged over the default hotkeys:
 
-- 同一组合键以配置为准；命令写 `"none"` 即解绑。
-- 为某个命令配置了键位后，它的默认键位全部释放（例如上例的 `balance` 不再占用 ⌃⌥0）。
+- For the same combo, the config wins; the command `"none"` unbinds it.
+- Once you bind a command, all of its default combos are released (in the example above, `balance` no longer takes ⌃⌥0).
 
-组合键用 `+` 连接，至少一个修饰键：
+Combos are joined with `+` and need at least one modifier:
 
-- 修饰键：`ctrl`、`alt`（`opt`）、`shift`、`cmd`，或符号 `⌃⌥⇧⌘`。
-- 按键：字母、数字、`- = [ ] ; ' , . / \` 和反引号、`left` `right` `up` `down`、`tab` `space` `return` `delete` `escape`、`f1`–`f12`。按美式键盘布局识别，加号键写 `=`。
+- Modifiers: `ctrl`, `alt` (`opt`), `shift`, `cmd`, or the symbols `⌃⌥⇧⌘`.
+- Keys: letters, digits, `- = [ ] ; ' , . / \` and backtick, `left` `right` `up` `down`, `tab` `space` `return` `delete` `escape`, `f1`–`f12`. Keys follow the US keyboard layout; write the plus key as `=`.
 
-## 使用
+## Usage
 
-- **层叠布局**：最前面的窗口占满窗口区，后面的窗口在顶部露出卡片（最多 3 张，其余记作“+N”）。⌃⌥↑ / ⌃⌥↓ 翻动；点击卡片或用 ⌘Tab 激活某个窗口会把它翻到最前。
-- **鼠标**：把平铺窗口拖到另一个窗口上即交换，拖动窗口边缘调整拆分。
-- **副屏**：窗口拖到副屏即脱离管理；拖回主屏后加入当前工作区。
-- **隐藏与全屏**：⌘H 隐藏或原生全屏的窗口让出格子，恢复后重新加入。
-- **浮动标记**：平铺工作区里有浮动窗口时，侧栏卡片上显示橙色图标和数量。
-- **菜单栏**：切换工作区和布局、实时预览、调暗、外观、登录时启动，打开或重新加载配置。
-- **窗口恢复**：非当前工作区的窗口停放在屏幕角落，退出时全部放回；崩溃后重新启动会从 `~/Library/Application Support/BetterStage/recovery.json` 恢复。
+- **Stack layout**: the front window fills the window area, and the windows behind it peek out as cards along the top (up to 3; the rest show as "+N"). Flip with ⌃⌥↑ / ⌃⌥↓; clicking a card or activating a window with ⌘Tab brings it to the front.
+- **Mouse**: drag a tiled window onto another to swap them; drag a window edge to resize the split.
+- **Other displays**: dragging a window to another display releases it; dragging it back to the main display adds it to the current workspace.
+- **Hidden and full screen**: windows hidden with ⌘H or in native full screen give up their tile and rejoin when restored.
+- **Floating badge**: when a tiling workspace has floating windows, its sidebar card shows an orange icon with their count.
+- **Menu bar**: switch workspaces and layouts, live preview, dimming, appearance, language, launch at login, open or reload the config.
+- **Window recovery**: windows of inactive workspaces are parked in a screen corner and all put back on quit; after a crash, the next launch restores them from `~/Library/Application Support/BetterStage/recovery.json`.
 
-## 限制
+## Limitations
 
-- 不管理系统 Spaces、原生全屏所在的 Space、弹窗与子窗口；需关闭系统“台前调度”。
-- 层叠布局的卡片由 Better Stage 绘制，不是真实窗口：macOS 激活应用时会把它的所有窗口一起提前，无法让不同应用的窗口交错叠放。
-- 拖动交换、隐藏与全屏、副屏接管、层叠布局的点击与 ⌘Tab 尚未在真机上完整验收。
+- System Spaces, the Space of a native full-screen window, popovers and child windows are not managed; the system Stage Manager must be off.
+- The cards of the stack layout are drawn by Better Stage, not real windows: macOS brings all of an app's windows forward when it is activated, so windows of different apps cannot be interleaved in one pile.
+- Drag-to-swap, hiding and full screen, taking over from other displays, and clicking and ⌘Tab in the stack layout have not yet been fully tested on real hardware.
 
-## 代码结构
+## Code layout
 
-- `Sources/WorkspaceCore`：不依赖 AppKit 的状态模型、BSP 树、层叠、配置解析与几何计算，由 `Tests/WorkspaceCoreTests` 覆盖。
-- `Sources/BetterStage/Platform`：Accessibility 窗口跟踪与放置、全局快捷键、权限、恢复文件、配置监听；`Tests/BetterStageE2ETests` 端到端验证放置。
-- `Sources/BetterStage/Preview`：ScreenCaptureKit 窗口采集。
-- `Sources/BetterStage/UI`：侧栏（SwiftUI + Liquid Glass）与层叠卡片带。
+- `Sources/WorkspaceCore`: the AppKit-free state model, BSP tree, stack, config parsing and geometry, covered by `Tests/WorkspaceCoreTests`.
+- `Sources/BetterStage/Platform`: Accessibility window tracking and placement, global hotkeys, permissions, the recovery file and the config watcher; `Tests/BetterStageE2ETests` verifies placement end to end.
+- `Sources/BetterStage/Preview`: ScreenCaptureKit window capture.
+- `Sources/BetterStage/UI`: the sidebar (SwiftUI + Liquid Glass) and the stack card band.
