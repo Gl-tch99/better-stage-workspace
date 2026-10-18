@@ -5,7 +5,7 @@ import WorkspaceCore
 
 /// Composes a workspace preview from per-window layers placed at their logical frames, so
 /// parked windows are drawn where they belong rather than where they are stored. Used at every
-/// size: shelf and menu bar cards, the overview, and full screen behind the switch curtain.
+/// size: shelf and menu bar cards and the overview.
 struct PreviewCanvas: NSViewRepresentable {
     let slots: [SlotModel]
     let hub: PreviewHub
@@ -45,8 +45,8 @@ final class PreviewCanvasView: NSView {
     /// Ease-out with a soft landing, for what does not move: fades.
     static let timing = CAMediaTimingFunction(controlPoints: 0.2, 0.9, 0.25, 1)
 
-    /// `backdrop: false` leaves the canvas transparent around the windows, for the curtain and
-    /// the demo desktop, which draw the wallpaper across the whole screen themselves.
+    /// `backdrop: false` leaves the canvas transparent around the windows, for the demo
+    /// desktop, which draw the wallpaper across the whole screen themselves.
     init(hub: PreviewHub, backdrop drawsBackdrop: Bool = true) {
         self.hub = hub
         super.init(frame: .zero)

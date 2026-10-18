@@ -34,7 +34,7 @@ final class Coordinator: WindowTrackerDelegate {
     let hotkeys = HotkeyCenter()
     let dimmer = Dimmer()
     let recovery = RecoveryStore.standard
-    /// The menu bar marks, the shelf, the overview, the curtain and everything else on screen.
+    /// The menu bar marks, the shelf, the overview and everything else on screen.
     lazy var stage = StageSurfaces(hub: hub)
     /// Titles of deck cards, read once while they are known.
     var cardTitles: [WindowID: String] = [:]
@@ -66,7 +66,8 @@ final class Coordinator: WindowTrackerDelegate {
     /// Windows whose preview predates their last time on screen; they need a new frame.
     var outdatedPreviews: Set<WindowID> = []
     var lastActiveWorkspaces: Set<WorkspaceID> = []
-    var configWatcher: ConfigWatcher?
+    /// Global hotkeys are off while the settings record a shortcut.
+    var shortcutsPaused = false
     var saveScheduled = false
     var uiRefreshScheduled = false
     var trackingStarted = false
@@ -78,8 +79,8 @@ final class Coordinator: WindowTrackerDelegate {
     var onChange: (() -> Void)?
 
     init(demo: Bool) {
-        if demo { ConfigStore.demoText = DemoContent.configText() }
-        let loaded = ConfigStore.load()
+        if demo { SettingsStore.demo = DemoContent.settings() }
+        let loaded = SettingsStore.load()
         config = loaded.config
         warnings = loaded.warnings
         L10n.language = loaded.config.language
@@ -152,9 +153,6 @@ final class Coordinator: WindowTrackerDelegate {
         }
         if demo == nil {
             recoverySnapshot = recovery.load()
-            let watcher = ConfigWatcher(url: ConfigStore.url) { [weak self] in self?.reloadConfig() }
-            watcher.start()
-            configWatcher = watcher
             if Permissions.hasAccessibility {
                 startTracking()
             } else {
@@ -209,7 +207,6 @@ final class Coordinator: WindowTrackerDelegate {
     func shutdown() {
         if let mouseMonitor { NSEvent.removeMonitor(mouseMonitor) }
         mouseMonitor = nil
-        configWatcher?.stop()
         dimmer.removeAll()
         tearDownStage()
         restoreAllWindows()
@@ -218,8 +215,9 @@ final class Coordinator: WindowTrackerDelegate {
         hotkeys.unregisterAll()
     }
 
-    func reloadConfig() {
-        let loaded = ConfigStore.load()
+    /// Applies the stored settings.
+    func applySettings() {
+        let loaded = SettingsStore.load()
         warnings = loaded.warnings
         let languageChanged = config.language != loaded.config.language
         config = loaded.config
@@ -287,26 +285,34 @@ final class Coordinator: WindowTrackerDelegate {
     }
 
     func registerHotkeys() {
+        guard !shortcutsPaused else { return }
         let failures = hotkeys.register(config.hotkeys) { [weak self] command in self?.perform(command) }
         warnings += failures
+    }
+
+    /// While the settings record a shortcut, its keys must reach them instead of running a command.
+    func pauseShortcuts(_ paused: Bool) {
+        guard paused != shortcutsPaused else { return }
+        shortcutsPaused = paused
+        stage.overviewTimer?.cancel()
+        stage.fanTimer?.cancel()
+        if paused {
+            hotkeys.unregisterAll()
+        } else {
+            // Failures were reported when the shortcuts were last registered.
+            _ = hotkeys.register(config.hotkeys) { [weak self] command in self?.perform(command) }
+        }
     }
 
     // MARK: Commands
 
     func perform(_ command: Command) {
         guard !routeToOpenSurface(command) else { return }
-        switch command {
-        case .switchTo, .switchNext, .switchPrevious, .backAndForth, .moveWindowAndFollow:
-            switchAnimated { $0.perform(command, now: Date()) }
-        case .setLayout, .toggleLayout:
-            commit(state.perform(command, now: Date()))
-        default:
-            commit(state.perform(command, now: Date()))
-        }
+        commit(state.perform(command, now: Date()))
     }
 
     func select(_ workspace: WorkspaceID) {
-        switchAnimated { $0.switchTo(workspace, now: Date()) }
+        commit(state.switchTo(workspace, now: Date()))
     }
 
     /// `completion` runs once the windows are placed.
@@ -744,7 +750,6 @@ final class Coordinator: WindowTrackerDelegate {
         dimmer.invalidate()
         // Parking spots depend on the display arrangement; re-park everything hidden.
         supervisor.invalidateParked()
-        stage.snapshot.refresh()
         // Windows on a display that just became the main one; those macOS moves over from a
         // display that went away report their move and are adopted then.
         for id in tracker.windowIDs { _ = adopt(id) }
@@ -808,7 +813,7 @@ final class Coordinator: WindowTrackerDelegate {
     /// Captures follow `PreviewPlan`: while previews are on screen every workspace streams (or
     /// gets a still when live previews are off); otherwise windows off screen only get a still
     /// once outdated, so a switch or the overview starts from a recent frame. Frames are taken at
-    /// half the window's pixel size, enough for the overview and the curtain.
+    /// half the window's pixel size, enough for the overview and the deck fan.
     func updateCaptureSet(extraStill: WindowID? = nil) {
         // Windows of a workspace that just left the screen changed while it was active.
         let active = Set(state.activeWorkspace.values)

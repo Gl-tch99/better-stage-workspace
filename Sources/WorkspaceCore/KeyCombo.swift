@@ -51,6 +51,19 @@ public struct KeyCombo: Hashable, Sendable, CustomStringConvertible {
         self.init(key: key, modifiers: modifiers)
     }
 
+    /// A key pressed with modifiers, by its Carbon virtual key code; nil for a key without a name
+    /// or without modifiers.
+    public init?(keyCode: UInt32, modifiers: Set<KeyModifier>) {
+        guard !modifiers.isEmpty, let key = Self.keyCodes.first(where: { $0.value == keyCode })?.key else { return nil }
+        self.init(key: key, modifiers: modifiers)
+    }
+
+    /// The combo as `init(parsing:)` reads it, e.g. `ctrl+alt+left`.
+    public var storageText: String {
+        let names: [KeyModifier: String] = [.control: "ctrl", .option: "alt", .shift: "shift", .command: "cmd"]
+        return (modifiers.sorted().compactMap { names[$0] } + [key]).joined(separator: "+")
+    }
+
     public var description: String {
         modifiers.sorted().map(\.symbol).joined() + (Self.displayNames[key] ?? key.uppercased())
     }

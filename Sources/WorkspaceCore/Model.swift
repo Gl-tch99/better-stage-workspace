@@ -33,7 +33,7 @@ public enum LayoutMode: String, Codable, Sendable, CaseIterable {
     /// Tiles and deck tile their windows; free layout does not.
     public var isTiling: Bool { self != .float }
 
-    /// The name written to the config file.
+    /// The name in the stored settings.
     public var configName: String {
         switch self {
         case .bsp: "tiles"
@@ -53,7 +53,7 @@ public enum LayoutMode: String, Codable, Sendable, CaseIterable {
     }
 }
 
-/// An sRGB color, written as "#RRGGBB" in the config file.
+/// An sRGB color, stored as "#RRGGBB".
 public struct StageColor: Hashable, Sendable {
     public var red: Double
     public var green: Double

@@ -4,7 +4,7 @@ import CoreVideo
 import WorkspaceCore
 
 /// `--demo`: synthetic windows with continuously changing content on a simulated desktop.
-/// Exercises the overview, the shelf, the curtain, the deck and the frame pipeline without
+/// Exercises the overview, the shelf, the deck and the frame pipeline without
 /// Accessibility or Screen Recording permission.
 @MainActor
 final class DemoContent: FrameSource {
@@ -54,10 +54,10 @@ final class DemoContent: FrameSource {
         self.hub = hub
     }
 
-    /// Built-in configuration: "Code" tiles, "Design" is free, "Research" is a deck. Settings
-    /// edit this text in memory; nothing is written to disk.
-    static func configText() -> String {
-        """
+    /// Built-in settings: "Code" tiles, "Design" is free, "Research" is a deck. The settings
+    /// window changes them in memory; nothing is saved.
+    static func settings() -> StoredSettings {
+        let json = """
         {
           "workspaces": [ { "name": "Code" }, { "name": "Design", "layout": "free" }, { "name": "Research", "layout": "deck" },
                           { "name": "Chat" }, {}, {}, {} ],
@@ -65,6 +65,7 @@ final class DemoContent: FrameSource {
           "shelf": { "pinned": \(CommandLine.arguments.contains("--pinned")) }
         }
         """
+        return (try? JSONDecoder().decode(StoredSettings.self, from: Data(json.utf8))) ?? StoredSettings()
     }
 
     func populate(_ state: inout WorkspaceState) {

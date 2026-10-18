@@ -3,8 +3,8 @@ import Observation
 import SwiftUI
 import WorkspaceCore
 
-/// One dot per workspace in the menu bar: the current one stretches and glows, workspaces with
-/// windows are solid, empty ones a ring.
+/// The current workspace's layout icon and name, then one dot per workspace: the current one
+/// stretches and glows, workspaces with windows are solid, empty ones a ring.
 final class MarksView: NSView {
     struct Mark: Equatable {
         var color: StageColor
@@ -16,20 +16,49 @@ final class MarksView: NSView {
     static let pill: CGFloat = 22
     static let spacing: CGFloat = 5
     static let inset: CGFloat = 6
+    static let icon: CGFloat = 16
+    static let iconGap: CGFloat = 4
+    static let titleGap: CGFloat = 8
+    static let maxTitleWidth: CGFloat = 140
 
     private var layers: [CALayer] = []
     private(set) var marks: [Mark] = []
+    private let iconView = NSImageView()
+    private let titleField = NSTextField(labelWithString: "")
+    private var layoutMode: LayoutMode?
     var onHover: (Bool) -> Void = { _ in }
 
-    static func width(for marks: [Mark]) -> CGFloat {
-        let widths = marks.map { $0.isActive ? pill : dot }
-        return widths.reduce(0, +) + CGFloat(max(marks.count - 1, 0)) * spacing + 2 * inset
+    /// The width the status item needs.
+    var fittingWidth: CGFloat {
+        let dots = marks.map { $0.isActive ? Self.pill : Self.dot }.reduce(0, +) + CGFloat(max(marks.count - 1, 0)) * Self.spacing
+        return Self.inset + leadingWidth + dots + Self.inset
+    }
+
+    private var titleWidth: CGFloat {
+        let title = titleField.stringValue
+        guard !title.isEmpty, let font = titleField.font else { return 0 }
+        // The label cell draws its text a few points in from either side.
+        return min(ceil((title as NSString).size(withAttributes: [.font: font]).width) + 6, Self.maxTitleWidth)
+    }
+
+    /// Icon and name, with the gap before the dots.
+    private var leadingWidth: CGFloat {
+        let content = (layoutMode == nil ? 0 : Self.icon) + (layoutMode != nil && titleWidth > 0 ? Self.iconGap : 0) + titleWidth
+        return content > 0 ? content + Self.titleGap : 0
     }
 
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
         layer?.masksToBounds = false
+        iconView.imageScaling = .scaleProportionallyDown
+        iconView.contentTintColor = .labelColor
+        titleField.font = .systemFont(ofSize: 13, weight: .medium)
+        titleField.textColor = .labelColor
+        titleField.lineBreakMode = .byTruncatingTail
+        titleField.cell?.truncatesLastVisibleLine = true
+        addSubview(iconView)
+        addSubview(titleField)
     }
 
     @available(*, unavailable)
@@ -49,10 +78,32 @@ final class MarksView: NSView {
 
     override func layout() {
         super.layout()
+        layoutLeading()
         apply(animated: false)
     }
 
-    func update(_ marks: [Mark]) {
+    private func layoutLeading() {
+        var x = Self.inset
+        iconView.isHidden = layoutMode == nil
+        if layoutMode != nil {
+            iconView.frame = CGRect(x: x, y: (bounds.height - Self.icon) / 2, width: Self.icon, height: Self.icon)
+            x += Self.icon + Self.iconGap
+        }
+        let height = titleField.intrinsicContentSize.height
+        titleField.frame = CGRect(x: x, y: (bounds.height - height) / 2, width: titleWidth, height: height)
+    }
+
+    func update(_ marks: [Mark], title: String, layout: LayoutMode?) {
+        if title != titleField.stringValue || layout != layoutMode {
+            titleField.stringValue = title
+            if layout != layoutMode {
+                layoutMode = layout
+                iconView.image = layout.flatMap { NSImage(systemSymbolName: $0.symbolName, accessibilityDescription: $0.title) }?
+                    .withSymbolConfiguration(.init(pointSize: 12.5, weight: .medium))
+            }
+            layoutLeading()
+            apply(animated: false)
+        }
         guard marks != self.marks else { return }
         let animated = marks.count == self.marks.count
         self.marks = marks
@@ -70,7 +121,7 @@ final class MarksView: NSView {
     private func apply(animated: Bool) {
         CATransaction.begin()
         CATransaction.setDisableActions(!animated)
-        var x = Self.inset
+        var x = Self.inset + leadingWidth
         let midY = bounds.midY
         for (mark, layer) in zip(marks, layers) {
             let width = mark.isActive ? Self.pill : Self.dot
@@ -126,8 +177,6 @@ struct MenuBarActions {
     var fanDeck: () -> Void = {}
     var notice: (String) -> Void = { _ in }
     var openSettings: () -> Void = {}
-    var openConfig: () -> Void = {}
-    var reloadConfig: () -> Void = {}
     var toggleLaunchAtLogin: () -> Void = {}
     var warnings: () -> [String] = { [] }
     var quit: () -> Void = {}
@@ -201,7 +250,7 @@ struct PanelView: View {
                 }
                 .keyboardShortcut(",", modifiers: .command)
                 if panel.warningCount > 0 {
-                    Button(tr("\(panel.warningCount) config warnings", "\(panel.warningCount) 条配置提示")) {
+                    Button(tr("\(panel.warningCount) warnings", "\(panel.warningCount) 条提示")) {
                         dismiss()
                         actions.openSettings()
                     }
@@ -267,6 +316,9 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let marks = MarksView(frame: .zero)
     private let popover = NSPopover()
+    /// Closes the panel on a click in another app, which a transient popover misses while
+    /// Better Stage is not the active app.
+    private var outsideClickMonitor: Any?
     let panel = PanelState()
     var actions = MenuBarActions()
     var onHover: (Bool) -> Void = { _ in }
@@ -301,9 +353,9 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
 
     var isPanelShown: Bool { popover.isShown }
 
-    func update(_ marks: [MarksView.Mark], label: String) {
-        item.length = MarksView.width(for: marks)
-        self.marks.update(marks)
+    func update(_ marks: [MarksView.Mark], label: String, layout: LayoutMode?) {
+        self.marks.update(marks, title: label, layout: layout)
+        item.length = self.marks.fittingWidth
         item.button?.setAccessibilityLabel(tr("Better Stage: \(label)", "Better Stage：\(label)"))
     }
 
@@ -328,21 +380,26 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
         guard let button = item.button, !popover.isShown else { return }
         if let model { host?.rootView = PanelView(model: model, panel: panel, actions: actions) { [weak self] in self?.popover.performClose(nil) } }
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        if outsideClickMonitor == nil {
+            outsideClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] _ in
+                MainActor.assumeIsolated { self?.popover.performClose(nil) }
+            }
+        }
         onPanelVisibilityChange()
     }
 
     func popoverDidClose(_ notification: Notification) {
+        if let outsideClickMonitor { NSEvent.removeMonitor(outsideClickMonitor) }
+        outsideClickMonitor = nil
         onPanelVisibilityChange()
     }
 
     private func makeMenu() -> NSMenu {
         let menu = NSMenu()
         menu.addItem(ClosureMenuItem(title: tr("Settings…", "设置…"), key: ",") { [weak self] in self?.actions.openSettings() })
-        menu.addItem(ClosureMenuItem(title: tr("Open Config File", "打开配置文件")) { [weak self] in self?.actions.openConfig() })
-        menu.addItem(ClosureMenuItem(title: tr("Reload Config", "重新加载配置")) { [weak self] in self?.actions.reloadConfig() })
         let warnings = actions.warnings()
         if !warnings.isEmpty {
-            let entry = NSMenuItem(title: tr("Config Warnings (\(warnings.count))", "配置提示（\(warnings.count)）"), action: nil, keyEquivalent: "")
+            let entry = NSMenuItem(title: tr("Warnings (\(warnings.count))", "提示（\(warnings.count)）"), action: nil, keyEquivalent: "")
             let sub = NSMenu()
             warnings.forEach { sub.addItem(NSMenuItem(title: $0, action: nil, keyEquivalent: "")) }
             entry.submenu = sub

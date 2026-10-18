@@ -8,8 +8,6 @@ import WorkspaceCore
 enum StageLevel {
     /// The simulated desktop of `--demo`, above the real windows.
     static let demoDesktop = NSWindow.Level(rawValue: 18)
-    /// The switch curtain covers app windows but not the Dock.
-    static let curtain = NSWindow.Level(rawValue: 19)
     static let shelf = NSWindow.Level(rawValue: 21)
     /// The overview, the deck fan and the fly-in of a moved window.
     static let overlay = NSWindow.Level(rawValue: 22)
@@ -78,13 +76,13 @@ final class FirstMouseHostingView<Content: View>: NSHostingView<Content> {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 }
 
-/// Downsampled, cached desktop pictures used as the backdrop of previews and the curtain.
+/// Downsampled, cached desktop pictures used as the backdrop of previews and the demo desktop.
 @MainActor
 enum WallpaperCache {
     private static var images: [String: CGImage] = [:]
     private static var loading: Set<String> = []
 
-    /// `maxPixels` is the longest side to decode; previews need far less than the curtain.
+    /// `maxPixels` is the longest side to decode; previews need far less than the demo desktop.
     static func image(for display: DisplayID, maxPixels: Int = 720, completion: @escaping (CGImage?) -> Void) {
         guard let screen = NSScreen.screen(for: display), let url = NSWorkspace.shared.desktopImageURL(for: screen) else {
             completion(nil)

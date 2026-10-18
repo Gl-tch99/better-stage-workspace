@@ -2,14 +2,13 @@ import AppKit
 import WorkspaceCore
 
 /// Everything on screen that is not a window: the menu bar marks and panel, the shelf, the
-/// overview, the switch curtain, the deck fan, drag and drop feedback, settings and onboarding.
+/// overview, the deck fan, drag and drop feedback, settings and onboarding.
 @MainActor
 final class StageSurfaces {
     let model: StageModel
     let menuBar: MenuBarController
     let shelf: ShelfController
     let overview: OverviewController
-    let curtain: SwitchCurtain
     let fan: DeckFanController
     let toast = ToastController()
     let dropZones = DropZonesController()
@@ -18,7 +17,6 @@ final class StageSurfaces {
     let deckBand = DeckBandController()
     let settings = SettingsWindowController()
     let onboarding = OnboardingController()
-    let snapshot = ScreenSnapshot()
     let modifiers = ModifierWatcher()
     /// Keys that exist only while the overview or the deck fan is open.
     let transientKeys = HotkeyCenter(signature: OSType(0x4253_5454)) // "BSTT"
@@ -28,12 +26,11 @@ final class StageSurfaces {
     var fanTimer: DispatchWorkItem?
     /// The fan was opened by holding ⌃⌥, so letting go chooses; opened from the panel it waits for a click.
     var fanHeldByKeys = false
-    var curtainPending = false
     /// A window is being dragged over the shelf.
     var shelfDrop = false
     var freeDrag: (window: WindowID, timer: Timer)?
     var mouseMonitor: Any?
-    /// Full-resolution desktop picture behind the curtain and the demo desktop.
+    /// Full-resolution desktop picture behind the demo desktop.
     var wallpaper: CGImage?
 
     init(hub: PreviewHub) {
@@ -41,14 +38,8 @@ final class StageSurfaces {
         menuBar = MenuBarController(model: model)
         shelf = ShelfController(model: model)
         overview = OverviewController(model: model)
-        curtain = SwitchCurtain(hub: hub)
         fan = DeckFanController(hub: hub)
         flyer = FlyController(hub: hub)
-    }
-
-    /// Our own overlays, left out of the picture the curtain shows.
-    var ownWindowNumbers: [Int] {
-        [overview.windowNumber, fan.windowNumber, toast.windowNumber, flyer.windowNumber, curtain.windowNumber, shelf.windowNumber]
     }
 
     var showsPreviews: Bool { shelf.isVisible || overview.isOpen || menuBar.isPanelShown }
@@ -77,8 +68,8 @@ extension Coordinator {
         ui.menuBar.actions = MenuBarActions(
             select: { [weak self] id in self?.select(id) },
             setLayout: { [weak self] mode in self?.perform(.setLayout(mode)) },
-            setDim: { [weak self] on in self?.writeSetting(["dimInactiveWindows"], .bool(on)) },
-            setLivePreview: { [weak self] on in self?.writeSetting(["shelf", "livePreview"], .bool(on)) },
+            setDim: { [weak self] on in self?.updateSettings { $0.dimInactiveWindows = on } },
+            setLivePreview: { [weak self] on in self?.updateSettings { $0.shelf[orNew: .init()].livePreview = on } },
             fanDeck: { [weak self] in self?.openFan() },
             notice: { action in
                 switch action {
@@ -88,8 +79,6 @@ extension Coordinator {
                 }
             },
             openSettings: { [weak self] in self?.openSettings() },
-            openConfig: { ConfigStore.reveal() },
-            reloadConfig: { [weak self] in self?.reloadConfig() },
             toggleLaunchAtLogin: { [weak self] in self?.toggleLaunchAtLogin() },
             warnings: { [weak self] in self?.warnings ?? [] },
             quit: { NSApp.terminate(nil) })
@@ -116,14 +105,16 @@ extension Coordinator {
         ui.splitHandle.onDoubleClick = { [weak self] split in self?.balanceSplit(split) }
 
         ui.settings.actions = SettingsActions(
-            write: { [weak self] path, value in self?.writeSetting(path, value) },
+            update: { [weak self] change in self?.updateSettings(change) },
             writeWorkspaces: { [weak self] rows in self?.writeWorkspaces(rows) },
             writeFloatRules: { [weak self] rows in self?.writeFloatRules(rows) },
+            setShortcuts: { [weak self] combos, command in self?.setShortcuts(combos, for: command) },
+            resetShortcuts: { [weak self] in self?.updateSettings { $0.hotkeys = nil } },
+            pauseShortcuts: { [weak self] paused in self?.pauseShortcuts(paused) },
             toggleLaunchAtLogin: { [weak self] in
                 self?.toggleLaunchAtLogin()
                 self?.refreshSettings()
-            },
-            openConfig: { ConfigStore.reveal() })
+            })
         ui.settings.model.isDemo = demo != nil
         if demo != nil { ui.settings.level = NSWindow.Level(rawValue: StageLevel.shelf.rawValue - 1) }
 
@@ -149,7 +140,6 @@ extension Coordinator {
                 self.refreshUI(animated: false)
             }
         }
-        ui.snapshot.refresh()
         refreshSettings()
     }
 
@@ -186,11 +176,11 @@ extension Coordinator {
 
         let active = state.activeWorkspace[main]
         let marks = cards.map { MarksView.Mark(color: $0.color, isActive: $0.id == active, isEmpty: $0.isEmpty) }
-        ui.menuBar.update(marks, label: cards.first { $0.id == active }?.label ?? "")
+        let layout = active.flatMap(state.workspace)?.layout
+        ui.menuBar.update(marks, label: cards.first { $0.id == active }?.label ?? "", layout: layout)
         let panel = ui.menuBar.panel
         let notices = currentNotices()
         if panel.notices != notices { panel.notices = notices }
-        let layout = active.flatMap(state.workspace)?.layout
         if panel.currentLayout != layout { panel.currentLayout = layout }
         if panel.dimEnabled != config.dim.enabled { panel.dimEnabled = config.dim.enabled }
         if panel.livePreview != state.stage.livePreview { panel.livePreview = state.stage.livePreview }
@@ -200,10 +190,8 @@ extension Coordinator {
         if panel.canFan != canFan { panel.canFan = canFan }
 
         if let desktop = ui.demoDesktop, let active, let ws = state.workspace(active) {
-            // Under the curtain the simulated windows just take their places, as real ones do;
-            // their own movement would show once the curtain lifts.
             desktop.show(slots: slots(for: ws, in: area, onScreen: true), screen: display.frame, area: area, wallpaper: ui.wallpaper,
-                         icon: { [weak self] in self?.icon(for: $0) }, corner: 14, animated: animated && !ui.curtain.isRunning)
+                         icon: { [weak self] in self?.icon(for: $0) }, corner: 14, animated: animated)
         }
 
         // The edges of the cards behind a deck's front window, in the band above it.
@@ -257,12 +245,6 @@ extension Coordinator {
         }
     }
 
-    /// Slots of a workspace for the curtain: as it will be on screen.
-    func slots(of id: WorkspaceID) -> [SlotModel] {
-        guard let ws = state.workspace(id), let area = state.area(of: id) else { return [] }
-        return slots(for: ws, in: area, onScreen: true)
-    }
-
     func currentNotices() -> [PanelState.Notice] {
         guard demo == nil else { return [] }
         var notices: [PanelState.Notice] = []
@@ -271,8 +253,8 @@ extension Coordinator {
                                           "需要“辅助功能”权限来管理窗口，点按前往设置"), symbol: "hand.raised.fill", action: "accessibility"))
         }
         if !Permissions.hasScreenRecordingRecently {
-            notices.append(.init(text: tr("Screen Recording permission is needed for previews and smooth switching. Click to open Settings",
-                                          "需要“屏幕录制”权限来显示预览和流畅切换，点按前往设置"), symbol: "record.circle", action: "screen"))
+            notices.append(.init(text: tr("Screen Recording permission is needed for previews. Click to open Settings",
+                                          "需要“屏幕录制”权限来显示预览，点按前往设置"), symbol: "record.circle", action: "screen"))
         }
         if Permissions.systemStageManagerEnabled {
             notices.append(.init(text: tr("Stage Manager is on. Turn it off so it does not conflict with workspaces",
@@ -285,6 +267,7 @@ extension Coordinator {
 
     func modifiersChanged(_ held: ModifierWatcher.Held) {
         let ui = stage
+        guard !shortcutsPaused else { return }
         switch held {
         case .option:
             // Letting go of ⌃ first ends a fan held with ⌃⌥.
@@ -443,81 +426,6 @@ extension Coordinator {
         return false
     }
 
-    // MARK: Switching behind the curtain
-
-    /// Switches with the curtain: what was on screen recedes and the new workspace slides in, in
-    /// workspace order, while the windows move underneath. Anything that changes no workspace on
-    /// screen just commits.
-    func switchAnimated(_ change: @escaping (inout WorkspaceState) -> Transition) {
-        guard let main = state.mainDisplay, let display = state.display(main), let area = state.availableFrame(for: main) else {
-            commit(change(&state))
-            return
-        }
-        var probe = state
-        _ = change(&probe)
-        guard let from = state.activeWorkspace[main], let to = probe.activeWorkspace[main], from != to,
-              canShowStage, demo != nil || Permissions.hasScreenRecordingRecently else {
-            commit(change(&state))
-            return
-        }
-        let scene = SwitchCurtain.Scene(screen: display.frame, area: area, wallpaper: stage.wallpaper,
-                                        icon: { [weak self] in self?.icon(for: $0) }, corner: 14)
-        let curtain = stage.curtain
-        if curtain.isRunning || stage.curtainPending {
-            commit(change(&state)) { [weak self] in
-                guard let self, let target = self.state.activeWorkspace[main] else { return }
-                self.liftCurtainWhenSettled(target)
-            }
-            if let now = state.activeWorkspace[main], now != curtain.target {
-                curtain.retarget(to: slots(of: now), workspace: now, scene: scene)
-            }
-            return
-        }
-        stage.curtainPending = true
-        let begin = { [weak self] (source: CurtainSource?) in
-            guard let self else { return }
-            self.stage.curtainPending = false
-            guard let source else {
-                self.commit(change(&self.state))
-                return
-            }
-            curtain.cover(with: source, scene: scene)
-            let before = self.state.workspace(self.state.activeWorkspace[main] ?? from)?.index ?? 0
-            let transition = change(&self.state)
-            let target = self.state.activeWorkspace[main] ?? to
-            let after = self.state.workspace(target)?.index ?? 0
-            self.commit(transition) { [weak self] in self?.liftCurtainWhenSettled(target) }
-            curtain.slide(to: self.slots(of: target), workspace: target, direction: after >= before ? 1 : -1, scene: scene)
-        }
-        if demo != nil {
-            begin(.composite(slots(of: from)))
-        } else {
-            stage.snapshot.capture(display: main, excluding: stage.ownWindowNumbers) { image in
-                begin(image.map(CurtainSource.image))
-            }
-        }
-    }
-
-    /// The curtain stays until every window of the new workspace stopped moving: apps apply sizes
-    /// on their own time, and the checks that follow a placement correct them. Lifting it after
-    /// the first pass would show windows still finding their size.
-    func liftCurtainWhenSettled(_ target: WorkspaceID) {
-        whenSettled(target) { [weak self] in self?.stage.curtain.placementsFinished() }
-    }
-
-    /// Runs `body` once every window shown in the workspace stopped moving, or after a second.
-    func whenSettled(_ target: WorkspaceID, deadline: Date = Date().addingTimeInterval(1.0), _ body: @escaping () -> Void) {
-        let windows = state.workspace(target)?.windowOrder.filter { state.isVisible($0) } ?? []
-        if windows.allSatisfy(supervisor.isSettled) || Date() > deadline {
-            // One more frame for the apps to draw at their new size.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.06, execute: body)
-            return
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) { [weak self] in
-            self?.whenSettled(target, deadline: deadline, body)
-        }
-    }
-
     func toast(_ text: String, symbol: String? = nil) {
         guard let main = state.mainDisplay, let display = state.display(main) else { return }
         stage.toast.show(text, symbol: symbol, centeredOn: display.visibleFrame.midX, bottom: display.visibleFrame.maxY)
@@ -669,49 +577,41 @@ extension Coordinator {
         stage.settings.model.load(config, warnings: warnings) { [weak self] in self?.describe($0) ?? "" }
     }
 
-    /// Saved to the config file (the demo keeps it in memory) and applied at once.
-    func writeSetting(_ path: [String], _ value: ConfigValue) {
-        apply(ConfigStore.set(path, to: value))
+    /// Saved (the demo keeps it in memory) and applied at once.
+    func updateSettings(_ change: (inout StoredSettings) -> Void) {
+        SettingsStore.update(change)
+        applySettings()
     }
 
     func writeWorkspaces(_ rows: [SettingsModel.WorkspaceRow]) {
-        let entries: [ConfigValue] = rows.map { row in
-            var members: [(String, ConfigValue)] = []
-            if !row.name.isEmpty { members.append(("name", .string(row.name))) }
-            if let layout = row.layout { members.append(("layout", .string(layout.configName))) }
-            if row.color != .default(forIndex: row.index) { members.append(("color", .string(row.color.hex))) }
-            return .object(members)
-        }
-        let rules: [ConfigValue] = rows.flatMap { row in
-            row.apps.map { app -> ConfigValue in
-                var members: [(String, ConfigValue)] = [("bundleId", .string(app.bundleID)),
-                                                        ("workspace", .string(row.name.isEmpty ? String(row.index) : row.name))]
-                if app.follow { members.append(("follow", .bool(true))) }
-                return .object(members)
+        let workspaces = config.workspaces
+        updateSettings { settings in
+            settings.workspaces = rows.map { row in
+                StoredSettings.WorkspaceEntry(name: row.name.isEmpty ? nil : row.name, layout: row.layout?.configName,
+                                              color: row.color == .default(forIndex: row.index) ? nil : row.color.hex)
+            }
+            // By number, so renaming a workspace keeps its apps.
+            settings.appRules = rows.flatMap { row in
+                row.apps.map { StoredSettings.AppRule(bundleId: $0.bundleID, workspace: String(row.index), follow: $0.follow ? true : nil) }
+            }
+            if let hotkeys = settings.hotkeys {
+                settings.hotkeys = ConfigLoader.hotkeyOverrides(hotkeys, from: workspaces, keeping: rows.count)
             }
         }
-        apply(ConfigStore.edit([
-            { ConfigEditor.setting(["workspaces"], to: .array(entries), in: $0) },
-            { ConfigEditor.setting(["appRules"], to: .array(rules), in: $0) },
-        ]))
     }
 
     func writeFloatRules(_ rows: [SettingsModel.FloatRow]) {
-        let rules: [ConfigValue] = rows.map { row in
-            .object([("bundleId", .string(row.bundleID))] + (row.title.map { [("title", ConfigValue.string($0))] } ?? []))
+        updateSettings { settings in
+            settings.floatRules = rows.map { StoredSettings.FloatRuleEntry(bundleId: $0.bundleID, title: $0.title) }
         }
-        apply(ConfigStore.set(["floatRules"], to: .array(rules)))
     }
 
-    private func apply(_ saved: Bool) {
-        guard saved else {
-            warnings.append(tr("Setting not saved: cannot write the config file", "设置未保存：无法写入配置文件"))
-            refreshSettings()
-            onChange?()
-            return
-        }
-        configWatcher?.noteWritten()
-        reloadConfig()
+    /// Gives `command` exactly `combos`, taking them from any command that had them.
+    func setShortcuts(_ combos: [KeyCombo], for command: Command) {
+        let bindings = config.hotkeys.filter { $0.command != command && !combos.contains($0.combo) }
+            + combos.map { HotkeyBinding(combo: $0, command: command) }
+        let workspaces = config.workspaces
+        updateSettings { $0.hotkeys = ConfigLoader.hotkeyOverrides(for: bindings, workspaces: workspaces) }
     }
 
     /// The command as the shortcuts list names it.

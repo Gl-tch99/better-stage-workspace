@@ -2,7 +2,7 @@ import Foundation
 import ServiceManagement
 
 /// Launch at login through the system's login items (System Settings › General › Login Items).
-/// The system owns this state; it is not part of the config file.
+/// The system owns this state; it is not part of the stored settings.
 enum LoginItem {
     /// Only an app bundle can be registered; binaries started with `swift run` cannot.
     static var isAvailable: Bool { Bundle.main.bundleURL.pathExtension == "app" }

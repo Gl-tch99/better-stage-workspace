@@ -1,7 +1,8 @@
 import Foundation
 
-/// On-disk configuration (JSON). Every field is optional so a partial file still works.
-public struct ConfigFile: Codable, Sendable {
+/// The settings as the settings window saves them, encoded as JSON. Every field is optional so
+/// an unset one takes its default. The config file of earlier versions has the same shape.
+public struct StoredSettings: Codable, Sendable {
     public struct WorkspaceEntry: Codable, Sendable {
         public var name: String?
         /// No longer supported: only the main display is managed. Read only to warn about it.
@@ -10,6 +11,12 @@ public struct ConfigFile: Codable, Sendable {
         public var layout: String?
         /// "#RRGGBB"; falls back to the palette color of the workspace's position.
         public var color: String?
+
+        public init(name: String? = nil, layout: String? = nil, color: String? = nil) {
+            self.name = name
+            self.layout = layout
+            self.color = color
+        }
     }
 
     public struct AppRule: Codable, Sendable {
@@ -18,22 +25,35 @@ public struct ConfigFile: Codable, Sendable {
         public var workspace: String
         /// Switch to the workspace when the rule sends a new window to an inactive one.
         public var follow: Bool?
+
+        public init(bundleId: String, workspace: String, follow: Bool? = nil) {
+            self.bundleId = bundleId
+            self.workspace = workspace
+            self.follow = follow
+        }
     }
 
     public struct FloatRuleEntry: Codable, Sendable {
         public var bundleId: String
         /// Case-insensitive substring of the window title.
         public var title: String?
+
+        public init(bundleId: String, title: String? = nil) {
+            self.bundleId = bundleId
+            self.title = title
+        }
     }
 
     public struct Layout: Codable, Sendable {
         public var defaultMode: String?
         enum CodingKeys: String, CodingKey { case defaultMode = "default" }
+        public init() {}
     }
 
     public struct Gaps: Codable, Sendable {
         public var outer: Double?
         public var inner: Double?
+        public init() {}
     }
 
     public struct Shelf: Codable, Sendable {
@@ -43,10 +63,11 @@ public struct ConfigFile: Codable, Sendable {
         public var showWallpaper: Bool?
         /// Continuously update previews of other workspaces (default), or keep the last still.
         public var livePreview: Bool?
+        public init() {}
     }
 
     /// The sidebar of earlier versions. Its preview settings still apply; position and size are
-    /// read only so old files keep decoding.
+    /// read only so old config files keep decoding.
     public struct Sidebar: Codable, Sendable {
         public var position: String?
         public var size: Double?
@@ -78,6 +99,14 @@ public struct ConfigFile: Codable, Sendable {
     public var previewFPS: Double?
 
     public init() {}
+}
+
+extension Optional {
+    /// The wrapped value, or `make()` to change and store, e.g. `settings.shelf[orNew: .init()].pinned = true`.
+    public subscript(orNew make: @autoclosure () -> Wrapped) -> Wrapped {
+        get { self ?? make() }
+        set { self = newValue }
+    }
 }
 
 public struct WorkspaceDefinition: Equatable, Sendable {
@@ -151,9 +180,14 @@ public struct DimSettings: Equatable, Sendable {
     }
 }
 
-public struct HotkeyBinding: Equatable, Sendable {
+public struct HotkeyBinding: Hashable, Sendable {
     public let combo: KeyCombo
     public let command: Command
+
+    public init(combo: KeyCombo, command: Command) {
+        self.combo = combo
+        self.command = command
+    }
 }
 
 public struct ResolvedConfig: Equatable, Sendable {
@@ -185,6 +219,7 @@ public enum ConfigLoader {
     public static let previewRateRange = 1.0...15.0
     public static let gapRange = 0.0...64.0
     public static let dimRange = 0.05...0.8
+    public static let shelfHeightRange = 96.0...320.0
 
     public static let defaultHotkeys: [(String, String)] = {
         var bindings: [(String, String)] = []
@@ -218,11 +253,11 @@ public enum ConfigLoader {
     }()
 
     public static func resolve(data: Data) throws -> ConfigLoadResult {
-        let file = try JSONDecoder().decode(ConfigFile.self, from: data)
+        let file = try JSONDecoder().decode(StoredSettings.self, from: data)
         return resolve(file)
     }
 
-    public static func resolve(_ file: ConfigFile) -> ConfigLoadResult {
+    public static func resolve(_ file: StoredSettings) -> ConfigLoadResult {
         var warnings: [String] = []
 
         // Read first: every warning below is written in this language.
@@ -297,12 +332,7 @@ public enum ConfigLoader {
                               "工作区的 display 字段已不再支持（只管理主显示器），已忽略"))
         }
 
-        func lookup(_ reference: String) -> WorkspaceID? {
-            let ref = reference.trimmingCharacters(in: .whitespaces)
-            if let named = definitions.first(where: { $0.name == ref }) { return named.id }
-            if let n = Int(ref), definitions.indices.contains(n - 1) { return definitions[n - 1].id }
-            return nil
-        }
+        let lookup = { workspace($0, in: definitions) }
 
         var rules: [String: AppRoute] = [:]
         for rule in file.appRules ?? [] {
@@ -322,7 +352,7 @@ public enum ConfigLoader {
         var stage = StageSettings()
         let legacy = file.sidebar ?? file.strip
         if let pinned = file.shelf?.pinned { stage.shelfPinned = pinned }
-        if let height = file.shelf?.height { stage.shelfHeight = min(max(height, 96), 320) }
+        if let height = file.shelf?.height { stage.shelfHeight = min(max(height, shelfHeightRange.lowerBound), shelfHeightRange.upperBound) }
         if let wallpaper = file.shelf?.showWallpaper ?? legacy?.showWallpaper { stage.showsWallpaper = wallpaper }
         if let live = file.shelf?.livePreview ?? legacy?.livePreview { stage.livePreview = live }
         if let text = file.overviewKey {
@@ -346,6 +376,14 @@ public enum ConfigLoader {
             config: ResolvedConfig(workspaces: definitions, appRules: rules, floatRules: floatRules, hotkeys: hotkeys,
                                    stage: stage, layout: layout, theme: theme, language: language, dim: dim, previewFramesPerSecond: fps),
             warnings: warnings)
+    }
+
+    /// A workspace by name or 1-based number.
+    static func workspace(_ reference: String, in definitions: [WorkspaceDefinition]) -> WorkspaceID? {
+        let ref = reference.trimmingCharacters(in: .whitespaces)
+        if let named = definitions.first(where: { $0.name == ref }) { return named.id }
+        if let n = Int(ref), definitions.indices.contains(n - 1) { return definitions[n - 1].id }
+        return nil
     }
 
     /// Configured bindings replace or unbind ("none") the same combos, and a configured command
@@ -436,33 +474,75 @@ public enum ConfigLoader {
         }
     }
 
-    /// Example written on first launch.
-    public static let sampleConfig = """
-    {
-      "language": "en",
-      "theme": "system",
-      "overviewKey": "option",
-      "dimInactiveWindows": true,
-      "dimAmount": 0.18,
-      "layout": { "default": "tiles" },
-      "workspaces": [
-        { "name": "Code" },
-        { "name": "Design", "layout": "free" },
-        { "name": "Research", "layout": "deck" },
-        { },
-        { }
-      ],
-      "appRules": [
-        { "bundleId": "com.apple.Safari", "workspace": "Research" }
-      ],
-      "floatRules": [
-        { "bundleId": "com.apple.systempreferences" }
-      ],
-      "gaps": { "outer": 12, "inner": 8 },
-      "shelf": { "pinned": false, "showWallpaper": true, "livePreview": true },
-      "hotkeys": {},
-      "previewFPS": 8
+    // MARK: Writing shortcuts
+
+    /// The command as stored in `hotkeys`, with workspaces by number; nil for an unknown workspace.
+    public static func text(for command: Command, workspaces: [WorkspaceDefinition]) -> String? {
+        func number(_ id: WorkspaceID) -> String? { workspaces.first { $0.id == id }.map { String($0.index) } }
+        switch command {
+        case .switchTo(let id): return number(id).map { "workspace \($0)" }
+        case .moveWindow(let id): return number(id).map { "move-window \($0)" }
+        case .moveWindowAndFollow(let id): return number(id).map { "move-window-follow \($0)" }
+        case .switchNext: return "workspace-next"
+        case .switchPrevious: return "workspace-prev"
+        case .backAndForth: return "workspace-back-and-forth"
+        case .focus(let d): return "focus \(d.rawValue)"
+        case .swap(let d): return "swap \(d.rawValue)"
+        case .resize(let step): return "resize \(step.rawValue)"
+        case .balance: return "balance"
+        case .rotate: return "rotate"
+        case .toggleLayout: return "toggle-layout"
+        case .setLayout(let mode): return "layout \(mode.configName)"
+        case .toggleFloat: return "toggle-float"
+        }
     }
 
-    """
+    /// The fewest `hotkeys` entries that, merged over the default hotkeys of `workspaces`, give
+    /// exactly `bindings`: a command keeping its default combos needs none, one with other combos
+    /// lists them, and one without any unbinds its defaults that no other command took.
+    public static func hotkeyOverrides(for bindings: [HotkeyBinding], workspaces: [WorkspaceDefinition]) -> [String: String] {
+        var ignored: [String] = []
+        let defaults = resolveHotkeys(nil, lookup: { workspace($0, in: workspaces) }, language: .en, warnings: &ignored)
+        func combos(_ list: [HotkeyBinding]) -> [Command: Set<KeyCombo>] {
+            Dictionary(grouping: list, by: \.command).mapValues { Set($0.map(\.combo)) }
+        }
+        let wanted = combos(bindings), standard = combos(defaults)
+        var overrides: [String: String] = [:]
+        for (command, set) in wanted where set != standard[command] {
+            guard let text = text(for: command, workspaces: workspaces) else { continue }
+            for combo in set { overrides[combo.storageText] = text }
+        }
+        for (command, set) in standard where wanted[command] == nil {
+            for combo in set where overrides[combo.storageText] == nil { overrides[combo.storageText] = "none" }
+        }
+        return overrides
+    }
+
+    /// `hotkeys` entries for the first `count` of `workspaces`, e.g. after the last ones were
+    /// removed: commands name workspaces by number so renaming keeps them, and commands for a
+    /// removed workspace are dropped. Entries that do not parse are kept as they are.
+    public static func hotkeyOverrides(_ overrides: [String: String], from workspaces: [WorkspaceDefinition],
+                                       keeping count: Int) -> [String: String] {
+        let kept = Set(workspaces.filter { $0.index <= count }.map(\.id))
+        var result: [String: String] = [:]
+        for (combo, text) in overrides {
+            guard case .success(let command) = parseCommand(text, lookup: { workspace($0, in: workspaces) }, language: .en) else {
+                result[combo] = text
+                continue
+            }
+            if let target = command.workspace, !kept.contains(target) { continue }
+            result[combo] = self.text(for: command, workspaces: workspaces) ?? text
+        }
+        return result
+    }
+}
+
+extension Command {
+    /// The workspace the command goes to or sends a window to.
+    public var workspace: WorkspaceID? {
+        switch self {
+        case .switchTo(let id), .moveWindow(let id), .moveWindowAndFollow(let id): id
+        default: nil
+        }
+    }
 }
