@@ -807,10 +807,10 @@ final class Coordinator: WindowTrackerDelegate {
         return title
     }
 
-    /// Captures follow `PreviewPlan`: while previews are on screen every workspace streams (or
-    /// gets a still when live previews are off); otherwise windows off screen only get a still
-    /// once outdated, so a switch or the overview starts from a recent frame. Frames are taken at
-    /// half the window's pixel size, enough for the overview and the deck fan.
+    /// Captures follow `PreviewPlan`: the workspace on screen is not captured; while previews are
+    /// on screen the others stream (or get a still when live previews are off); otherwise windows
+    /// off screen only get a still once outdated, so a switch or the overview starts from a recent
+    /// frame. Frames are taken at half the window's pixel size, enough for the overview and the deck fan.
     func updateCaptureSet(extraStill: WindowID? = nil) {
         // Windows of a workspace that just left the screen changed while it was active.
         let active = Set(state.activeWorkspace.values)
@@ -837,8 +837,9 @@ final class Coordinator: WindowTrackerDelegate {
             }
         }
         let showing: Set<WorkspaceID> = stage.showsPreviews ? Set(state.workspaces.map(\.id)) : []
-        let current = Set(sizes.keys.filter { hub.hasFrame($0) && !outdatedPreviews.contains($0) })
-        var plan = PreviewPlan.make(for: state, showing: showing, current: current)
+        let captured = Set(sizes.keys.filter { hub.hasFrame($0) })
+        let current = captured.subtracting(outdatedPreviews)
+        var plan = PreviewPlan.make(for: state, showing: showing, current: current, captured: captured)
         if stage.fan.isOpen { plan.live.formUnion(stage.fan.fan.cards.map(\.id)) }
         if let extraStill { plan.still.insert(extraStill) }
         var live = sizes.filter { plan.live.contains($0.key) }
