@@ -31,7 +31,7 @@ export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 open "dist/Better Stage.app"
 ```
 
-首次启动时授予“辅助功能”和“屏幕录制”权限（用于预览，授权后需重新打开 App），并关闭系统“台前调度”。ad-hoc 签名重新构建后可能要重新授权，设置 `SIGN_IDENTITY` 使用固定证书可避免。
+首次启动时授予“辅助功能”和“屏幕录制”权限（用于预览，授权后需重新打开 App），并关闭系统“台前调度”。有 Apple Development 证书（或设置了 `SIGN_IDENTITY`）时用它签名，重新构建后权限保留；ad-hoc 签名每次重新构建都要重新授权。
 
 不授权也能在模拟桌面上试用。模拟桌面会盖住整个屏幕，从小点右键 › 退出即可关闭：
 

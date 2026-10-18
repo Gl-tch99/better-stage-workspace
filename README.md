@@ -31,7 +31,7 @@ export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 open "dist/Better Stage.app"
 ```
 
-On first launch, grant Accessibility and Screen Recording (for previews; reopen the app afterwards) and turn off the system Stage Manager. Ad-hoc builds may need the permissions again after each rebuild; set `SIGN_IDENTITY` to a stable certificate to avoid that.
+On first launch, grant Accessibility and Screen Recording (for previews; reopen the app afterwards) and turn off the system Stage Manager. The build is signed with your Apple Development certificate if you have one (or `SIGN_IDENTITY`), which keeps the permissions across rebuilds; ad-hoc builds need them again after each rebuild.
 
 Try it without permissions on a simulated desktop, which covers the screen until you quit from the dots (right-click › Quit):
 

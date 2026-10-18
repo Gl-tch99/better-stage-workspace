@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Builds dist/Better Stage.app (release) and signs it.
 # Accessibility and Screen Recording grants are tied to the signature: with ad-hoc signing
-# (the default) macOS may ask again after every rebuild. Set SIGN_IDENTITY to a stable
-# certificate name from `security find-identity -p codesigning` to keep the grants.
+# macOS asks again after every rebuild. A stable certificate keeps the grants: SIGN_IDENTITY
+# names one from `security find-identity -p codesigning -v`; without it the first Apple
+# Development certificate is used, and ad-hoc signing only when there is none.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -23,5 +24,7 @@ cp Support/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 # Localized Info.plist strings, e.g. the Screen Recording prompt.
 cp -R Support/*.lproj "$APP/Contents/Resources/"
 
-codesign --force --sign "${SIGN_IDENTITY:--}" --options runtime "$APP"
+IDENTITY="${SIGN_IDENTITY:-$(security find-identity -p codesigning -v | awk -F'"' '/Apple Development/ { print $2; exit }')}"
+codesign --force --sign "${IDENTITY:--}" --options runtime "$APP"
+echo "Signed with ${IDENTITY:-ad-hoc}"
 echo "Built $APP"
