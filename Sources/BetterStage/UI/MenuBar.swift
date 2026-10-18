@@ -24,8 +24,15 @@ final class MarksView: NSView {
     private var layers: [CALayer] = []
     private(set) var marks: [Mark] = []
     private let iconView = NSImageView()
-    private let titleField = NSTextField(labelWithString: "")
+    /// The name is drawn rather than shown in an NSTextField: a text field inside a status item
+    /// makes macOS snapshot the item for the menu bar again on every frame, at a steady CPU cost.
+    private var title = ""
+    /// Measured when the name changes, not on every layout.
+    private var titleWidth: CGFloat = 0
+    private var titleFrame: CGRect = .zero
     private var layoutMode: LayoutMode?
+    private static let titleFont = NSFont.systemFont(ofSize: 13, weight: .medium)
+    private static let titleHeight: CGFloat = 16
     var onHover: (Bool) -> Void = { _ in }
 
     /// The width the status item needs.
@@ -34,11 +41,10 @@ final class MarksView: NSView {
         return Self.inset + leadingWidth + dots + Self.inset
     }
 
-    private var titleWidth: CGFloat {
-        let title = titleField.stringValue
-        guard !title.isEmpty, let font = titleField.font else { return 0 }
-        // The label cell draws its text a few points in from either side.
-        return min(ceil((title as NSString).size(withAttributes: [.font: font]).width) + 6, Self.maxTitleWidth)
+    private static func width(of title: String) -> CGFloat {
+        guard !title.isEmpty else { return 0 }
+        // The text is drawn a few points in from either side.
+        return min(ceil((title as NSString).size(withAttributes: [.font: titleFont]).width) + 6, maxTitleWidth)
     }
 
     /// Icon and name, with the gap before the dots.
@@ -53,12 +59,7 @@ final class MarksView: NSView {
         layer?.masksToBounds = false
         iconView.imageScaling = .scaleProportionallyDown
         iconView.contentTintColor = .labelColor
-        titleField.font = .systemFont(ofSize: 13, weight: .medium)
-        titleField.textColor = .labelColor
-        titleField.lineBreakMode = .byTruncatingTail
-        titleField.cell?.truncatesLastVisibleLine = true
         addSubview(iconView)
-        addSubview(titleField)
     }
 
     @available(*, unavailable)
@@ -89,13 +90,34 @@ final class MarksView: NSView {
             iconView.frame = CGRect(x: x, y: (bounds.height - Self.icon) / 2, width: Self.icon, height: Self.icon)
             x += Self.icon + Self.iconGap
         }
-        let height = titleField.intrinsicContentSize.height
-        titleField.frame = CGRect(x: x, y: (bounds.height - height) / 2, width: titleWidth, height: height)
+        let frame = CGRect(x: x, y: (bounds.height - Self.titleHeight) / 2, width: titleWidth, height: Self.titleHeight)
+        if frame != titleFrame {
+            titleFrame = frame
+            needsDisplay = true
+        }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard !title.isEmpty else { return }
+        let style = NSMutableParagraphStyle()
+        style.lineBreakMode = .byTruncatingTail
+        // Where a label's cell would put it; label color resolves for the menu bar's appearance.
+        (title as NSString).draw(with: titleFrame.insetBy(dx: 2, dy: 0), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine],
+                                 attributes: [.font: Self.titleFont, .foregroundColor: NSColor.labelColor, .paragraphStyle: style])
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
     }
 
     func update(_ marks: [Mark], title: String, layout: LayoutMode?) {
-        if title != titleField.stringValue || layout != layoutMode {
-            titleField.stringValue = title
+        if title != self.title || layout != layoutMode {
+            if title != self.title {
+                self.title = title
+                titleWidth = Self.width(of: title)
+                needsDisplay = true
+            }
             if layout != layoutMode {
                 layoutMode = layout
                 iconView.image = layout.flatMap { NSImage(systemSymbolName: $0.symbolName, accessibilityDescription: $0.title) }?
@@ -355,8 +377,11 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
 
     func update(_ marks: [MarksView.Mark], label: String, layout: LayoutMode?) {
         self.marks.update(marks, title: label, layout: layout)
-        item.length = self.marks.fittingWidth
-        item.button?.setAccessibilityLabel(tr("Better Stage: \(label)", "Better Stage：\(label)"))
+        // Every change to the item has it drawn again for the menu bar; most refreshes change nothing.
+        let length = self.marks.fittingWidth
+        if item.length != length { item.length = length }
+        let accessibilityLabel = tr("Better Stage: \(label)", "Better Stage：\(label)")
+        if item.button?.accessibilityLabel() != accessibilityLabel { item.button?.setAccessibilityLabel(accessibilityLabel) }
     }
 
     /// The marks' frame in AX coordinates, where the shelf hangs from.

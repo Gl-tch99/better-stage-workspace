@@ -533,7 +533,8 @@ extension Coordinator {
         guard !handle.isDragging else { return }
         guard NSEvent.pressedMouseButtons == 0, !stage.overview.isOpen, !stage.fan.isOpen,
               let active = state.operationDisplay.flatMap({ state.activeWorkspace[$0] }) else {
-            handle.hide(after: 0.2)
+            // Not on every move: each call would schedule the hide anew.
+            if handle.split != nil { handle.hide(after: 0.2) }
             return
         }
         let point = ScreenSpace.toAX(NSEvent.mouseLocation)

@@ -8,14 +8,30 @@ enum Permissions {
     static var hasScreenRecording: Bool { CGPreflightScreenCaptureAccess() }
 
     @MainActor private static var screenRecordingCache: (granted: Bool, at: Date)?
+    @MainActor private static var screenRecordingCheckRunning = false
 
-    /// `hasScreenRecording` at most a second old, for paths that run on every UI refresh.
+    /// `hasScreenRecording` about a second old, for paths that run on every UI refresh. The check
+    /// blocks for milliseconds, so after the first one it runs off the main thread and a later call
+    /// sees its answer.
     @MainActor static var hasScreenRecordingRecently: Bool {
-        let now = Date()
-        if let cached = screenRecordingCache, now.timeIntervalSince(cached.at) < 1 { return cached.granted }
-        let granted = hasScreenRecording
-        screenRecordingCache = (granted, now)
-        return granted
+        guard let cached = screenRecordingCache else {
+            let granted = hasScreenRecording
+            screenRecordingCache = (granted, Date())
+            return granted
+        }
+        if Date().timeIntervalSince(cached.at) >= 1, !screenRecordingCheckRunning {
+            screenRecordingCheckRunning = true
+            DispatchQueue.global(qos: .utility).async {
+                let granted = hasScreenRecording
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        screenRecordingCache = (granted, Date())
+                        screenRecordingCheckRunning = false
+                    }
+                }
+            }
+        }
+        return cached.granted
     }
 
     static func requestAccessibility() {
