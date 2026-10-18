@@ -1,7 +1,9 @@
-// Renders the app icon: a glass sidebar of workspace cards beside BSP-tiled windows.
+// Renders the app icon: the hold-⌥ overview, a beam of light on the selected workspace card, and
+// the menu bar marks below it.
 // Usage: swift scripts/make-icon.swift   (writes Support/AppIcon.icns)
 import AppKit
 import CoreGraphics
+import CoreImage
 import Foundation
 import ImageIO
 import UniformTypeIdentifiers
@@ -50,62 +52,74 @@ func radial(_ ctx: CGContext, _ colors: [CGColor], center: CGPoint, radius: CGFl
     ctx.drawRadialGradient(gradient, startCenter: center, startRadius: 0, endCenter: center, endRadius: radius, options: [])
 }
 
-/// A frosted pane: translucent fill, top highlight, hairline edge.
-func glass(_ ctx: CGContext, _ path: CGPath, fill: CGFloat, edge: CGFloat) {
+/// A soft-edged copy of whatever `paint` draws, blurred by `radius` 1024-grid points.
+func blurred(_ ctx: CGContext, radius: CGFloat, _ paint: (CGContext) -> Void) {
+    let size = Int(canvas * deviceScale)
+    let layer = CGContext(data: nil, width: size, height: size, bitsPerComponent: 8, bytesPerRow: 0,
+                          space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+    layer.scaleBy(x: deviceScale, y: deviceScale)
+    layer.translateBy(x: 0, y: canvas)
+    layer.scaleBy(x: 1, y: -1)
+    paint(layer)
+    let input = CIImage(cgImage: layer.makeImage()!)
+    let blur = input.clampedToExtent().applyingGaussianBlur(sigma: Double(radius * deviceScale)).cropped(to: input.extent)
+    let output = CIContext().createCGImage(blur, from: input.extent)!
+    // The image is drawn in device space, below the grid transform.
     ctx.saveGState()
-    ctx.addPath(path)
-    ctx.clip()
-    let box = path.boundingBox
-    linear(ctx, [color(0xFFFFFF, fill + 0.08), color(0xFFFFFF, fill)], from: CGPoint(x: box.midX, y: box.minY),
-           to: CGPoint(x: box.midX, y: box.maxY))
-    ctx.restoreGState()
-    ctx.saveGState()
-    ctx.addPath(path)
-    ctx.setStrokeColor(color(0xFFFFFF, edge))
-    ctx.setLineWidth(3)
-    ctx.strokePath()
+    ctx.concatenate(ctx.ctm.inverted())
+    ctx.draw(output, in: CGRect(x: 0, y: 0, width: size, height: size))
     ctx.restoreGState()
 }
 
-/// An app window tile with a title bar strip; `lights` adds the traffic lights of the focused window.
-func window(_ ctx: CGContext, _ rect: CGRect, radius: CGFloat, tint: UInt32, lights: Bool, scale: CGFloat = 1) {
+/// A workspace card: its desktop and the windows on it, in `tiles` shares of the card.
+func card(_ ctx: CGContext, _ rect: CGRect, tiles: [CGRect], wallpaper: (UInt32, UInt32), dim: CGFloat) {
+    let radius = rect.width * 0.07
     let path = rounded(rect, radius)
     ctx.saveGState()
-    shadow(ctx, down: 10 * scale, blur: 26 * scale, color(0x050A1E, 0.35))
+    shadow(ctx, down: rect.width * 0.03, blur: rect.width * 0.08, color(0x000000, 0.55))
     ctx.addPath(path)
-    ctx.setFillColor(color(0xFFFFFF))
+    ctx.setFillColor(color(wallpaper.1))
     ctx.fillPath()
     ctx.restoreGState()
 
     ctx.saveGState()
     ctx.addPath(path)
     ctx.clip()
-    linear(ctx, [color(0xFFFFFF), color(tint)], from: CGPoint(x: rect.midX, y: rect.minY), to: CGPoint(x: rect.midX, y: rect.maxY))
-    let bar = CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: 46 * scale)
-    ctx.setFillColor(color(0xFFFFFF, 0.75))
-    ctx.fill(bar)
-    ctx.setFillColor(color(0x1B2A4E, 0.08))
-    ctx.fill(CGRect(x: rect.minX, y: bar.maxY - 2 * scale, width: rect.width, height: 2 * scale))
-    // Content lines.
-    let inset = 30 * scale
-    var y = bar.maxY + 36 * scale
-    let widths: [CGFloat] = [0.58, 0.82, 0.66, 0.74, 0.46]
-    for (i, share) in widths.enumerated() where y + 16 * scale < rect.maxY - 30 * scale {
-        ctx.addPath(rounded(CGRect(x: rect.minX + inset, y: y, width: (rect.width - 2 * inset) * share, height: 16 * scale), 8 * scale))
-        ctx.setFillColor(color(0x1B2A4E, i == 0 ? 0.24 : 0.10))
+    linear(ctx, [color(wallpaper.0), color(wallpaper.1)], from: CGPoint(x: rect.minX, y: rect.minY), to: CGPoint(x: rect.maxX, y: rect.maxY))
+    let inset = rect.width * 0.045
+    let area = rect.insetBy(dx: inset, dy: inset)
+    for tile in tiles {
+        let frame = CGRect(x: area.minX + tile.minX * area.width, y: area.minY + tile.minY * area.height,
+                           width: tile.width * area.width, height: tile.height * area.height)
+        let r = rect.width * 0.03
+        ctx.saveGState()
+        shadow(ctx, down: rect.width * 0.008, blur: rect.width * 0.03, color(0x000000, 0.3))
+        ctx.addPath(rounded(frame, r))
+        ctx.setFillColor(color(0xF7F8FB))
         ctx.fillPath()
-        y += 44 * scale
+        ctx.restoreGState()
+        // Title bar and a few lines of content.
+        ctx.saveGState()
+        ctx.addPath(rounded(frame, r))
+        ctx.clip()
+        let bar = frame.height * 0.16
+        ctx.setFillColor(color(0xE6E9F0))
+        ctx.fill(CGRect(x: frame.minX, y: frame.minY, width: frame.width, height: bar))
+        let line = frame.width * 0.06
+        var y = frame.minY + bar + line * 1.4
+        for (i, share) in [0.62, 0.84, 0.5, 0.72].enumerated() where y + line < frame.maxY - line {
+            ctx.addPath(rounded(CGRect(x: frame.minX + line * 1.4, y: y, width: (frame.width - line * 2.8) * share, height: line * 0.7), line * 0.35))
+            ctx.setFillColor(color(0x1B2A4E, i == 0 ? 0.28 : 0.12))
+            ctx.fillPath()
+            y += line * 1.9
+        }
+        ctx.restoreGState()
+    }
+    if dim > 0 {
+        ctx.setFillColor(color(0x05060C, dim))
+        ctx.fill(rect)
     }
     ctx.restoreGState()
-
-    if lights {
-        let colors: [UInt32] = [0xFF5F57, 0xFEBC2E, 0x28C840]
-        for (n, hex) in colors.enumerated() {
-            let d = 16 * scale
-            ctx.setFillColor(color(hex))
-            ctx.fillEllipse(in: CGRect(x: rect.minX + 22 * scale + CGFloat(n) * 26 * scale, y: bar.midY - d / 2, width: d, height: d))
-        }
-    }
 }
 
 func draw(_ ctx: CGContext) {
@@ -120,87 +134,96 @@ func draw(_ ctx: CGContext) {
     ctx.saveGState()
     shadow(ctx, down: 14, blur: 30, color(0x000000, 0.32))
     ctx.addPath(shape)
-    ctx.setFillColor(color(0x13204A))
+    ctx.setFillColor(color(0x0E1020))
     ctx.fillPath()
     ctx.restoreGState()
 
     ctx.saveGState()
     ctx.addPath(shape)
     ctx.clip()
-    // Wallpaper: deep blue with a bright sky glow top-left and a warm dusk glow bottom-right.
-    linear(ctx, [color(0x2C5BD8), color(0x162B6E), color(0x0D1638)], from: CGPoint(x: 160, y: 120), to: CGPoint(x: 880, y: 920))
-    radial(ctx, [color(0x7FC4FF, 0.75), color(0x7FC4FF, 0)], center: CGPoint(x: 230, y: 170), radius: 560)
-    radial(ctx, [color(0xFF9E7A, 0.42), color(0xFF9E7A, 0)], center: CGPoint(x: 900, y: 930), radius: 520)
+    // The darkened desktop behind the overview.
+    linear(ctx, [color(0x1C2140), color(0x0C0E1C), color(0x07080F)], from: CGPoint(x: 512, y: 100), to: CGPoint(x: 512, y: 924))
+    radial(ctx, [color(0x3A4A8C, 0.45), color(0x3A4A8C, 0)], center: CGPoint(x: 512, y: 520), radius: 470)
 
-    let pad: CGFloat = 70
-    let inner = body.insetBy(dx: pad, dy: pad + 6)
-    let gap: CGFloat = 22
+    let accent: UInt32 = 0x4F8BFF
+    let selected = CGRect(x: 302, y: 418, width: 420, height: 272)
+    let left = CGRect(x: 150, y: 466, width: 270, height: 176)
+    let right = CGRect(x: 604, y: 466, width: 270, height: 176)
 
-    // Sidebar.
-    let sidebarWidth: CGFloat = 176
-    let sidebar = CGRect(x: inner.minX, y: inner.minY, width: sidebarWidth, height: inner.height)
-    glass(ctx, rounded(sidebar, 44), fill: 0.16, edge: 0.42)
-
-    let cardInset: CGFloat = 18
-    let cardWidth = sidebar.width - 2 * cardInset
-    let cardHeight: CGFloat = 132
-    for n in 0..<4 {
-        let card = CGRect(x: sidebar.minX + cardInset, y: sidebar.minY + cardInset + 6 + CGFloat(n) * (cardHeight + 26),
-                          width: cardWidth, height: cardHeight)
-        guard card.maxY < sidebar.maxY - cardInset else { break }
-        let active = n == 0
-        ctx.addPath(rounded(card, 22))
-        ctx.setFillColor(color(0xFFFFFF, active ? 0.30 : 0.14))
-        ctx.fillPath()
-        // Miniature layouts: BSP on the active card, a single window or a split elsewhere.
-        let m = card.insetBy(dx: 14, dy: 14)
-        let tiles: [CGRect]
-        switch n {
-        case 0:
-            let half = (m.width - 8) / 2
-            tiles = [CGRect(x: m.minX, y: m.minY, width: half, height: m.height),
-                     CGRect(x: m.minX + half + 8, y: m.minY, width: half, height: (m.height - 8) / 2),
-                     CGRect(x: m.minX + half + 8, y: m.minY + (m.height + 8) / 2, width: half, height: (m.height - 8) / 2)]
-        case 1:
-            tiles = [m.insetBy(dx: 10, dy: 6)]
-        default:
-            let half = (m.width - 8) / 2
-            tiles = [CGRect(x: m.minX, y: m.minY, width: half, height: m.height),
-                     CGRect(x: m.minX + half + 8, y: m.minY, width: half, height: m.height)]
-        }
-        for tile in tiles {
-            ctx.addPath(rounded(tile, 7))
-            ctx.setFillColor(color(0xFFFFFF, active ? 0.92 : 0.55))
-            ctx.fillPath()
-        }
-        if active {
-            ctx.addPath(rounded(card.insetBy(dx: -7, dy: -7), 29))
-            ctx.setStrokeColor(color(0x5AB2FF))
-            ctx.setLineWidth(7)
-            ctx.strokePath()
-        }
+    // The beam, narrow at the top and wide where it lands, and the floor light below the card.
+    blurred(ctx, radius: 14) { layer in
+        let beam = CGMutablePath()
+        beam.move(to: CGPoint(x: 452, y: 60))
+        beam.addLine(to: CGPoint(x: 572, y: 60))
+        beam.addLine(to: CGPoint(x: selected.maxX + 26, y: selected.minY + 120))
+        beam.addLine(to: CGPoint(x: selected.minX - 26, y: selected.minY + 120))
+        beam.closeSubpath()
+        layer.addPath(beam)
+        layer.clip()
+        linear(layer, [color(0xFFF5E1, 0.0), color(0xFFF5E1, 0.16), color(0xFFF5E1, 0.5)],
+               from: CGPoint(x: 512, y: 60), to: CGPoint(x: 512, y: selected.minY + 120))
+    }
+    blurred(ctx, radius: 22) { layer in
+        layer.setFillColor(color(accent, 0.55))
+        layer.fillEllipse(in: CGRect(x: selected.minX + 10, y: selected.maxY + 18, width: selected.width - 20, height: 64))
     }
 
-    // BSP window area: one large window, two stacked on the right.
-    let area = CGRect(x: sidebar.maxX + gap, y: inner.minY, width: inner.maxX - sidebar.maxX - gap, height: inner.height)
-    let leftWidth = (area.width - gap) * 0.54
-    let rightWidth = area.width - gap - leftWidth
-    let topHeight = (area.height - gap) * 0.5
-    window(ctx, CGRect(x: area.minX, y: area.minY, width: leftWidth, height: area.height), radius: 40, tint: 0xE4EEFF, lights: true)
-    window(ctx, CGRect(x: area.minX + leftWidth + gap, y: area.minY, width: rightWidth, height: topHeight),
-           radius: 36, tint: 0xDDF4F4, lights: false)
-    window(ctx, CGRect(x: area.minX + leftWidth + gap, y: area.minY + topHeight + gap, width: rightWidth, height: area.height - topHeight - gap),
-           radius: 36, tint: 0xFBE6E0, lights: false)
+    // Neighbouring workspaces, dimmed, behind the selected one.
+    card(ctx, left, tiles: [CGRect(x: 0.1, y: 0.06, width: 0.8, height: 0.88)], wallpaper: (0x7A5BC7, 0x2E2366), dim: 0.38)
+    card(ctx, right, tiles: [CGRect(x: 0, y: 0, width: 0.49, height: 1), CGRect(x: 0.51, y: 0, width: 0.49, height: 1)],
+         wallpaper: (0x2FA88A, 0x13423F), dim: 0.38)
+
+    // The selected workspace, tiled, with its glow and colored edge.
+    blurred(ctx, radius: 26) { layer in
+        layer.addPath(rounded(selected.insetBy(dx: -6, dy: -6), 36))
+        layer.setFillColor(color(accent, 0.75))
+        layer.fillPath()
+    }
+    card(ctx, selected, tiles: [CGRect(x: 0, y: 0, width: 0.54, height: 1), CGRect(x: 0.56, y: 0, width: 0.44, height: 0.48),
+                                 CGRect(x: 0.56, y: 0.52, width: 0.44, height: 0.48)],
+         wallpaper: (0x5C8DF0, 0x1E3C8F), dim: 0)
+    ctx.addPath(rounded(selected.insetBy(dx: -3, dy: -3), 32))
+    ctx.setStrokeColor(color(accent))
+    ctx.setLineWidth(9)
+    ctx.strokePath()
+
+    // The menu bar marks: the current workspace a glowing pill, the others dots, an empty one a ring.
+    let marks: [(hex: UInt32, width: CGFloat)] = [(0xFF6B9A, 34), (accent, 104), (0xFFB547, 34), (0x3DD68C, 34), (0xA48BFF, 34)]
+    let current = 1, empty = marks.count - 1
+    let spacing: CGFloat = 24
+    let total = marks.map(\.width).reduce(0, +) + spacing * CGFloat(marks.count - 1)
+    var x = 512 - total / 2
+    for (i, mark) in marks.enumerated() {
+        let rect = CGRect(x: x, y: 789, width: mark.width, height: 34)
+        if i == current {
+            blurred(ctx, radius: 14) { layer in
+                layer.addPath(rounded(rect.insetBy(dx: -4, dy: -4), 21))
+                layer.setFillColor(color(mark.hex, 0.9))
+                layer.fillPath()
+            }
+        }
+        if i == empty {
+            ctx.addPath(rounded(rect.insetBy(dx: 3, dy: 3), 14))
+            ctx.setStrokeColor(color(mark.hex, 0.85))
+            ctx.setLineWidth(6)
+            ctx.strokePath()
+        } else {
+            ctx.addPath(rounded(rect, 17))
+            ctx.setFillColor(color(mark.hex, i == current ? 1 : 0.85))
+            ctx.fillPath()
+        }
+        x += mark.width + spacing
+    }
 
     // Specular rim along the top of the body.
     ctx.restoreGState()
     ctx.saveGState()
     ctx.addPath(shape)
     ctx.clip()
-    linear(ctx, [color(0xFFFFFF, 0.22), color(0xFFFFFF, 0)], from: CGPoint(x: 512, y: 100), to: CGPoint(x: 512, y: 300))
+    linear(ctx, [color(0xFFFFFF, 0.14), color(0xFFFFFF, 0)], from: CGPoint(x: 512, y: 100), to: CGPoint(x: 512, y: 300))
     ctx.restoreGState()
     ctx.addPath(shape)
-    ctx.setStrokeColor(color(0xFFFFFF, 0.18))
+    ctx.setStrokeColor(color(0xFFFFFF, 0.16))
     ctx.setLineWidth(2)
     ctx.strokePath()
 }
