@@ -12,7 +12,7 @@ protocol FrameSource: AnyObject {
 extension WindowCaptureService: FrameSource {}
 
 /// Glue between the pure workspace model and the system: window events in, window placement,
-/// focus, previews and strips out. Tiled windows are placed by their workspace's BSP tree or
+/// focus, previews and the stage out. Tiled windows are placed by their workspace's BSP tree or
 /// stack and kept there by the placement supervisor; the user's drags and edge resizes on them
 /// are translated back into tree operations.
 ///
@@ -20,36 +20,35 @@ extension WindowCaptureService: FrameSource {}
 /// one dragged onto the main display joins its workspace, one dragged off it is let go.
 @MainActor
 final class Coordinator: WindowTrackerDelegate {
-    private(set) var state: WorkspaceState
+    var state: WorkspaceState
     /// Every connected display; the state only gets the main one.
-    private var screens: [DisplayInfo]
+    var screens: [DisplayInfo]
     private(set) var config: ResolvedConfig
-    private(set) var warnings: [String] = []
+    var warnings: [String] = []
     let demo: DemoContent?
 
     let hub = PreviewHub()
-    private let frames: FrameSource
-    private let tracker = WindowTracker()
-    private let supervisor = PlacementSupervisor(placer: WindowPlacer())
-    private let hotkeys = HotkeyCenter()
-    private let dimmer = Dimmer()
-    private let recovery = RecoveryStore.standard
-    private var strips: [DisplayID: StripController] = [:]
-    /// Per display, the edges of the cards behind the front window of a stack.
-    private var bands: [DisplayID: StackBandController] = [:]
-    /// Titles of cards behind the front window, read once as they go behind it.
-    private var cardTitles: [WindowID: String] = [:]
-    private var pendingFrames: [WindowID: DispatchWorkItem] = [:]
+    let frames: FrameSource
+    let tracker = WindowTracker()
+    let supervisor = PlacementSupervisor(placer: WindowPlacer())
+    let hotkeys = HotkeyCenter()
+    let dimmer = Dimmer()
+    let recovery = RecoveryStore.standard
+    /// The menu bar marks, the shelf, the overview and everything else on screen.
+    lazy var stage = StageSurfaces(hub: hub)
+    /// Titles of deck cards, read once while they are known.
+    var cardTitles: [WindowID: String] = [:]
+    var pendingFrames: [WindowID: DispatchWorkItem] = [:]
     /// Free windows the user moved or resized: their frame changed while the pointer held them.
-    private var userTouched: Set<WindowID> = []
+    var userTouched: Set<WindowID> = []
     /// Where the left button went down, in AX coordinates, while it is down. A window whose frame
     /// changes meanwhile is the user's to move only if the button went down on it.
-    private var mouseDownPoint: CGPoint?
-    private var mouseMonitor: Any?
+    var mouseDownPoint: CGPoint?
+    var mouseMonitor: Any?
     /// How far outside a window its resize handles reach.
     private static let grabReach: CGFloat = 10
     /// A tiled window the user is dragging, by its title bar or an edge.
-    private struct Interaction {
+    struct Interaction {
         let window: WindowID
         /// Where it was when the drag began.
         let start: CGRect
@@ -58,30 +57,30 @@ final class Coordinator: WindowTrackerDelegate {
         /// Edges the pointer moved so far; only their split lines follow.
         var edges: Set<Direction> = []
     }
-    private var interaction: Interaction?
-    private var interactionTimer: Timer?
+    var interaction: Interaction?
+    var interactionTimer: Timer?
     /// Live reflow placements still running; a newer request waits for them instead of piling up.
-    private var reflowInFlight = false
-    private var reflowPending = false
-    private var recoverySnapshot = RecoveryStore.Snapshot()
+    var reflowInFlight = false
+    var reflowPending = false
+    var recoverySnapshot = RecoveryStore.Snapshot()
     /// Windows whose preview predates their last time on screen; they need a new frame.
-    private var outdatedPreviews: Set<WindowID> = []
-    private var lastActiveWorkspaces: Set<WorkspaceID> = []
-    private var configWatcher: ConfigWatcher?
-    private var saveScheduled = false
-    private var uiRefreshScheduled = false
-    private var trackingStarted = false
-    private var permissionTimer: Timer?
+    var outdatedPreviews: Set<WindowID> = []
+    var lastActiveWorkspaces: Set<WorkspaceID> = []
+    /// Global hotkeys are off while the settings record a shortcut.
+    var shortcutsPaused = false
+    var saveScheduled = false
+    var uiRefreshScheduled = false
+    var trackingStarted = false
+    var permissionTimer: Timer?
     /// Small pre-rendered app icons; dropped once an app has no managed windows left.
-    private var iconCache: [pid_t: CGImage] = [:]
-    /// Last notice and when it was computed; permission and Stage Manager checks are system calls.
-    private var noticeCache: (notice: StripNotice?, at: Date)?
+    var iconCache: [pid_t: CGImage] = [:]
 
     /// Called after every UI refresh, e.g. to update the status item.
     var onChange: (() -> Void)?
 
     init(demo: Bool) {
-        let loaded = demo ? DemoContent.config() : ConfigStore.load()
+        if demo { SettingsStore.demo = DemoContent.settings() }
+        let loaded = SettingsStore.load()
         config = loaded.config
         warnings = loaded.warnings
         L10n.language = loaded.config.language
@@ -102,6 +101,7 @@ final class Coordinator: WindowTrackerDelegate {
     // MARK: Lifecycle
 
     func start() {
+        setUpStage()
         applyTheme()
         registerHotkeys()
         supervisor.displays = { [weak self] in self?.screenFrames ?? [] }
@@ -125,15 +125,34 @@ final class Coordinator: WindowTrackerDelegate {
 
         if demo != nil, CommandLine.arguments.contains("--cycle") {
             // Visual and performance check: keep switching workspaces.
-            Timer.scheduledTimer(withTimeInterval: 1.2, repeats: true) { [weak self] _ in
+            Timer.scheduledTimer(withTimeInterval: 1.6, repeats: true) { [weak self] _ in
                 MainActor.assumeIsolated { self?.perform(.switchNext) }
             }
         }
+        if demo != nil, let i = CommandLine.arguments.firstIndex(of: "--open"), CommandLine.arguments.indices.contains(i + 1) {
+            // Screenshots of single surfaces: --open panel | settings | overview | deck | fan | shelf.
+            let what = CommandLine.arguments[i + 1]
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+                guard let self else { return }
+                switch what {
+                case "panel": self.stage.menuBar.showPanel()
+                case "settings": self.openSettings()
+                case "overview": self.openOverview()
+                case "shelf": self.stage.shelf.show(.browse)
+                case "deck":
+                    if let deck = self.state.workspaces.first(where: { $0.layout == .stack }) { self.select(deck.id) }
+                case "fan":
+                    if let deck = self.state.workspaces.first(where: { $0.layout == .stack }) { self.select(deck.id) }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1) { self.openFan() }
+                default: break
+                }
+            }
+        }
+        if demo != nil, CommandLine.arguments.contains("--tour") {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in self?.runTour() }
+        }
         if demo == nil {
             recoverySnapshot = recovery.load()
-            let watcher = ConfigWatcher(url: ConfigStore.url) { [weak self] in self?.reloadConfig() }
-            watcher.start()
-            configWatcher = watcher
             if Permissions.hasAccessibility {
                 startTracking()
             } else {
@@ -147,6 +166,7 @@ final class Coordinator: WindowTrackerDelegate {
                 }
             }
             if !Permissions.hasScreenRecording { Permissions.requestScreenRecording() }
+            if stage.onboarding.isNeeded { stage.onboarding.show() }
             mouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .leftMouseUp]) { [weak self] event in
                 let down = event.type == .leftMouseDown
                 MainActor.assumeIsolated { self?.mouseButton(down: down) }
@@ -155,10 +175,9 @@ final class Coordinator: WindowTrackerDelegate {
         refreshUI(animated: false)
     }
 
-    private func startTracking() {
+    func startTracking() {
         guard !trackingStarted else { return }
         trackingStarted = true
-        noticeCache = nil
         tracker.delegate = self
         tracker.start()
         refreshUI(animated: false)
@@ -188,21 +207,21 @@ final class Coordinator: WindowTrackerDelegate {
     func shutdown() {
         if let mouseMonitor { NSEvent.removeMonitor(mouseMonitor) }
         mouseMonitor = nil
-        configWatcher?.stop()
         dimmer.removeAll()
-        bands.values.forEach { $0.hide() }
+        tearDownStage()
         restoreAllWindows()
         frames.stopAll()
         tracker.stop()
         hotkeys.unregisterAll()
     }
 
-    func reloadConfig() {
-        let loaded = ConfigStore.load()
+    /// Applies the stored settings.
+    func applySettings() {
+        let loaded = SettingsStore.load()
         warnings = loaded.warnings
+        let languageChanged = config.language != loaded.config.language
         config = loaded.config
         L10n.language = config.language
-        noticeCache = nil
         // Rebuild membership by workspace index so windows stay where they are; existing layouts,
         // trees and stacks are kept, new gaps and defaults apply to them from now on.
         let old = state
@@ -231,51 +250,19 @@ final class Coordinator: WindowTrackerDelegate {
         applyTheme()
         frames.framesPerSecond = config.previewFramesPerSecond
         registerHotkeys()
-        strips.values.forEach { $0.close() }
-        strips.removeAll()
+        refreshSettings()
+        // SwiftUI views follow the language on their own (see `L10n`); the settings window's
+        // title does not.
+        if languageChanged { stage.settings.rebuild() }
         commit(.init(layoutChanged: true))
     }
 
-    /// Applies at once and is saved to the config file (the demo keeps it in memory only).
-    func setTheme(_ theme: Theme) {
-        config.theme = theme
-        applyTheme()
-        if demo == nil, !ConfigStore.setTheme(theme) {
-            warnings.append(tr("Appearance not saved: cannot write the config file", "外观未保存：无法写入配置文件"))
-        }
-        onChange?()
-    }
-
-    /// Applies at once and is saved to the config file; the reload that follows also translates
-    /// the config warnings. The demo keeps it in memory only.
-    func setLanguage(_ language: Language) {
-        config.language = language
-        L10n.language = language
-        noticeCache = nil
-        // Rebuilt so every text in the sidebar is drawn again in the new language.
-        strips.values.forEach { $0.close() }
-        strips.removeAll()
-        refreshUI(animated: false)
-        if demo == nil, !ConfigStore.setLanguage(language) {
-            warnings.append(tr("Language not saved: cannot write the config file", "语言未保存：无法写入配置文件"))
-        }
-        onChange?()
-    }
-
-    /// The sidebar, its glass and the menus all follow the app appearance.
-    private func applyTheme() {
+    /// The shelf, the panel and the settings follow the app appearance; the overview is always dark.
+    func applyTheme() {
         switch config.theme {
         case .system: NSApp.appearance = nil
         case .dark: NSApp.appearance = NSAppearance(named: .darkAqua)
         case .light: NSApp.appearance = NSAppearance(named: .aqua)
-        }
-    }
-
-    func setDimInactiveWindows(_ enabled: Bool) {
-        guard demo == nil else { return }
-        if !ConfigStore.setDimInactiveWindows(enabled) {
-            warnings.append(tr("Dimming setting not saved: cannot write the config file", "调暗设置未保存：无法写入配置文件"))
-            onChange?()
         }
     }
 
@@ -294,23 +281,30 @@ final class Coordinator: WindowTrackerDelegate {
         onChange?()
     }
 
-    /// Saved to the config file, so the choice survives restarts; the file watcher reloads it.
-    func setLivePreview(_ enabled: Bool) {
-        guard demo == nil else { return }
-        if !ConfigStore.setLivePreview(enabled) {
-            warnings.append(tr("Live preview setting not saved: cannot write the config file", "实时预览设置未保存：无法写入配置文件"))
-            onChange?()
-        }
-    }
-
-    private func registerHotkeys() {
+    func registerHotkeys() {
+        guard !shortcutsPaused else { return }
         let failures = hotkeys.register(config.hotkeys) { [weak self] command in self?.perform(command) }
         warnings += failures
+    }
+
+    /// While the settings record a shortcut, its keys must reach them instead of running a command.
+    func pauseShortcuts(_ paused: Bool) {
+        guard paused != shortcutsPaused else { return }
+        shortcutsPaused = paused
+        stage.overviewTimer?.cancel()
+        stage.fanTimer?.cancel()
+        if paused {
+            hotkeys.unregisterAll()
+        } else {
+            // Failures were reported when the shortcuts were last registered.
+            _ = hotkeys.register(config.hotkeys) { [weak self] command in self?.perform(command) }
+        }
     }
 
     // MARK: Commands
 
     func perform(_ command: Command) {
+        guard !routeToOpenSurface(command) else { return }
         commit(state.perform(command, now: Date()))
     }
 
@@ -318,8 +312,9 @@ final class Coordinator: WindowTrackerDelegate {
         commit(state.switchTo(workspace, now: Date()))
     }
 
-    private func commit(_ transition: Transition) {
-        reconcileWindows(focus: transition.focusWindow)
+    /// `completion` runs once the windows are placed.
+    func commit(_ transition: Transition, completion: (() -> Void)? = nil) {
+        reconcileWindows(focus: transition.focusWindow, completion: completion)
         refreshUI(animated: true)
         scheduleRecoverySave()
     }
@@ -328,7 +323,7 @@ final class Coordinator: WindowTrackerDelegate {
 
     /// Asks the supervisor for every window's place: its cell or free frame when its workspace is
     /// on screen, a parking spot otherwise. Windows already there are left alone.
-    private func reconcileWindows(focus: WindowID?) {
+    func reconcileWindows(focus: WindowID?, completion: (() -> Void)? = nil) {
         let displayFrames = screenFrames
         var requests: [PlacementSupervisor.Request] = []
         var framesByWorkspace: [WorkspaceID: [WindowID: CGRect]] = [:]
@@ -352,11 +347,11 @@ final class Coordinator: WindowTrackerDelegate {
            let app = tracker.appElement(for: window.pid) {
             focusTarget = .init(app: app, window: element)
         }
-        supervisor.apply(requests, focus: focusTarget)
+        supervisor.apply(requests, focus: focusTarget, completion: completion)
     }
 
     /// The window's current target as a request, for putting it back.
-    private func placementRequest(for id: WindowID) -> PlacementSupervisor.Request? {
+    func placementRequest(for id: WindowID) -> PlacementSupervisor.Request? {
         guard let window = state.windows[id], let element = tracker.element(for: id),
               let target = supervisor.target(of: id) else { return nil }
         let followup: PlacementSupervisor.Followup = state.isTiled(id) || !state.isVisible(id) ? .check : .report
@@ -366,7 +361,7 @@ final class Coordinator: WindowTrackerDelegate {
     /// The app keeps the window larger than its cell: it stays in the layout, whose cells make
     /// room for it where they can. A window that went to native full screen meanwhile only gives
     /// its cell back.
-    private func windowRefusedCell(_ id: WindowID, size: CGSize) {
+    func windowRefusedCell(_ id: WindowID, size: CGSize) {
         guard state.isTiled(id) else { return }
         if tracker.element(for: id)?.isFullScreen == true {
             state.setFullscreen(id, true)
@@ -427,7 +422,7 @@ final class Coordinator: WindowTrackerDelegate {
     }
 
     /// The window was moved off the main display: it stays where the user put it, unmanaged.
-    private func releaseWindow(_ id: WindowID) {
+    func releaseWindow(_ id: WindowID) {
         let pid = state.windows[id]?.pid
         forget(id)
         state.releaseWindow(id)
@@ -436,7 +431,7 @@ final class Coordinator: WindowTrackerDelegate {
     }
 
     /// Drops what is kept about a window that is no longer managed.
-    private func forget(_ id: WindowID) {
+    func forget(_ id: WindowID) {
         supervisor.forget(id)
         userTouched.remove(id)
         if interaction?.window == id {
@@ -450,14 +445,14 @@ final class Coordinator: WindowTrackerDelegate {
         outdatedPreviews.remove(id)
     }
 
-    private func dropIcon(ifUnusedBy pid: pid_t?) {
+    func dropIcon(ifUnusedBy pid: pid_t?) {
         if let pid, !state.windows.values.contains(where: { $0.pid == pid }) { iconCache[pid] = nil }
     }
 
     /// A window that is not managed came onto the main display (dragged over, restored there, or
     /// moved by macOS from a display that went away): it joins the workspace shown there once the
     /// pointer lets go of it.
-    private func adoptIfOnMainDisplay(_ id: WindowID) {
+    func adoptIfOnMainDisplay(_ id: WindowID) {
         if NSEvent.pressedMouseButtons & 1 != 0 {
             scheduleSettle(id, after: 0.08)
             return
@@ -469,7 +464,7 @@ final class Coordinator: WindowTrackerDelegate {
     }
 
     /// Returns false when the window is not shown on the main display.
-    private func adopt(_ id: WindowID) -> Bool {
+    func adopt(_ id: WindowID) -> Bool {
         // The frame alone first: most windows that move are elsewhere and stay unmanaged.
         guard state.windows[id] == nil, let frame = tracker.element(for: id)?.frame, isOnMainDisplay(frame),
               !ParkingGeometry.looksParked(frame, displays: screenFrames),
@@ -500,6 +495,7 @@ final class Coordinator: WindowTrackerDelegate {
                 return
             }
             userTouched.insert(id)
+            beginFreeDrag(id)
         }
         if interaction?.window == id { return }
         scheduleSettle(id, after: 0.06)
@@ -513,13 +509,17 @@ final class Coordinator: WindowTrackerDelegate {
 
     // MARK: Pointer
 
-    private func mouseButton(down: Bool) {
+    func mouseButton(down: Bool) {
         guard !down else {
             mouseDownPoint = ScreenSpace.toAX(NSEvent.mouseLocation)
+            // ⌥-click and ⌥-drag in apps are not a hold for the overview.
+            stage.overviewTimer?.cancel()
+            stage.fanTimer?.cancel()
             return
         }
         mouseDownPoint = nil
         if interaction != nil { finishInteraction() }
+        if stage.freeDrag != nil { finishFreeDrag() }
         // Closing a window in the background does not always report it gone.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
             MainActor.assumeIsolated { self?.tracker.collectClosedWindows() }
@@ -529,7 +529,7 @@ final class Coordinator: WindowTrackerDelegate {
     /// Whether the user rather than the app is moving or resizing the window: the left button is
     /// down and went down on the window or within reach of its edges. Without a recorded press
     /// (it went down on our own sidebar, say) the pointer has to be there now.
-    private func isGrabbed(_ id: WindowID) -> Bool {
+    func isGrabbed(_ id: WindowID) -> Bool {
         guard NSEvent.pressedMouseButtons & 1 != 0, state.isVisible(id),
               let frame = supervisor.frame(of: id) ?? state.placedFrame(of: id) else { return false }
         let point = mouseDownPoint ?? ScreenSpace.toAX(NSEvent.mouseLocation)
@@ -540,7 +540,7 @@ final class Coordinator: WindowTrackerDelegate {
 
     /// Follows a tiled window while the mouse button is down. AX notifications alone arrive too
     /// irregularly for a live reflow, so the frame is polled until the button is released.
-    private func beginInteraction(with id: WindowID) {
+    func beginInteraction(with id: WindowID) {
         if interaction?.window == id {
             trackInteraction()
             return
@@ -561,7 +561,7 @@ final class Coordinator: WindowTrackerDelegate {
 
     /// While an edge is dragged the split lines follow it and the neighbours resize live. A drag by
     /// the title bar only moves the window; what happens is decided on release.
-    private func trackInteraction() {
+    func trackInteraction() {
         guard let current = interaction else { return }
         guard NSEvent.pressedMouseButtons & 1 != 0 else {
             finishInteraction()
@@ -571,7 +571,11 @@ final class Coordinator: WindowTrackerDelegate {
         interaction?.lastFrame = frame
         supervisor.record(current.window, at: frame)
         let resized = abs(frame.width - current.start.width) > 1 || abs(frame.height - current.start.height) > 1
-        guard resized else { return }
+        guard resized else {
+            // Moved by its title bar: show where it would land.
+            dragMoved(current.window, at: ScreenSpace.toAX(NSEvent.mouseLocation))
+            return
+        }
         // An edge follows the pointer from its first move on, also back to where it started.
         let edges = current.edges.union(FrameMath.movedEdges(from: current.start, to: frame))
         interaction?.resized = true
@@ -580,7 +584,7 @@ final class Coordinator: WindowTrackerDelegate {
     }
 
     /// Places the other windows of the dragged window's workspace, leaving the dragged one alone.
-    private func reflowLive(around dragged: WindowID) {
+    func reflowLive(around dragged: WindowID) {
         guard !reflowInFlight else {
             reflowPending = true
             return
@@ -609,13 +613,14 @@ final class Coordinator: WindowTrackerDelegate {
     /// Mouse released: an edge drag settles the split lines; a title-bar drag swaps with the window
     /// under the pointer, joins another display or snaps back. Every window involved is placed
     /// again so each lands exactly in its cell and apps that refuse their cell are noticed.
-    private func finishInteraction() {
+    func finishInteraction() {
         interactionTimer?.invalidate()
         interactionTimer = nil
         guard let done = interaction else { return }
         interaction = nil
         reflowPending = false
         let involved = state.windows[done.window].flatMap { state.workspace($0.workspace)?.windowOrder } ?? []
+        if !done.resized, dragEnded(done.window) { return }
         if state.isTiled(done.window), let frame = tracker.element(for: done.window)?.frame {
             let resized = done.resized || abs(frame.width - done.start.width) > 1 || abs(frame.height - done.start.height) > 1
             if resized {
@@ -631,7 +636,7 @@ final class Coordinator: WindowTrackerDelegate {
         commit(.init(layoutChanged: true))
     }
 
-    private func scheduleSettle(_ id: WindowID, after delay: TimeInterval) {
+    func scheduleSettle(_ id: WindowID, after delay: TimeInterval) {
         guard tracker.element(for: id) != nil else { return }
         pendingFrames[id]?.cancel()
         let work = DispatchWorkItem { [weak self] in self?.settleFrame(of: id) }
@@ -643,7 +648,7 @@ final class Coordinator: WindowTrackerDelegate {
     /// tiled and parked windows that moved on their own go back; free windows the user moved are
     /// fitted into the window area and pushed out of the strip. Windows that crossed to or from
     /// the main display are adopted or let go.
-    private func settleFrame(of id: WindowID) {
+    func settleFrame(of id: WindowID) {
         pendingFrames[id] = nil
         guard let window = state.windows[id] else {
             adoptIfOnMainDisplay(id)
@@ -704,7 +709,7 @@ final class Coordinator: WindowTrackerDelegate {
 
     /// The user dropped the window somewhere (a swap, another display, or back) or dragged an edge
     /// without the pointer being noticed; anything else moved it on its own and it goes back.
-    private func settleTiled(_ id: WindowID, frame: CGRect, byUser: Bool, request: PlacementSupervisor.Request) {
+    func settleTiled(_ id: WindowID, frame: CGRect, byUser: Bool, request: PlacementSupervisor.Request) {
         guard byUser, case .shown(let placed) = request.target else {
             supervisor.windowMoved(request, to: frame)
             return
@@ -736,20 +741,12 @@ final class Coordinator: WindowTrackerDelegate {
 
     // MARK: Displays
 
-    private func displaysChanged() {
+    func displaysChanged() {
         screens = Displays.current()
         state.updateDisplays(Self.managed(screens))
         dimmer.invalidate()
         // Parking spots depend on the display arrangement; re-park everything hidden.
         supervisor.invalidateParked()
-        for (display, strip) in strips where state.display(display) == nil {
-            strip.close()
-            strips[display] = nil
-        }
-        for (display, band) in bands where state.display(display) == nil {
-            band.hide()
-            bands[display] = nil
-        }
         // Windows on a display that just became the main one; those macOS moves over from a
         // display that went away report their move and are adopted then.
         for id in tracker.windowIDs { _ = adopt(id) }
@@ -757,21 +754,21 @@ final class Coordinator: WindowTrackerDelegate {
     }
 
     /// Only the main display is managed.
-    private static func managed(_ displays: [DisplayInfo]) -> [DisplayInfo] {
+    static func managed(_ displays: [DisplayInfo]) -> [DisplayInfo] {
         displays.filter(\.isMain)
     }
 
-    private var screenFrames: [CGRect] { screens.map(\.frame) }
+    var screenFrames: [CGRect] { screens.map(\.frame) }
 
     /// Whether most of the frame is on the main display, the only one managed.
-    private func isOnMainDisplay(_ frame: CGRect) -> Bool {
+    func isOnMainDisplay(_ frame: CGRect) -> Bool {
         guard let main = state.mainDisplay else { return false }
         return DisplayInfo.display(containing: frame, in: screens) == main
     }
 
-    // MARK: Strip UI
+    // MARK: UI
 
-    private func scheduleUIRefresh() {
+    func scheduleUIRefresh() {
         guard !uiRefreshScheduled else { return }
         uiRefreshScheduled = true
         DispatchQueue.main.async { [weak self] in
@@ -781,31 +778,14 @@ final class Coordinator: WindowTrackerDelegate {
     }
 
     func refreshUI(animated: Bool) {
-        let notice = currentNotice()
-        for display in state.displays {
-            guard let available = state.availableFrame(for: display.id),
-                  let stripFrame = state.stripFrame(for: display.id) else { continue }
-            let controller = strips[display.id] ?? makeStrip(for: display.id)
-            let model = controller.model
-            let previewSize = StripMetrics.previewSize(strip: state.strip, aspect: available.width / max(available.height, 1))
-            let cards = state.workspaces(on: display.id).sorted { $0.index < $1.index }.map { ws in
-                cardModel(for: ws, in: available)
-            }
-            if model.notice != notice { model.notice = notice }
-            let floatHint = config.hotkeys.first { $0.command == .toggleFloat }?.combo.description
-            if model.toggleFloatHint != floatHint { model.toggleFloatHint = floatHint }
-            model.update(cards: cards, activeID: state.activeWorkspace[display.id], previewSize: previewSize,
-                         position: state.strip.position, animation: animated ? StripMotion.select : nil)
-            controller.place(stripFrame)
-            updateBand(on: display.id)
-        }
+        refreshStage(animated: animated)
         updateCaptureSet()
         updateDimming()
         onChange?()
     }
 
     /// Overlays follow the frames we placed the windows at.
-    private func updateDimming() {
+    func updateDimming() {
         guard demo == nil else { return }
         dimmer.amount = config.dim.amount
         var targets: [WindowID: CGRect] = [:]
@@ -816,86 +796,22 @@ final class Coordinator: WindowTrackerDelegate {
         dimmer.update(targets, focus: state.focusedWindow)
     }
 
-    private func makeStrip(for display: DisplayID) -> StripController {
-        let model = StripModel(hub: hub)
-        model.icon = { [weak self] pid in self?.icon(for: pid) }
-        model.onSelect = { [weak self] id in self?.select(id) }
-        model.onMoveFocusedWindow = { [weak self] id in self?.perform(.moveWindow(id)) }
-        model.onNoticeAction = { action in
-            switch action {
-            case .openAccessibility: Permissions.openAccessibilitySettings()
-            case .openScreenRecording: Permissions.openScreenRecordingSettings()
-            case .openConfig: ConfigStore.reveal()
-            }
-        }
-        model.onVisibleCardsChange = { [weak self] in self?.updateCaptureSet() }
-        if state.strip.showsWallpaper {
-            WallpaperCache.image(for: display) { [weak model] image in model?.wallpaper = image }
-        }
-        let controller = StripController(model: model)
-        strips[display] = controller
-        return controller
-    }
-
-    /// Shows the edges of the cards behind the front window when the display's active workspace
-    /// is a stack of more than one window.
-    private func updateBand(on display: DisplayID) {
-        guard let active = state.activeWorkspace[display], let band = state.stackBand(of: active) else {
-            bands[display]?.hide()
-            return
-        }
-        let controller = bands[display] ?? makeBand(for: display)
-        // The front window's title may change while it is in use; it is read again as it goes behind.
-        if let front = state.workspace(active)?.stack.front { cardTitles[front] = nil }
-        let cards = band.peeking.compactMap { id -> StackCardModel? in
-            guard let window = state.windows[id] else { return nil }
-            return StackCardModel(id: id, icon: icon(for: window.pid), app: appName(for: window.pid), title: title(of: id))
-        }
-        let hint = config.hotkeys.first { $0.command == .focus(.up) }?.combo.description
-        controller.model.update(cards: cards, hidden: band.hidden, flipHint: hint)
-        controller.show(band.frame)
-    }
-
-    private func makeBand(for display: DisplayID) -> StackBandController {
-        let controller = StackBandController()
-        controller.model.onSelect = { [weak self] id in
-            guard let self else { return }
-            self.commit(self.state.bringToFront(id))
-        }
-        bands[display] = controller
-        return controller
-    }
-
-    private func appName(for pid: pid_t) -> String {
+    func appName(for pid: pid_t) -> String {
         demo?.appName(for: pid) ?? tracker.application(for: pid)?.localizedName
             ?? NSRunningApplication(processIdentifier: pid)?.localizedName ?? tr("Window", "窗口")
     }
 
-    private func title(of id: WindowID) -> String? {
-        if let cached = cardTitles[id] { return cached }
-        let title = demo?.title(for: id) ?? tracker.element(for: id)?.title
+    func title(of id: WindowID) -> String? {
+        let title = demo?.title(for: id) ?? tracker.element(for: id)?.title ?? cardTitles[id]
         if let title { cardTitles[id] = title }
         return title
     }
 
-    private func cardModel(for ws: Workspace, in available: CGRect) -> CardModel {
-        let frames = state.placedFrames(in: ws.id)
-        let slots = state.previewOrder(of: ws.id).compactMap { id -> SlotModel? in
-            guard let window = state.windows[id], let f = frames[id] else { return nil }
-            let rect = CGRect(x: (f.minX - available.minX) / available.width, y: (f.minY - available.minY) / available.height,
-                              width: f.width / available.width, height: f.height / available.height)
-            return SlotModel(id: id, rect: rect, pid: window.pid,
-                             status: window.isSuspended ? .minimized : hub.status(for: id))
-        }
-        let floatingApps = state.floatingWindows(in: ws.id).compactMap { state.windows[$0].map { appName(for: $0.pid) } }
-        return CardModel(id: ws.id, index: ws.index, name: ws.name, layout: ws.layout, slots: slots,
-                         floatingApps: floatingApps)
-    }
-
-    /// Only windows of cards currently scrolled into view are captured.
-    /// Captures follow `PreviewPlan`: other workspaces stream (or get a still when live previews
-    /// are off), the workspace on screen is paused, and only cards scrolled into view are captured.
-    private func updateCaptureSet() {
+    /// Captures follow `PreviewPlan`: while previews are on screen every workspace streams (or
+    /// gets a still when live previews are off); otherwise windows off screen only get a still
+    /// once outdated, so a switch or the overview starts from a recent frame. Frames are taken at
+    /// half the window's pixel size, enough for the overview and the deck fan.
+    func updateCaptureSet(extraStill: WindowID? = nil) {
         // Windows of a workspace that just left the screen changed while it was active.
         let active = Set(state.activeWorkspace.values)
         for id in lastActiveWorkspaces.subtracting(active) {
@@ -903,63 +819,68 @@ final class Coordinator: WindowTrackerDelegate {
         }
         lastActiveWorkspaces = active
 
+        guard let main = state.mainDisplay else { return }
+        let backing = NSScreen.screen(for: main)?.backingScaleFactor ?? 2
+        /// Scaled as a whole, so a capped size keeps the window's proportions: a frame squeezed
+        /// into a buffer of another shape would come out distorted wherever it is drawn.
+        func size(_ frame: CGRect, _ scale: CGFloat) -> CGSize {
+            let longest = max(frame.width, frame.height) * scale
+            let factor = scale * min(1, 1600 / max(longest, 1))
+            return CGSize(width: max(frame.width * factor, 48), height: max(frame.height * factor, 48))
+        }
         var sizes: [WindowID: CGSize] = [:]
-        var visibleCards: Set<WorkspaceID> = []
-        for display in state.displays {
-            guard let model = strips[display.id]?.model, let available = state.availableFrame(for: display.id) else { continue }
-            let scale = (NSScreen.screen(for: display.id)?.backingScaleFactor ?? 2) * model.previewSize.width / available.width
-            for ws in state.workspaces(on: display.id) where model.visibleCards.contains(ws.id) {
-                visibleCards.insert(ws.id)
-                let frames = state.placedFrames(in: ws.id)
-                for id in ws.windowOrder {
-                    guard let window = state.windows[id], !window.isSuspended, let frame = frames[id] else { continue }
-                    sizes[id] = CGSize(width: min(max(frame.width * scale, 48), 720),
-                                       height: min(max(frame.height * scale, 48), 720))
-                }
+        for ws in state.workspaces {
+            let frames = state.placedFrames(in: ws.id)
+            for id in ws.windowOrder {
+                guard let window = state.windows[id], !window.isSuspended, let frame = frames[id] else { continue }
+                sizes[id] = size(frame, backing * 0.5)
             }
         }
+        let showing: Set<WorkspaceID> = stage.showsPreviews ? Set(state.workspaces.map(\.id)) : []
         let current = Set(sizes.keys.filter { hub.hasFrame($0) && !outdatedPreviews.contains($0) })
-        let plan = PreviewPlan.make(for: state, visibleCards: visibleCards, current: current)
-        frames.setDesired(live: sizes.filter { plan.live.contains($0.key) }, still: sizes.filter { plan.still.contains($0.key) })
+        var plan = PreviewPlan.make(for: state, showing: showing, current: current)
+        if stage.fan.isOpen { plan.live.formUnion(stage.fan.fan.cards.map(\.id)) }
+        if let extraStill { plan.still.insert(extraStill) }
+        var live = sizes.filter { plan.live.contains($0.key) }
+        if demo != nil, let shown = state.activeWorkspace[main], let ws = state.workspace(shown) {
+            // The demo desktop draws the workspace on screen from its frames, at full size.
+            let frames = state.placedFrames(in: shown)
+            for id in ws.windowOrder where state.isVisible(id) {
+                if let frame = frames[id] { live[id] = size(frame, backing) }
+            }
+        }
+        frames.setDesired(live: live, still: sizes.filter { plan.still.contains($0.key) && live[$0.key] == nil })
     }
 
-    /// Recomputed at most once a second: refreshes follow every focus change and settle.
-    private func currentNotice() -> StripNotice? {
-        guard demo == nil else { return nil }
-        let now = Date()
-        if let cached = noticeCache, now.timeIntervalSince(cached.at) < 1 { return cached.notice }
-        let notice = computeNotice()
-        noticeCache = (notice, now)
-        return notice
-    }
-
-    private func computeNotice() -> StripNotice? {
-        if !Permissions.hasAccessibility {
-            return StripNotice(text: tr("Accessibility permission is needed to manage windows. Click to open Settings",
-                                         "需要“辅助功能”权限来管理窗口，点按前往设置"), symbol: "hand.raised.fill", action: .openAccessibility)
+    /// Reflows every window of a workspace live, while a split line is dragged.
+    func reflowWorkspace(_ id: WorkspaceID) {
+        guard !reflowInFlight, let order = state.workspace(id)?.windowOrder else { return }
+        var requests: [PlacementSupervisor.Request] = []
+        for window in order {
+            guard let managed = state.windows[window], !managed.isSuspended, state.isVisible(window),
+                  let frame = state.placedFrame(of: window), supervisor.target(of: window) != .shown(frame),
+                  let element = tracker.element(for: window) else { continue }
+            requests.append(.init(id: window, pid: managed.pid, element: element, target: .shown(frame), followup: .none))
         }
-        if !Permissions.hasScreenRecording {
-            return StripNotice(text: tr("Screen Recording permission is needed for live previews. Click to open Settings",
-                                         "需要“屏幕录制”权限来显示实时预览，点按前往设置"), symbol: "record.circle", action: .openScreenRecording)
+        guard !requests.isEmpty else { return }
+        reflowInFlight = true
+        supervisor.apply(requests, focus: nil) { [weak self] in
+            self?.reflowInFlight = false
+            self?.updateDimming()
         }
-        if Permissions.systemStageManagerEnabled {
-            return StripNotice(text: tr("Stage Manager is on. Turn it off so it does not conflict with workspaces",
-                                         "系统“台前调度”已开启，请关闭以免与工作区冲突"), symbol: "exclamationmark.triangle.fill", action: nil)
-        }
-        return nil
     }
 
     func icon(for pid: pid_t) -> CGImage? {
         if let cached = iconCache[pid] { return cached }
         let image = demo?.icon(for: pid) ?? NSRunningApplication(processIdentifier: pid)?.icon
-        // Rendered once at the largest size a preview shows (30 pt at 2x), instead of keeping the
-        // full multi-resolution icon and converting it on every layer assignment.
-        let small = image.flatMap { Self.render($0, pixels: 64) }
+        // Rendered once at the largest size an icon row in the overview shows (about 48 pt at 2x),
+        // instead of keeping the full multi-resolution icon and converting it on every use.
+        let small = image.flatMap { Self.render($0, pixels: 96) }
         iconCache[pid] = small
         return small
     }
 
-    private static func render(_ image: NSImage, pixels: Int) -> CGImage? {
+    static func render(_ image: NSImage, pixels: Int) -> CGImage? {
         guard let context = CGContext(data: nil, width: pixels, height: pixels, bitsPerComponent: 8, bytesPerRow: 0,
                                       space: CGColorSpace(name: CGColorSpace.sRGB)!,
                                       bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue) else { return nil }
@@ -973,7 +894,7 @@ final class Coordinator: WindowTrackerDelegate {
 
     // MARK: Recovery
 
-    private func scheduleRecoverySave() {
+    func scheduleRecoverySave() {
         guard demo == nil, !saveScheduled else { return }
         saveScheduled = true
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in

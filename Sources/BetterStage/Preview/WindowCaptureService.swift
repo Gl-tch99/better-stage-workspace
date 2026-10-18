@@ -145,10 +145,15 @@ final class WindowCaptureService {
 
 /// Owns one SCStream. Sample buffers arrive on a private queue and are forwarded to the main
 /// thread only when ScreenCaptureKit reports a complete (changed) frame.
+///
+/// The stream is created, started, reconfigured and stopped on that queue too: creating and
+/// starting one blocks for milliseconds (tens for the first in a process), and the overview starts
+/// one for every window as it opens. `stream` and `stopped` are only touched there.
 final class WindowStream: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
     let id: WindowID
+    /// Main thread only.
     private(set) var size: CGSize
-    private var stream: SCStream!
+    private var stream: SCStream?
     private let onFrame: @MainActor (CVPixelBuffer) -> Void
     private let onError: @MainActor (String) -> Void
     private let queue: DispatchQueue
@@ -162,19 +167,21 @@ final class WindowStream: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked
         self.onError = onError
         queue = DispatchQueue(label: "dev.betterstage.capture.\(id.rawValue)", qos: .userInitiated)
         super.init()
-        let filter = SCContentFilter(desktopIndependentWindow: window)
-        stream = SCStream(filter: filter, configuration: Self.configuration(size: size, fps: fps), delegate: self)
-        do {
-            try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
-        } catch {
-            let message = error.localizedDescription
-            DispatchQueue.main.async { MainActor.assumeIsolated { onError(message) } }
-            return
-        }
-        stream.startCapture { [weak self] error in
-            guard let error, let self else { return }
-            let message = error.localizedDescription
-            DispatchQueue.main.async { MainActor.assumeIsolated { self.onError(message) } }
+        let configuration = Self.configuration(size: size, fps: fps)
+        queue.async { [self] in
+            guard !stopped else { return }
+            let stream = SCStream(filter: SCContentFilter(desktopIndependentWindow: window), configuration: configuration, delegate: self)
+            do {
+                try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
+            } catch {
+                report(error)
+                return
+            }
+            self.stream = stream
+            stream.startCapture { [weak self] error in
+                guard let self, let error else { return }
+                self.queue.async { if !self.stopped { self.report(error) } }
+            }
         }
     }
 
@@ -196,13 +203,23 @@ final class WindowStream: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked
 
     func update(size: CGSize, fps: Double) {
         self.size = size
-        stream.updateConfiguration(Self.configuration(size: size, fps: fps)) { _ in }
+        let configuration = Self.configuration(size: size, fps: fps)
+        queue.async { self.stream?.updateConfiguration(configuration) { _ in } }
     }
 
     func stop() {
-        guard !stopped else { return }
-        stopped = true
-        stream.stopCapture { _ in }
+        queue.async {
+            guard !self.stopped else { return }
+            self.stopped = true
+            self.stream?.stopCapture { _ in }
+            self.stream = nil
+        }
+    }
+
+    /// On `queue`.
+    private func report(_ error: Error) {
+        let message = error.localizedDescription
+        DispatchQueue.main.async { MainActor.assumeIsolated { self.onError(message) } }
     }
 
     func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
@@ -216,8 +233,6 @@ final class WindowStream: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked
     }
 
     func stream(_ stream: SCStream, didStopWithError error: Error) {
-        guard !stopped else { return }
-        let message = error.localizedDescription
-        DispatchQueue.main.async { MainActor.assumeIsolated { self.onError(message) } }
+        queue.async { if !self.stopped { self.report(error) } }
     }
 }

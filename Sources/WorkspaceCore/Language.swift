@@ -1,4 +1,4 @@
-/// Language of the menus, sidebar and configuration warnings. English unless configured.
+/// Language of the menus, shelf, settings and warnings. English unless set.
 public enum Language: String, Sendable, CaseIterable {
     case en, zh
 

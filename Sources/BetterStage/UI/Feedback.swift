@@ -1,0 +1,381 @@
+import AppKit
+import Observation
+import QuartzCore
+import SwiftUI
+import WorkspaceCore
+
+// MARK: Toast
+
+@MainActor
+@Observable
+final class ToastModel {
+    var text = ""
+    var symbol: String?
+    var visible = false
+}
+
+private struct ToastView: View {
+    let toast: ToastModel
+
+    var body: some View {
+        HStack(spacing: 8) {
+            if let symbol = toast.symbol {
+                Image(systemName: symbol).font(.system(size: 13, weight: .semibold))
+            }
+            Text(toast.text).font(.system(size: 13, weight: .medium))
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 9)
+        .glassEffect(.regular, in: .capsule)
+        .opacity(toast.visible ? 1 : 0)
+        .offset(y: toast.visible ? 0 : 10)
+        .scaleEffect(toast.visible ? 1 : 0.96)
+        .animation(Motion.animation(Motion.drop), value: toast.visible)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+        .padding(.bottom, 6)
+    }
+}
+
+/// A short note at the top of the screen confirming what just happened.
+@MainActor
+final class ToastController {
+    private let toast = ToastModel()
+    private let panel = OverlayPanel(level: StageLevel.toast, interactive: false)
+    private var hideWork: DispatchWorkItem?
+
+    init() {
+        let host = NSHostingView(rootView: ToastView(toast: toast))
+        host.sizingOptions = []
+        panel.contentView = host
+    }
+
+    var windowNumber: Int { panel.windowNumber }
+
+    /// Shown above `bottom`, the lower edge of the visible frame in AX coordinates, clear of the
+    /// shelf and of whatever the user looks at near the top.
+    func show(_ text: String, symbol: String? = nil, centeredOn x: CGFloat, bottom: CGFloat, duration: TimeInterval = 1.9) {
+        hideWork?.cancel()
+        panel.place(CGRect(x: x - 360, y: bottom - 96, width: 720, height: 64))
+        let replacing = toast.visible
+        toast.text = text
+        toast.symbol = symbol
+        if !replacing {
+            panel.orderFrontRegardless()
+            toast.visible = true
+        }
+        let work = DispatchWorkItem { [weak self] in
+            self?.toast.visible = false
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+                if self?.toast.visible == false { self?.panel.orderOut(nil) }
+            }
+        }
+        hideWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + duration, execute: work)
+    }
+}
+
+// MARK: Drop zones
+
+@MainActor
+@Observable
+final class DropZonesModel {
+    var zone: DropZone = .swap
+    /// Tiles split cells; a deck can only swap.
+    var allowsSides = true
+}
+
+private struct DropZonesView: View {
+    let model: DropZonesModel
+
+    var body: some View {
+        GeometryReader { geometry in
+            let w = geometry.size.width, h = geometry.size.height
+            ZStack(alignment: .topLeading) {
+                if model.allowsSides {
+                    zone(.side(.left), tr("Left", "左侧"), CGRect(x: 0, y: h * 0.22, width: w * 0.22, height: h * 0.56))
+                    zone(.side(.right), tr("Right", "右侧"), CGRect(x: w * 0.78, y: h * 0.22, width: w * 0.22, height: h * 0.56))
+                    zone(.side(.up), tr("Top", "上方"), CGRect(x: w * 0.25, y: 0, width: w * 0.5, height: h * 0.22))
+                    zone(.side(.down), tr("Bottom", "下方"), CGRect(x: w * 0.25, y: h * 0.78, width: w * 0.5, height: h * 0.22))
+                    zone(.swap, tr("Swap", "交换"), CGRect(x: w * 0.25, y: h * 0.25, width: w * 0.5, height: h * 0.5))
+                } else {
+                    zone(.swap, tr("Swap", "交换"), CGRect(x: w * 0.1, y: h * 0.1, width: w * 0.8, height: h * 0.8))
+                }
+            }
+            .padding(8)
+        }
+        .animation(Motion.hover, value: model.zone)
+    }
+
+    private func zone(_ zone: DropZone, _ title: String, _ rect: CGRect) -> some View {
+        let on = model.zone == zone
+        return RoundedRectangle(cornerRadius: 14, style: .continuous)
+            .fill(Color.accentColor.opacity(on ? 0.5 : 0.14))
+            .overlay {
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(.white.opacity(on ? 0.95 : 0.6), style: StrokeStyle(lineWidth: on ? 2 : 1.4, dash: on ? [] : [7, 5]))
+            }
+            .overlay {
+                Text(title).font(.system(size: 15, weight: .bold)).foregroundStyle(.white).opacity(on ? 1 : 0.7)
+            }
+            .shadow(color: .black.opacity(on ? 0.25 : 0), radius: 10)
+            .frame(width: rect.width - 8, height: rect.height - 8)
+            .offset(x: rect.minX + 4, y: rect.minY + 4)
+    }
+}
+
+/// Five drop zones over the tiled window a dragged one is over: the sides split its cell, the
+/// middle swaps.
+@MainActor
+final class DropZonesController {
+    private let model = DropZonesModel()
+    private let panel = OverlayPanel(level: .floating, interactive: false)
+    private var shown: CGRect?
+
+    init() {
+        let host = NSHostingView(rootView: DropZonesView(model: model))
+        host.sizingOptions = []
+        panel.contentView = host
+    }
+
+    /// `frame` is the target window's cell in AX coordinates.
+    func show(over frame: CGRect, zone: DropZone, allowsSides: Bool) {
+        if model.zone != zone { model.zone = zone }
+        if model.allowsSides != allowsSides { model.allowsSides = allowsSides }
+        guard shown != frame else { return }
+        let first = shown == nil
+        shown = frame
+        panel.place(frame)
+        if first {
+            panel.alphaValue = 0
+            panel.orderFrontRegardless()
+            panel.fade(to: 1, duration: 0.15)
+        }
+    }
+
+    func hide() {
+        guard shown != nil else { return }
+        shown = nil
+        panel.fade(to: 0, duration: 0.12) { [weak self] in
+            if self?.shown == nil { self?.panel.orderOut(nil) }
+        }
+    }
+}
+
+// MARK: Split handle
+
+/// Sits in the gap between two tiled windows while the pointer is there: drag it to move the
+/// split line, double-click it to make both sides equal.
+@MainActor
+final class SplitHandleController {
+    private let panel = OverlayPanel(level: .floating)
+    private let view = SplitHandleView()
+    private(set) var split: BSPSplit?
+    private var hideWork: DispatchWorkItem?
+
+    var onDrag: (BSPSplit, CGPoint) -> Void = { _, _ in }
+    var onDragEnded: () -> Void = {}
+    var onDoubleClick: (BSPSplit) -> Void = { _ in }
+
+    init() {
+        panel.contentView = view
+        view.onDrag = { [weak self] point in
+            guard let self, let split = self.split else { return }
+            self.onDrag(split, point)
+        }
+        view.onDragEnded = { [weak self] in self?.onDragEnded() }
+        view.onDoubleClick = { [weak self] in
+            guard let self, let split = self.split else { return }
+            self.onDoubleClick(split)
+        }
+        view.onExit = { [weak self] in self?.hide(after: 0.25) }
+    }
+
+    var isDragging: Bool { view.dragging }
+
+    /// Shows the handle on a split line (AX coordinates).
+    func show(_ split: BSPSplit) {
+        hideWork?.cancel()
+        let previous = self.split
+        self.split = split
+        guard !view.dragging else { return }
+        let d = split.divider
+        let frame = split.axis == .horizontal
+            ? CGRect(x: d.midX - 7, y: d.minY, width: 14, height: d.height)
+            : CGRect(x: d.minX, y: d.midY - 7, width: d.width, height: 14)
+        panel.place(frame)
+        view.axis = split.axis
+        if previous == nil || !panel.isVisible {
+            panel.alphaValue = 0
+            panel.orderFrontRegardless()
+            panel.fade(to: 1, duration: 0.15)
+        }
+    }
+
+    /// Moves the handle along with a split line that is being dragged.
+    func follow(_ split: BSPSplit) {
+        self.split = split
+        let d = split.divider
+        panel.place(split.axis == .horizontal
+                    ? CGRect(x: d.midX - 7, y: d.minY, width: 14, height: d.height)
+                    : CGRect(x: d.minX, y: d.midY - 7, width: d.width, height: 14))
+    }
+
+    func hide(after delay: TimeInterval = 0) {
+        guard !view.dragging else { return }
+        hideWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, !self.view.dragging, self.split != nil else { return }
+            self.split = nil
+            self.panel.fade(to: 0, duration: 0.15) { [weak self] in
+                if self?.split == nil { self?.panel.orderOut(nil) }
+            }
+        }
+        hideWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+}
+
+private final class SplitHandleView: NSView {
+    var axis: SplitAxis = .horizontal { didSet { needsLayout = true; window?.invalidateCursorRects(for: self) } }
+    private let pill = CALayer()
+    private(set) var dragging = false
+    var onDrag: (CGPoint) -> Void = { _ in }
+    var onDragEnded: () -> Void = {}
+    var onDoubleClick: () -> Void = {}
+    var onExit: () -> Void = {}
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        pill.backgroundColor = NSColor.white.withAlphaComponent(0.92).cgColor
+        pill.shadowColor = NSColor.black.cgColor
+        pill.shadowOpacity = 0.35
+        pill.shadowRadius = 4
+        pill.shadowOffset = .zero
+        pill.actions = SpringAction.frameActions
+        layer?.addSublayer(pill)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func layout() {
+        super.layout()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        let long: CGFloat = dragging ? 64 : 44
+        pill.bounds = axis == .horizontal ? CGRect(x: 0, y: 0, width: 5, height: long) : CGRect(x: 0, y: 0, width: long, height: 5)
+        pill.cornerRadius = 2.5
+        pill.position = CGPoint(x: bounds.midX, y: bounds.midY)
+        CATransaction.commit()
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect, .cursorUpdate],
+                                       owner: self, userInfo: nil))
+    }
+
+    override func resetCursorRects() {
+        addCursorRect(bounds, cursor: axis == .horizontal ? .resizeLeftRight : .resizeUpDown)
+    }
+
+    override func cursorUpdate(with event: NSEvent) {
+        (axis == .horizontal ? NSCursor.resizeLeftRight : NSCursor.resizeUpDown).set()
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        if !dragging { onExit() }
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        if event.clickCount == 2 {
+            onDoubleClick()
+            return
+        }
+        dragging = true
+        needsLayout = true
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard dragging else { return }
+        onDrag(ScreenSpace.toAX(NSEvent.mouseLocation))
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        guard dragging else { return }
+        dragging = false
+        needsLayout = true
+        onDragEnded()
+    }
+}
+
+// MARK: Fly into a card
+
+/// A window dropped on the shelf shrinks into its new workspace's card.
+@MainActor
+final class FlyController {
+    private let panel = OverlayPanel(level: StageLevel.overlay, interactive: false)
+    private let root = CALayer()
+    private let hub: PreviewHub
+
+    init(hub: PreviewHub) {
+        self.hub = hub
+        let view = FlippedLayerView(root: root)
+        panel.contentView = view
+    }
+
+    var windowNumber: Int { panel.windowNumber }
+
+    /// All rectangles in AX coordinates.
+    func fly(_ id: WindowID, icon: CGImage?, from start: CGRect, to end: CGRect, screen: CGRect, completion: @escaping () -> Void) {
+        panel.place(screen)
+        panel.alphaValue = 1
+        panel.orderFrontRegardless()
+        let layer = CALayer()
+        let local = { (r: CGRect) in r.offsetBy(dx: -screen.minX, dy: -screen.minY) }
+        let from = local(start), to = local(end)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        root.frame = CGRect(origin: .zero, size: screen.size)
+        layer.frame = from
+        layer.cornerRadius = 14
+        layer.cornerCurve = .continuous
+        layer.masksToBounds = true
+        layer.contentsGravity = .resizeAspectFill
+        layer.backgroundColor = NSColor(calibratedWhite: 0.94, alpha: 1).cgColor
+        if hub.hasFrame(id) {
+            hub.attach(layer, to: id)
+        } else if let icon {
+            let iconLayer = CALayer()
+            iconLayer.contents = icon
+            iconLayer.contentsGravity = .resizeAspect
+            let side = min(from.width, from.height) * 0.3
+            iconLayer.frame = CGRect(x: (from.width - side) / 2, y: (from.height - side) / 2, width: side, height: side)
+            layer.addSublayer(iconLayer)
+        }
+        root.addSublayer(layer)
+        CATransaction.commit()
+
+        let duration = Motion.reduceMotion ? 0.15 : 0.42
+        CATransaction.begin()
+        CATransaction.setAnimationDuration(duration)
+        CATransaction.setAnimationTimingFunction(Motion.glideTiming)
+        CATransaction.setCompletionBlock { [weak self] in
+            MainActor.assumeIsolated {
+                self?.hub.detach(layer, from: id)
+                layer.removeFromSuperlayer()
+                if self?.root.sublayers?.isEmpty ?? true { self?.panel.orderOut(nil) }
+                completion()
+            }
+        }
+        layer.position = CGPoint(x: to.midX, y: to.midY)
+        layer.bounds = CGRect(origin: .zero, size: to.size)
+        layer.cornerRadius = 8
+        layer.opacity = 0.15
+        CATransaction.commit()
+    }
+}

@@ -35,48 +35,70 @@ public struct DisplayInfo: Equatable, Sendable {
     }
 }
 
-public enum StripPosition: String, Codable, Sendable, CaseIterable {
-    case left, right, top
+/// The key held to show the overview of every workspace, or none.
+public enum OverviewKey: String, Codable, Sendable, CaseIterable {
+    case option
+    case off
 }
 
-public struct StripSettings: Equatable, Sendable {
-    public var position: StripPosition
-    /// Width of a side strip, or height of a top strip, in points.
-    public var thickness: Double
-    /// The outer gap: spacing between the visible frame's edges, the strip and the window area.
+/// Everything about the screen that is not a window: the outer gap, the shelf of workspace
+/// previews and how previews are captured.
+public struct StageSettings: Equatable, Sendable {
+    /// Spacing between the visible frame's edges and the window area.
     public var gap: Double
+    /// The shelf stays on screen below the menu bar, and the window area starts below it.
+    /// Otherwise it only drops down on demand and takes no room.
+    public var shelfPinned: Bool
+    /// Height of the shelf, pinned or dropped down.
+    public var shelfHeight: Double
     public var showsWallpaper: Bool
-    /// Previews of other workspaces update continuously; when off they show the last still.
+    /// Previews of other workspaces update continuously while they are on screen; when off they
+    /// show the last still.
     public var livePreview: Bool
+    public var overviewKey: OverviewKey
+    /// Seconds ⌥ (overview) or ⌃⌥ (deck fan) must be held before either opens, so shortcuts
+    /// of other apps that start with those keys do not set them off.
+    public var holdDelay: Double
 
-    public init(position: StripPosition = .left, thickness: Double = 212, gap: Double = 12, showsWallpaper: Bool = true,
-                livePreview: Bool = true) {
-        self.position = position
-        self.thickness = thickness
+    public init(gap: Double = 12, shelfPinned: Bool = false, shelfHeight: Double = 150, showsWallpaper: Bool = true,
+                livePreview: Bool = true, overviewKey: OverviewKey = .option, holdDelay: Double = 1) {
         self.gap = gap
+        self.shelfPinned = shelfPinned
+        self.shelfHeight = shelfHeight
         self.showsWallpaper = showsWallpaper
         self.livePreview = livePreview
+        self.overviewKey = overviewKey
+        self.holdDelay = holdDelay
     }
 }
 
-public enum StripGeometry {
-    public static func stripFrame(visibleFrame v: CGRect, settings s: StripSettings) -> CGRect {
-        let t = s.thickness, g = s.gap
-        switch s.position {
-        case .right: return CGRect(x: v.maxX - t - g, y: v.minY + g, width: t, height: v.height - 2 * g)
-        case .left: return CGRect(x: v.minX + g, y: v.minY + g, width: t, height: v.height - 2 * g)
-        case .top: return CGRect(x: v.minX + g, y: v.minY + g, width: v.width - 2 * g, height: t)
-        }
+public enum StageGeometry {
+    /// Where the shelf appears: a band along the top of the visible frame, inside the outer gap.
+    public static func shelfFrame(visibleFrame v: CGRect, settings s: StageSettings) -> CGRect {
+        let g = s.gap
+        return CGRect(x: v.minX + g, y: v.minY + g, width: v.width - 2 * g, height: s.shelfHeight)
     }
 
-    /// The window area: what is left once the strip is reserved, with the outer gap on every side.
-    public static func availableFrame(visibleFrame v: CGRect, settings s: StripSettings) -> CGRect {
-        let g = s.gap, reserved = s.thickness + 2 * g
-        switch s.position {
-        case .right: return CGRect(x: v.minX + g, y: v.minY + g, width: v.width - reserved - g, height: v.height - 2 * g)
-        case .left: return CGRect(x: v.minX + reserved, y: v.minY + g, width: v.width - reserved - g, height: v.height - 2 * g)
-        case .top: return CGRect(x: v.minX + g, y: v.minY + reserved, width: v.width - 2 * g, height: v.height - reserved - g)
-        }
+    /// The window area: the visible frame inside the outer gap, below the shelf when it is pinned.
+    public static func availableFrame(visibleFrame v: CGRect, settings s: StageSettings) -> CGRect {
+        let g = s.gap, top = s.shelfPinned ? s.shelfHeight + g : 0
+        return CGRect(x: v.minX + g, y: v.minY + g + top, width: v.width - 2 * g, height: v.height - 2 * g - top)
+    }
+}
+
+/// What dropping a dragged tiled window onto another one does: trade places, or split the
+/// other one's cell and take the side the pointer is on.
+public enum DropZone: Equatable, Sendable {
+    case swap
+    case side(Direction)
+
+    /// The middle half of the target (in both directions) swaps; elsewhere the nearest edge wins.
+    public static func at(_ point: CGPoint, in rect: CGRect) -> DropZone {
+        guard rect.width > 0, rect.height > 0 else { return .swap }
+        let x = (point.x - rect.minX) / rect.width, y = (point.y - rect.minY) / rect.height
+        if (0.25...0.75).contains(x), (0.25...0.75).contains(y) { return .swap }
+        let distances: [(Direction, CGFloat)] = [(.left, x), (.right, 1 - x), (.up, y), (.down, 1 - y)]
+        return .side(distances.min { $0.1 < $1.1 }!.0)
     }
 }
 
@@ -90,14 +112,15 @@ public enum FrameMath {
     }
 
     /// Fits a frame that macOS or the user produced against the whole visible frame into the
-    /// area beside the strip.
+    /// window area.
     ///
     /// - Zoomed, filled and tiled windows (every edge on an edge or midline of the visible frame,
     ///   tile margins included) are mapped onto the same lines of the available area, so "fill"
-    ///   covers exactly the main area and halves stay halves.
-    /// - Frames already inside the available area are left alone. Elsewhere only the strip side
-    ///   is enforced: a window moved into the strip is shifted out, one resized into it is trimmed.
-    public static func fit(_ frame: CGRect, visible v: CGRect, available a: CGRect, position: StripPosition,
+    ///   covers exactly the window area and halves stay halves.
+    /// - Frames already inside the available area are left alone. Elsewhere only the top is
+    ///   enforced, where the shelf drops down: a window moved above it is shifted down, one resized
+    ///   into it is trimmed.
+    public static func fit(_ frame: CGRect, visible v: CGRect, available a: CGRect,
                            previous: CGRect? = nil, tolerance t: CGFloat = 24) -> CGRect {
         func snap(_ value: CGFloat, _ lines: [(CGFloat, CGFloat)]) -> CGFloat? {
             lines.first { abs($0.0 - value) <= t }?.1
@@ -115,21 +138,10 @@ public enum FrameMath {
         var r = frame
         r.size.width = min(r.width, a.width)
         r.size.height = min(r.height, a.height)
-        switch position {
-        case .left where frame.minX < a.minX:
-            let kept = min(frame.maxX, a.maxX) - a.minX
-            if resized, kept >= minimumTrim { r.size.width = kept }
-            r.origin.x = a.minX
-        case .right where frame.maxX > a.maxX:
-            let kept = a.maxX - max(frame.minX, a.minX)
-            if resized, kept >= minimumTrim { r.size.width = kept }
-            r.origin.x = a.maxX - r.width
-        case .top where frame.minY < a.minY:
+        if frame.minY < a.minY {
             let kept = min(frame.maxY, a.maxY) - a.minY
             if resized, kept >= minimumTrim { r.size.height = kept }
             r.origin.y = a.minY
-        default:
-            break
         }
         return r
     }

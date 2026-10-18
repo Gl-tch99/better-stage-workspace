@@ -38,6 +38,27 @@ extension BSPNode: Codable {
     }
 }
 
+/// A split line of a tree laid out in an area: the gap between the two sides of a split.
+public struct BSPSplit: Equatable, Sendable {
+    /// Addresses the split node: `false` picks the first child, `true` the second.
+    public let path: [Bool]
+    public let axis: SplitAxis
+    /// The first side's share of the length left after the gap.
+    public let ratio: Double
+    /// The cell the split divides.
+    public let frame: CGRect
+    /// The gap between the two sides, where its handle sits.
+    public let divider: CGRect
+
+    /// The ratio that puts the split line's middle at `point`, inside the allowed range.
+    public func ratio(at point: CGPoint, gap: CGFloat) -> Double {
+        let length = (axis == .horizontal ? frame.width : frame.height) - gap
+        guard length > 0 else { return ratio }
+        let offset = (axis == .horizontal ? point.x - frame.minX : point.y - frame.minY) - gap / 2
+        return min(max(Double(offset / length), BSPTree.ratioRange.lowerBound), BSPTree.ratioRange.upperBound)
+    }
+}
+
 /// The tiled windows of one workspace as a binary space partitioning tree.
 ///
 /// The tree stores structure and ratios only; frames are computed for whatever area the
@@ -87,6 +108,34 @@ public struct BSPTree: Equatable, Sendable, Codable {
         }
         self.root = Self.replacing(root, at: path[...], with: .split(axis, ratio: 0.5, .leaf(chosen), .leaf(id)))
         return chosen
+    }
+
+    /// Splits `target`'s cell in half and puts the window on the given side of it, as when it is
+    /// dropped on that edge of the target. Does nothing when the window is already in the tree.
+    public mutating func insert(_ id: WindowID, beside target: WindowID, on side: Direction) {
+        guard let root, !contains(id), let path = path(to: target) else { return }
+        let axis: SplitAxis = side == .left || side == .right ? .horizontal : .vertical
+        let first = side == .left || side == .up
+        let split = BSPNode.split(axis, ratio: 0.5, first ? .leaf(id) : .leaf(target), first ? .leaf(target) : .leaf(id))
+        self.root = Self.replacing(root, at: path[...], with: split)
+    }
+
+    /// Every split line, outermost first.
+    public func splits(in area: CGRect, gap: CGFloat) -> [BSPSplit] {
+        var result: [BSPSplit] = []
+        if let root { Self.collectSplits(root, in: area, gap: gap, path: [], into: &result) }
+        return result
+    }
+
+    /// Sets the ratio of the split at `path`, kept inside the allowed range.
+    @discardableResult
+    public mutating func setRatio(at path: [Bool], to ratio: Double) -> Bool {
+        guard let root, case .split(let axis, let current, let first, let second) = Self.node(root, at: path[...]),
+              Self.isSplit(root, at: path[...]) else { return false }
+        let updated = Self.clampRatio(ratio)
+        guard abs(updated - current) > 1e-9 else { return false }
+        self.root = Self.replacing(root, at: path[...], with: .split(axis, ratio: updated, first, second))
+        return true
     }
 
     /// Removes a window; its sibling takes over the parent's cell.
@@ -298,6 +347,24 @@ public struct BSPTree: Equatable, Sendable, Codable {
             r = step ? b : a
         }
         return r
+    }
+
+    /// Whether the path ends on a split node, not stopping early at a leaf.
+    private static func isSplit(_ node: BSPNode, at path: ArraySlice<Bool>) -> Bool {
+        guard case .split(_, _, let first, let second) = node else { return false }
+        guard let step = path.first else { return true }
+        return isSplit(step ? second : first, at: path.dropFirst())
+    }
+
+    private static func collectSplits(_ node: BSPNode, in r: CGRect, gap: CGFloat, path: [Bool], into result: inout [BSPSplit]) {
+        guard case .split(let axis, let ratio, let first, let second) = node else { return }
+        let (a, b) = divide(r, axis, ratio, gap)
+        let divider = axis == .horizontal
+            ? CGRect(x: a.maxX, y: r.minY, width: b.minX - a.maxX, height: r.height)
+            : CGRect(x: r.minX, y: a.maxY, width: r.width, height: b.minY - a.maxY)
+        result.append(BSPSplit(path: path, axis: axis, ratio: ratio, frame: r, divider: divider))
+        collectSplits(first, in: a, gap: gap, path: path + [false], into: &result)
+        collectSplits(second, in: b, gap: gap, path: path + [true], into: &result)
     }
 
     private static func leaves(_ node: BSPNode) -> [WindowID] {

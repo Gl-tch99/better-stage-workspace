@@ -22,7 +22,7 @@ struct WindowStackTests {
         #expect(stack.frames(in: area, gap: 8) == [w(1): area])
     }
 
-    @Test func cardsBehindPeekOutAboveTheFrontOne() {
+    @Test func everyCardBehindPeeksOutAboveTheFrontOne() {
         let stack = deck(3)
         #expect(stack.windows == [w(3), w(2), w(1)])
         #expect(stack.peeking == [w(2), w(1)])
@@ -32,11 +32,10 @@ struct WindowStackTests {
         #expect(stack.frames(in: area, gap: 8) == [w(1): front, w(2): front, w(3): front])
     }
 
-    @Test func atMostThreeCardsPeekAndTheRestAreCounted() {
+    @Test func noCardIsLeftOutOfTheBand() {
         let stack = deck(6)
-        #expect(stack.peeking == [w(5), w(4), w(3)])
-        #expect(stack.hiddenCount == 2)
-        #expect(stack.band(in: area)?.height == 3 * WindowStack.peekHeight)
+        #expect(stack.peeking == [w(5), w(4), w(3), w(2), w(1)])
+        #expect(stack.band(in: area)?.height == 5 * WindowStack.peekHeight)
     }
 
     @Test func flippingTurnsTheDeckRound() {

@@ -7,7 +7,7 @@ import WorkspaceCore
 
 /// End-to-end stack layout: a workspace in stack layout on the main display lays out real windows
 /// of the helper app, shown or parked the way the coordinator does it. Every window has to end up
-/// where the model says: the front card below the band, the cards behind it parked.
+/// where the model says: the front card filling the window area, the cards behind it parked.
 @MainActor
 @Suite("End to end: stack layout", .serialized,
        .enabled(if: ProcessInfo.processInfo.environment["BETTERSTAGE_E2E"] == "1", "set BETTERSTAGE_E2E=1 to run"))
@@ -78,9 +78,13 @@ final class StackE2ETests {
         try await open(3)
         try await reconcileAndSettle()
         #expect(windows.map { state.isVisible($0.id) } == [false, false, true])
-        // Below the band where the two cards behind peek out.
-        let band = try #require(state.stackBand(of: state.activeWorkspace[main.id]!))
-        #expect(windows[2].frame.map { $0.minY > band.frame.maxY } == true)
+        // The front card leaves room for the band where the two cards behind it peek out.
+        let front = try #require(state.placedFrame(of: windows[2].id))
+        let workspace = try #require(state.windows[windows[2].id]?.workspace)
+        let band = try #require(state.deckBand(of: workspace))
+        #expect(band.height == 2 * WindowStack.peekHeight)
+        #expect(front.minY > band.maxY)
+        #expect(windows[2].frame.map { PlacementCheck.matches($0, front) } == true)
 
         _ = state.perform(.focus(.up), now: Date())
         try await reconcileAndSettle()

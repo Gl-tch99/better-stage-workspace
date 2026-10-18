@@ -4,19 +4,25 @@ import SwiftUI
 import WorkspaceCore
 
 /// Composes a workspace preview from per-window layers placed at their logical frames, so
-/// parked windows are drawn where they belong rather than where they are stored.
+/// parked windows are drawn where they belong rather than where they are stored. Used at every
+/// size: shelf and menu bar cards and the overview.
 struct PreviewCanvas: NSViewRepresentable {
     let slots: [SlotModel]
     let hub: PreviewHub
     let wallpaper: CGImage?
     let icon: (pid_t) -> CGImage?
+    /// Corner radius of the windows, in the canvas' own points.
+    var windowCorner: CGFloat = 3
 
     func makeNSView(context: Context) -> PreviewCanvasView {
         PreviewCanvasView(hub: hub)
     }
 
     func updateNSView(_ view: PreviewCanvasView, context: Context) {
+        view.windowCorner = windowCorner
         view.setWallpaper(wallpaper)
+        // Read here so that a change of language updates the badges, which Core Animation draws.
+        _ = L10n.language
         view.update(slots: slots, icon: icon, animated: !context.transaction.disablesAnimations)
     }
 
@@ -34,10 +40,16 @@ final class PreviewCanvasView: NSView {
     private var icon: (pid_t) -> CGImage? = { _ in nil }
     private var wallpaper: CGImage?
 
-    /// Ease-out with a soft landing; matches the strip's SwiftUI spring closely enough.
+    var windowCorner: CGFloat = 3 {
+        didSet { if oldValue != windowCorner { slotLayers.values.forEach { $0.corner = windowCorner } } }
+    }
+
+    /// Ease-out with a soft landing, for what does not move: fades.
     static let timing = CAMediaTimingFunction(controlPoints: 0.2, 0.9, 0.25, 1)
 
-    init(hub: PreviewHub) {
+    /// `backdrop: false` leaves the canvas transparent around the windows, for the demo
+    /// desktop, which draw the wallpaper across the whole screen themselves.
+    init(hub: PreviewHub, backdrop drawsBackdrop: Bool = true) {
         self.hub = hub
         super.init(frame: .zero)
         let root = CALayer()
@@ -50,11 +62,13 @@ final class PreviewCanvasView: NSView {
         backdrop.contentsGravity = .resizeAspectFill
         backdrop.masksToBounds = true
         backdrop.backgroundColor = NSColor(calibratedWhite: 0.5, alpha: 0.25).cgColor
+        backdrop.isHidden = !drawsBackdrop
         root.addSublayer(backdrop)
 
         // Gentle vignette so light windows keep their edges on light wallpapers.
         shade.colors = [NSColor.black.withAlphaComponent(0.0).cgColor, NSColor.black.withAlphaComponent(0.18).cgColor]
         shade.locations = [0.55, 1]
+        shade.isHidden = !drawsBackdrop
         root.addSublayer(shade)
     }
 
@@ -92,7 +106,7 @@ final class PreviewCanvasView: NSView {
         let scale = window?.backingScaleFactor ?? 2
 
         CATransaction.begin()
-        CATransaction.setAnimationDuration(animated ? 0.32 : 0)
+        CATransaction.setAnimationDuration(animated ? 0.28 : 0)
         CATransaction.setAnimationTimingFunction(Self.timing)
         CATransaction.setDisableActions(!animated)
 
@@ -116,6 +130,7 @@ final class PreviewCanvasView: NSView {
                 layer.place(in: target)
             } else {
                 layer = SlotLayer()
+                layer.corner = windowCorner
                 layer.setContentsScale(scale)
                 slotLayers[slot.id] = layer
                 self.layer?.insertSublayer(layer, below: shade)
@@ -132,10 +147,16 @@ final class PreviewCanvasView: NSView {
                 layer.transform = CATransform3DIdentity
             }
             if layer.zPosition != CGFloat(z) { layer.zPosition = CGFloat(z) }
+            layer.setShade(slot.shade)
             layer.show(status: slot.status, hasFrame: hub.hasFrame(slot.id), icon: icon(slot.pid))
         }
         CATransaction.commit()
         slots = newSlots
+    }
+
+    /// Lets frames that arrived since the last update replace the icons standing in for them.
+    func refreshPlaceholders() {
+        for slot in slots { slotLayers[slot.id]?.show(status: slot.status, hasFrame: hub.hasFrame(slot.id), icon: icon(slot.pid)) }
     }
 
     func detachAll() {
@@ -153,14 +174,26 @@ final class PreviewCanvasView: NSView {
 /// One window inside a preview: live content, a fallback app icon and a status badge.
 private final class SlotLayer: CALayer {
     let content = CALayer()
+    private let shadeLayer = CALayer()
     private let iconLayer = CALayer()
     private let badge = CATextLayer()
     /// Last applied inputs; unchanged ones are skipped so refreshes create no needless animations.
     private var placedRect: CGRect?
-    private var shown: (status: CaptureStatus, hasFrame: Bool, icon: CGImage?)?
+    private var shown: (status: CaptureStatus, hasFrame: Bool, icon: CGImage?, language: Language)?
+
+    var corner: CGFloat = 3 {
+        didSet {
+            guard oldValue != corner else { return }
+            content.cornerRadius = corner
+            shadeLayer.cornerRadius = corner
+            shadowRadius = max(2.5, corner * 0.9)
+            updateShadowPath()
+        }
+    }
 
     override init() {
         super.init()
+        actions = SpringAction.frameActions.merging(["transform": SpringAction.pop]) { $1 }
         shadowColor = NSColor.black.cgColor
         shadowOpacity = 0.28
         shadowRadius = 2.5
@@ -169,15 +202,23 @@ private final class SlotLayer: CALayer {
         content.cornerRadius = 3
         content.cornerCurve = .continuous
         content.masksToBounds = true
-        content.contentsGravity = .resize
-        // Frames are captured at the slot's pixel size, so mipmaps would only cost GPU time per frame.
+        // A frame captured at another size than the window has now is cropped, never stretched.
+        content.contentsGravity = .resizeAspectFill
+        // Frames are captured near the slot's pixel size, so mipmaps would only cost GPU time per frame.
         content.minificationFilter = .linear
         // Live frames replace `contents` many times a second; never animate that.
-        content.actions = ["contents": NSNull()]
+        content.actions = SpringAction.frameActions.merging(["contents": NSNull()]) { $1 }
         content.backgroundColor = NSColor(calibratedWhite: 0.92, alpha: 0.9).cgColor
         addSublayer(content)
 
+        shadeLayer.backgroundColor = NSColor.black.cgColor
+        shadeLayer.cornerCurve = .continuous
+        shadeLayer.opacity = 0
+        shadeLayer.actions = SpringAction.frameActions
+        addSublayer(shadeLayer)
+
         iconLayer.contentsGravity = .resizeAspect
+        iconLayer.actions = SpringAction.frameActions
         addSublayer(iconLayer)
 
         badge.fontSize = 8
@@ -187,6 +228,7 @@ private final class SlotLayer: CALayer {
         badge.backgroundColor = NSColor.black.withAlphaComponent(0.55).cgColor
         badge.cornerRadius = 5
         badge.isHidden = true
+        badge.actions = SpringAction.frameActions
         addSublayer(badge)
     }
 
@@ -194,6 +236,10 @@ private final class SlotLayer: CALayer {
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
+
+    func setShade(_ value: Float) {
+        if shadeLayer.opacity != value { shadeLayer.opacity = value }
+    }
 
     func setContentsScale(_ scale: CGFloat) {
         contentsScale = scale
@@ -208,17 +254,23 @@ private final class SlotLayer: CALayer {
         bounds = CGRect(origin: .zero, size: rect.size)
         position = CGPoint(x: rect.midX, y: rect.midY)
         content.frame = bounds
-        shadowPath = CGPath(roundedRect: bounds, cornerWidth: 3, cornerHeight: 3, transform: nil)
-        let side = min(min(rect.width, rect.height) * 0.42, 30)
+        shadeLayer.frame = bounds
+        updateShadowPath()
+        let side = min(min(rect.width, rect.height) * 0.42, 64)
         iconLayer.frame = CGRect(x: (rect.width - side) / 2, y: (rect.height - side) / 2, width: side, height: side)
         let badgeWidth = min(rect.width - 6, 52)
         badge.frame = CGRect(x: (rect.width - badgeWidth) / 2, y: rect.height - 16, width: badgeWidth, height: 12)
         badge.isHidden = badge.string == nil || rect.width < 44 || rect.height < 30
     }
 
+    private func updateShadowPath() {
+        shadowPath = CGPath(roundedRect: bounds, cornerWidth: corner, cornerHeight: corner, transform: nil)
+    }
+
     func show(status: CaptureStatus, hasFrame: Bool, icon: CGImage?) {
-        if let shown, shown.status == status, shown.hasFrame == hasFrame, shown.icon === icon { return }
-        shown = (status, hasFrame, icon)
+        let language = L10n.language
+        if let shown, shown.status == status, shown.hasFrame == hasFrame, shown.icon === icon, shown.language == language { return }
+        shown = (status, hasFrame, icon, language)
         var text: String?
         var contentOpacity: Float = 1
         switch status {

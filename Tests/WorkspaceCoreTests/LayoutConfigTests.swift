@@ -13,19 +13,47 @@ private func bindings(_ result: ConfigLoadResult) -> [KeyCombo: Command] {
 
 @Suite("Layout configuration")
 struct LayoutConfigTests {
-    @Test func layoutGapsAndSidebarAreRead() throws {
+    @Test func layoutGapsAndShelfAreRead() throws {
         let result = try resolve("""
         {
-          "layout": { "default": "float" },
-          "workspaces": [ { "name": "代码", "layout": "bsp" }, { "name": "设计" } ],
+          "layout": { "default": "free" },
+          "workspaces": [ { "name": "代码", "layout": "tiles" }, { "name": "设计", "layout": "deck" }, { "name": "旧", "layout": "float" } ],
           "gaps": { "outer": 20, "inner": 4 },
-          "sidebar": { "position": "right", "size": 240, "showWallpaper": false }
+          "shelf": { "pinned": true, "height": 9999, "showWallpaper": false, "livePreview": false },
+          "overviewKey": "off",
+          "holdDelay": 0.5
         }
         """)
         #expect(result.warnings.isEmpty)
         #expect(result.config.layout == LayoutSettings(defaultMode: .float, innerGap: 4))
-        #expect(result.config.workspaces.map(\.layout) == [.bsp, nil])
-        #expect(result.config.strip == StripSettings(position: .right, thickness: 240, gap: 20, showsWallpaper: false))
+        #expect(result.config.workspaces.map(\.layout) == [.bsp, .stack, .float])
+        #expect(result.config.stage == StageSettings(gap: 20, shelfPinned: true, shelfHeight: 320, showsWallpaper: false,
+                                                     livePreview: false, overviewKey: .off, holdDelay: 0.5))
+    }
+
+    @Test func theShelfIsADropDownAndTheOverviewKeyIsOptionByDefault() throws {
+        let stage = try resolve("{}").config.stage
+        #expect(stage == StageSettings())
+        #expect(!stage.shelfPinned)
+        #expect(stage.overviewKey == .option)
+        #expect(try resolve(#"{ "overviewKey": "hyper" }"#).warnings.count == 1)
+    }
+
+    @Test func holdingWaitsASecondByDefaultAndTheDelayIsClamped() throws {
+        #expect(try resolve("{}").config.stage.holdDelay == 1)
+        #expect(try resolve(#"{ "holdDelay": 0 }"#).config.stage.holdDelay == ConfigLoader.holdDelayRange.lowerBound)
+        #expect(try resolve(#"{ "holdDelay": 60 }"#).config.stage.holdDelay == ConfigLoader.holdDelayRange.upperBound)
+    }
+
+    @Test func workspacesGetPaletteColorsUnlessTheyNameOne() throws {
+        let result = try resolve(##"{ "workspaces": [ {}, { "color": "#112233" }, { "color": "teal" } ] }"##)
+        let colors = result.config.workspaces.map(\.color)
+        #expect(colors[0] == StageColor.palette[0])
+        #expect(colors[1].hex == "#112233")
+        #expect(colors[2] == StageColor.palette[2])
+        #expect(result.warnings.count == 1)
+        let state = WorkspaceState(config: result.config, displays: [Fixtures.laptop])
+        #expect(state.workspaces[1].color.hex == "#112233")
     }
 
     @Test func gapsAreClampedAndUnknownLayoutsWarn() throws {
@@ -33,19 +61,19 @@ struct LayoutConfigTests {
         { "layout": { "default": "grid" }, "workspaces": [ { "layout": "tabs" } ], "gaps": { "outer": -5, "inner": 500 } }
         """)
         #expect(result.config.layout == LayoutSettings(defaultMode: .bsp, innerGap: 64))
-        #expect(result.config.strip.gap == 0)
+        #expect(result.config.stage.gap == 0)
         #expect(result.config.workspaces[0].layout == nil)
         #expect(result.warnings.count == 2)
     }
 
-    @Test func legacyStripStillWorksWithARenameHint() throws {
-        let legacy = try resolve(#"{ "strip": { "position": "top" } }"#)
-        #expect(legacy.config.strip.position == .top)
-        #expect(legacy.warnings.count == 1)
-
-        let both = try resolve(#"{ "strip": { "position": "top" }, "sidebar": { "position": "right" } }"#)
-        #expect(both.config.strip.position == .right)
-        #expect(both.warnings.count == 1)
+    @Test func theOldSidebarSettingsStillApplyToPreviews() throws {
+        let legacy = try resolve(#"{ "sidebar": { "position": "right", "size": 240, "showWallpaper": false, "livePreview": false } }"#)
+        #expect(legacy.warnings.isEmpty)
+        #expect(!legacy.config.stage.showsWallpaper)
+        #expect(!legacy.config.stage.livePreview)
+        #expect(try !resolve(#"{ "strip": { "livePreview": false } }"#).config.stage.livePreview)
+        // The shelf wins over the old names.
+        #expect(try resolve(#"{ "sidebar": { "livePreview": false }, "shelf": { "livePreview": true } }"#).config.stage.livePreview)
     }
 
     @Test func appRulesCanFollowAndFloatRulesAreRead() throws {
@@ -149,6 +177,7 @@ struct LayoutConfigTests {
         ("focus up", Command.focus(.up)), ("swap left", .swap(.left)), ("resize grow", .resize(.grow)),
         ("resize shrink", .resize(.shrink)), ("balance", .balance), ("rotate", .rotate),
         ("toggle-layout", .toggleLayout), ("toggle-float", .toggleFloat), ("layout stack", .setLayout(.stack)),
+        ("layout deck", .setLayout(.stack)), ("layout tiles", .setLayout(.bsp)), ("layout free", .setLayout(.float)),
     ])
     func tilingCommandsParse(text: String, expected: Command) throws {
         let result = try resolve(#"{ "hotkeys": { "cmd+alt+k": "\#(text)" } }"#)

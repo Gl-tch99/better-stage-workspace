@@ -23,15 +23,73 @@ public struct WindowID: Hashable, Comparable, Sendable, Codable, CustomStringCon
     }
 }
 
-/// How a workspace arranges its windows: binary space partitioning, a deck of cards with one
-/// window in front (stack), or free placement.
+/// How a workspace arranges its windows: tiles (binary space partitioning), a deck of cards with
+/// one window in front, or free placement. The raw values are the original config names.
 public enum LayoutMode: String, Codable, Sendable, CaseIterable {
     case bsp
     case stack
     case float
 
-    /// BSP and stack tile their windows; free layout does not.
+    /// Tiles and deck tile their windows; free layout does not.
     public var isTiling: Bool { self != .float }
+
+    /// The name in the stored settings.
+    public var configName: String {
+        switch self {
+        case .bsp: "tiles"
+        case .stack: "deck"
+        case .float: "free"
+        }
+    }
+
+    /// Reads "tiles", "deck" and "free", and the original "bsp", "stack" and "float".
+    public init?(configName text: String) {
+        switch text.trimmingCharacters(in: .whitespaces).lowercased() {
+        case "tiles", "bsp": self = .bsp
+        case "deck", "stack": self = .stack
+        case "free", "float": self = .float
+        default: return nil
+        }
+    }
+}
+
+/// An sRGB color, stored as "#RRGGBB".
+public struct StageColor: Hashable, Sendable {
+    public var red: Double
+    public var green: Double
+    public var blue: Double
+
+    public init(red: Double, green: Double, blue: Double) {
+        self.red = red
+        self.green = green
+        self.blue = blue
+    }
+
+    public init?(hex text: String) {
+        var digits = text.trimmingCharacters(in: .whitespaces)
+        if digits.hasPrefix("#") { digits.removeFirst() }
+        guard digits.count == 6, let value = UInt32(digits, radix: 16) else { return nil }
+        self.init(red: Double((value >> 16) & 0xFF) / 255, green: Double((value >> 8) & 0xFF) / 255,
+                  blue: Double(value & 0xFF) / 255)
+    }
+
+    public var hex: String {
+        let c = [red, green, blue].map { Int(($0 * 255).rounded()).clamped(to: 0...255) }
+        return String(format: "#%02X%02X%02X", c[0], c[1], c[2])
+    }
+
+    /// Workspace colors in order, used where the config sets none.
+    public static let palette: [StageColor] = ["#4A8DFF", "#E45A9B", "#EAA53A", "#34B27B", "#8F7CF7",
+                                             "#2BB5C8", "#F0614F", "#A3B33A", "#C46BE0"].compactMap { StageColor(hex: $0) }
+
+    /// The palette color of the workspace with this 1-based index.
+    public static func `default`(forIndex index: Int) -> StageColor {
+        palette[(max(index, 1) - 1) % palette.count]
+    }
+}
+
+extension Comparable {
+    func clamped(to range: ClosedRange<Self>) -> Self { min(max(self, range.lowerBound), range.upperBound) }
 }
 
 public enum Direction: String, Sendable, CaseIterable {
@@ -47,6 +105,7 @@ public struct Workspace: Equatable, Sendable, Identifiable {
     /// 1-based default index shown when the workspace has no name.
     public let index: Int
     public var name: String?
+    public internal(set) var color: StageColor
     public internal(set) var display: DisplayID?
     /// Most recently focused first; also the stacking order used for previews.
     public internal(set) var windowOrder: [WindowID] = []
@@ -57,6 +116,13 @@ public struct Workspace: Equatable, Sendable, Identifiable {
     public internal(set) var stack = WindowStack()
 
     public var label: String { name ?? String(index) }
+
+    public init(id: WorkspaceID, index: Int, name: String?, color: StageColor? = nil) {
+        self.id = id
+        self.index = index
+        self.name = name
+        self.color = color ?? .default(forIndex: index)
+    }
 }
 
 public struct WindowDescriptor: Equatable, Sendable {

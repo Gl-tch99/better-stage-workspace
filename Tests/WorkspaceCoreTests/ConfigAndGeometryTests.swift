@@ -42,8 +42,7 @@ struct ConfigTests {
         #expect(commands.contains(.switchTo(first)))
         #expect(commands.contains(.moveWindow(first)))
         #expect(commands.contains(.backAndForth))
-        #expect(result.config.strip.position == .left)
-        #expect(result.config.strip.gap == 12)
+        #expect(result.config.stage.gap == 12)
         #expect(result.config.layout == LayoutSettings(defaultMode: .bsp, innerGap: 8))
         #expect(result.config.previewFramesPerSecond == 8)
     }
@@ -85,40 +84,39 @@ struct HotkeyTests {
 struct GeometryTests {
     let visible = CGRect(x: 0, y: 30, width: 1600, height: 970)
 
-    @Test func rightStripReservesItsBand() {
-        let settings = StripSettings(position: .right, thickness: 200, gap: 8)
-        let strip = StripGeometry.stripFrame(visibleFrame: visible, settings: settings)
-        let available = StripGeometry.availableFrame(visibleFrame: visible, settings: settings)
-        #expect(strip == CGRect(x: 1392, y: 38, width: 200, height: 954))
-        #expect(available == CGRect(x: 8, y: 38, width: 1376, height: 954))
+    @Test func theWindowAreaIsTheVisibleFrameInsideTheGap() {
+        let settings = StageSettings(gap: 8)
+        #expect(StageGeometry.availableFrame(visibleFrame: visible, settings: settings) == CGRect(x: 8, y: 38, width: 1584, height: 954))
+        #expect(StageGeometry.shelfFrame(visibleFrame: visible, settings: settings) == CGRect(x: 8, y: 38, width: 1584, height: 150))
     }
 
-    @Test func topStripReservesItsBand() {
-        let settings = StripSettings(position: .top, thickness: 120, gap: 8)
-        let strip = StripGeometry.stripFrame(visibleFrame: visible, settings: settings)
-        let available = StripGeometry.availableFrame(visibleFrame: visible, settings: settings)
-        #expect(strip == CGRect(x: 8, y: 38, width: 1584, height: 120))
-        #expect(available == CGRect(x: 8, y: 166, width: 1584, height: 826))
+    @Test func aPinnedShelfReservesItsBand() {
+        let settings = StageSettings(gap: 8, shelfPinned: true, shelfHeight: 120)
+        #expect(StageGeometry.shelfFrame(visibleFrame: visible, settings: settings) == CGRect(x: 8, y: 38, width: 1584, height: 120))
+        #expect(StageGeometry.availableFrame(visibleFrame: visible, settings: settings) == CGRect(x: 8, y: 166, width: 1584, height: 826))
     }
 
-    @Test func leftStripReservesItsBand() {
-        let settings = StripSettings(position: .left, thickness: 200, gap: 8)
-        #expect(StripGeometry.stripFrame(visibleFrame: visible, settings: settings) == CGRect(x: 8, y: 38, width: 200, height: 954))
-        #expect(StripGeometry.availableFrame(visibleFrame: visible, settings: settings) == CGRect(x: 216, y: 38, width: 1376, height: 954))
-    }
-
-    @Test(arguments: [StripPosition.left, .right, .top])
-    func fillingTheVisibleFrameFillsTheAvailableArea(position: StripPosition) {
-        let settings = StripSettings(position: position, thickness: 200, gap: 8)
-        let available = StripGeometry.availableFrame(visibleFrame: visible, settings: settings)
-        #expect(FrameMath.fit(visible, visible: visible, available: available, position: position) == available)
+    @Test(arguments: [false, true])
+    func fillingTheVisibleFrameFillsTheAvailableArea(pinned: Bool) {
+        let settings = StageSettings(gap: 8, shelfPinned: pinned)
+        let available = StageGeometry.availableFrame(visibleFrame: visible, settings: settings)
+        #expect(FrameMath.fit(visible, visible: visible, available: available) == available)
         // macOS tiling with "tiled windows have margins" turned on.
-        #expect(FrameMath.fit(visible.insetBy(dx: 8, dy: 8), visible: visible, available: available, position: position) == available)
+        #expect(FrameMath.fit(visible.insetBy(dx: 8, dy: 8), visible: visible, available: available) == available)
+    }
+
+    @Test func dropZonesSwapInTheMiddleAndTakeTheNearestEdgeElsewhere() {
+        let cell = CGRect(x: 100, y: 100, width: 400, height: 200)
+        #expect(DropZone.at(CGPoint(x: 300, y: 200), in: cell) == .swap)
+        #expect(DropZone.at(CGPoint(x: 120, y: 200), in: cell) == .side(.left))
+        #expect(DropZone.at(CGPoint(x: 490, y: 150), in: cell) == .side(.right))
+        #expect(DropZone.at(CGPoint(x: 300, y: 105), in: cell) == .side(.up))
+        #expect(DropZone.at(CGPoint(x: 300, y: 295), in: cell) == .side(.down))
     }
 
     @Test func tiledHalvesAndQuartersMapOntoTheAvailableArea() {
         let available = CGRect(x: 216, y: 38, width: 1376, height: 954)
-        func fit(_ r: CGRect) -> CGRect { FrameMath.fit(r, visible: visible, available: available, position: .left) }
+        func fit(_ r: CGRect) -> CGRect { FrameMath.fit(r, visible: visible, available: available) }
         #expect(fit(CGRect(x: 0, y: 30, width: 800, height: 970)) == CGRect(x: 216, y: 38, width: 688, height: 954))
         #expect(fit(CGRect(x: 800, y: 30, width: 800, height: 970)) == CGRect(x: 904, y: 38, width: 688, height: 954))
         #expect(fit(CGRect(x: 0, y: 515, width: 800, height: 485)) == CGRect(x: 216, y: 515, width: 688, height: 477))

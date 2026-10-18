@@ -10,15 +10,8 @@ private func window(_ id: UInt32, pid: Int32 = 100, resizable: Bool = true,
 
 private func w(_ n: UInt32) -> WindowID { WindowID(n) }
 
-/// Window area of the laptop: visible (0, 30, 1600, 970) minus the 212 pt strip and 12 pt outer gaps.
+/// Window area of the laptop: its visible frame (224, 30, 1376, 970) inside the 12 pt outer gap.
 private let area = CGRect(x: 236, y: 42, width: 1352, height: 946)
-
-/// The front card's frame below a band of `peeking` card edges and the 8 pt inner gap.
-private func front(peeking: Int) -> CGRect {
-    guard peeking > 0 else { return area }
-    let top = area.minY + CGFloat(peeking) * WindowStack.peekHeight + 8
-    return CGRect(x: area.minX, y: top, width: area.width, height: area.maxY - top)
-}
 
 /// "代码" in stack layout, active on the laptop, with windows opened and focused in order.
 private func stacked(_ count: UInt32) throws -> WorkspaceState {
@@ -31,6 +24,13 @@ private func stacked(_ count: UInt32) throws -> WorkspaceState {
     return state
 }
 
+/// The front card's frame with `behind` cards peeking out above it.
+private func front(_ state: WorkspaceState, behind: Int) -> CGRect {
+    guard behind > 0 else { return area }
+    let top = area.minY + CGFloat(behind) * WindowStack.peekHeight + CGFloat(state.layout.innerGap)
+    return CGRect(x: area.minX, y: top, width: area.width, height: area.maxY - top)
+}
+
 private func deck(_ state: WorkspaceState) -> [WindowID] {
     state.workspace(state.id("代码"))?.stack.windows ?? []
 }
@@ -40,20 +40,20 @@ struct StackLayoutTests {
     @Test func aSingleWindowFillsTheArea() throws {
         let state = try stacked(1)
         #expect(state.placedFrame(of: w(1)) == area)
-        #expect(state.stackBand(of: state.id("代码")) == nil)
+        #expect(state.deck(of: state.id("代码")) == [w(1)])
     }
 
     @Test func newWindowsGoOnTopAndTheOthersWaitBehind() throws {
         let state = try stacked(3)
         #expect(deck(state) == [w(3), w(2), w(1)])
-        #expect(state.placedFrame(of: w(3)) == front(peeking: 2))
+        // The two cards behind peek out in a band above the front one.
+        #expect(state.placedFrame(of: w(3)) == front(state, behind: 2))
+        #expect(state.placedFrame(of: w(1)) == front(state, behind: 2))
+        #expect(state.deckBand(of: state.id("代码")) == CGRect(x: area.minX, y: area.minY, width: area.width, height: 2 * WindowStack.peekHeight))
         #expect(state.isVisible(w(3)))
         #expect(!state.isVisible(w(2)) && !state.isVisible(w(1)))
         #expect(state.isTiled(w(1)))
-        let band = try #require(state.stackBand(of: state.id("代码")))
-        #expect(band.frame == CGRect(x: area.minX, y: area.minY, width: area.width, height: 2 * WindowStack.peekHeight))
-        #expect(band.peeking == [w(2), w(1)])
-        #expect(band.hidden == 0)
+        #expect(state.deck(of: state.id("代码")) == [w(3), w(2), w(1)])
     }
 
     @Test func upAndDownFlipTheDeck() throws {
@@ -86,7 +86,7 @@ struct StackLayoutTests {
         #expect(state.isVisible(w(2)) && !state.isVisible(w(4)))
     }
 
-    @Test func clickingAPeekingCardBringsItToTheFront() throws {
+    @Test func pickingACardInTheFanBringsItToTheFront() throws {
         var state = try stacked(3)
         let transition = state.bringToFront(w(1))
         #expect(transition.focusWindow == w(1))
@@ -103,7 +103,7 @@ struct StackLayoutTests {
         _ = state.removeWindow(w(2), now: Fixtures.t0)
         #expect(state.focusedWindow == w(1))
         #expect(state.isVisible(w(1)))
-        #expect(state.placedFrame(of: w(1)) == front(peeking: 1))
+        #expect(state.placedFrame(of: w(1)) == front(state, behind: 1))
     }
 
     @Test func movingTheFrontCardAwayShowsTheNextOne() throws {
@@ -113,12 +113,13 @@ struct StackLayoutTests {
         #expect(state.isVisible(w(2)))
     }
 
-    @Test func manyCardsPeekThreeAndCountTheRest() throws {
-        let state = try stacked(6)
-        let band = try #require(state.stackBand(of: state.id("代码")))
-        #expect(band.peeking == [w(5), w(4), w(3)])
-        #expect(band.hidden == 2)
-        #expect(state.placedFrame(of: w(6)) == front(peeking: 3))
+    @Test func theDeckListsEveryCardFrontFirstAndOnlyInDeckLayout() throws {
+        var state = try stacked(6)
+        #expect(state.deck(of: state.id("代码")) == [w(6), w(5), w(4), w(3), w(2), w(1)])
+        #expect(state.placedFrame(of: w(6)) == front(state, behind: 5))
+        _ = state.perform(.setLayout(.bsp), now: Fixtures.t0)
+        #expect(state.deck(of: state.id("代码")).isEmpty)
+        #expect(state.deckBand(of: state.id("代码")) == nil)
     }
 
     @Test func onlyTheFrontCardIsDimmed() throws {

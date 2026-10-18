@@ -54,19 +54,6 @@ struct DimmingTests {
         #expect(try screens(extra: #""dimInactiveWindows": false,"#).windowsToDim().isEmpty)
         let config = try ConfigLoader.resolve(data: Data(#"{ "dimAmount": 2 }"#.utf8)).config
         #expect(config.dim == DimSettings(enabled: true, amount: 0.8))
-        #expect(try ConfigLoader.resolve(data: Data("{}".utf8)).config.dim == DimSettings(enabled: true, amount: 0.25))
-    }
-
-    @Test func theSwitchIsWrittenBackInPlace() throws {
-        let text = """
-        {
-          "dimInactiveWindows": true,
-          "theme": "dark"
-        }
-        """
-        let off = try #require(ConfigEditor.setting(dimInactiveWindows: false, in: text))
-        #expect(off == text.replacingOccurrences(of: "true", with: "false"))
-        let added = try #require(ConfigEditor.setting(dimInactiveWindows: false, in: #"{ "theme": "dark" }"#))
-        #expect(try !ConfigLoader.resolve(data: Data(added.utf8)).config.dim.enabled)
+        #expect(try ConfigLoader.resolve(data: Data("{}".utf8)).config.dim == DimSettings(enabled: true, amount: 0.18))
     }
 }

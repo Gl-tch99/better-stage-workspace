@@ -4,9 +4,10 @@ import Foundation
 
 /// Two side-by-side displays in AX (top-left origin) coordinates.
 enum Fixtures {
+    /// A wide Dock on the left: with the 12 pt outer gap the window area is (236, 42, 1352, 946).
     static let laptop = DisplayInfo(
         id: 1, name: "Built-in", frame: CGRect(x: 0, y: 0, width: 1600, height: 1000),
-        visibleFrame: CGRect(x: 0, y: 30, width: 1600, height: 970), isMain: true)
+        visibleFrame: CGRect(x: 224, y: 30, width: 1376, height: 970), isMain: true)
     static let external = DisplayInfo(
         id: 2, name: "Studio Display", frame: CGRect(x: 1600, y: 0, width: 2000, height: 1200),
         visibleFrame: CGRect(x: 1600, y: 30, width: 2000, height: 1170), isMain: false)

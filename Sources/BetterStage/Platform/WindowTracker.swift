@@ -86,6 +86,8 @@ final class WindowTracker {
         let sweep = Timer(timeInterval: 2, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.collectClosedWindows() }
         }
+        // Lets the system fold the wakeup into others.
+        sweep.tolerance = 0.5
         RunLoop.main.add(sweep, forMode: .common)
         sweepTimer = sweep
 

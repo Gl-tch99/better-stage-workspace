@@ -4,7 +4,6 @@ import AppKit
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private let demo: Bool
     private var coordinator: Coordinator?
-    private var statusMenu: StatusMenu?
     private var signalSources: [DispatchSourceSignal] = []
 
     init(demo: Bool) {
@@ -15,7 +14,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.setActivationPolicy(.accessory)
         let coordinator = Coordinator(demo: demo)
         self.coordinator = coordinator
-        statusMenu = StatusMenu(coordinator: coordinator)
         coordinator.start()
         installSignalHandlers()
     }

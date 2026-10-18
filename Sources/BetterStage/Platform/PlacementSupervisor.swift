@@ -86,6 +86,9 @@ final class PlacementSupervisor {
 
     func isPlacing(_ id: WindowID) -> Bool { running[id] != nil }
 
+    /// No placement is running or being checked for the window: it is where it will stay.
+    func isSettled(_ id: WindowID) -> Bool { running[id] == nil && episodes[id] == nil }
+
     /// Places windows whose target changed or went stale, then focuses. Unchanged ones are left
     /// alone: a check is already following them, or they are in place.
     func apply(_ requests: [Request], focus: WindowPlacer.Focus?, completion: (() -> Void)? = nil) {
