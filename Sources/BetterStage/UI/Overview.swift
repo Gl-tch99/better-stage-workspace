@@ -38,7 +38,7 @@ struct OverviewView: View {
                 title(selected, metrics: metrics)
                 ForEach(Array(model.cards.enumerated()), id: \.element.id) { offset, card in
                     OverviewCard(card: card, model: model, overview: overview, width: metrics.cardWidth,
-                                 isSelected: card.id == overview.selected, keySize: metrics.keySize)
+                                 isSelected: card.id == overview.selected, keySize: metrics.keySize, iconSize: metrics.iconSize)
                         .position(x: metrics.centerX(offset), y: metrics.rowTop + metrics.cardHeight / 2)
                         .opacity(overview.entered ? 1 : 0)
                         .offset(y: overview.entered || reduceMotion ? 0 : metrics.cardWidth * 0.16)
@@ -71,12 +71,14 @@ struct OverviewView: View {
                                               Color(red: 1, green: 0.96, blue: 0.88, opacity: 0.32)],
                                      startPoint: .top, endPoint: .bottom))
                 .blur(radius: 6)
+                .onGPU(margin: 18)
             // The floor where the light lands.
             Ellipse()
                 .fill(RadialGradient(colors: [tint.opacity(0.35), .clear], center: .center, startRadius: 0, endRadius: width * 0.42))
                 .frame(width: width * 0.95, height: metrics.cardWidth * 0.3)
-                .offset(y: height / 2 + metrics.thumbHeight * 0.45)
                 .blur(radius: 8)
+                .onGPU(margin: 24)
+                .offset(y: height / 2 + metrics.thumbHeight * 0.45)
         }
         .frame(width: width, height: height)
         .position(x: x, y: height / 2)
@@ -96,6 +98,8 @@ struct OverviewView: View {
         }
         .foregroundStyle(.white)
         .frame(width: metrics.size.width)
+        // The cross-fade between names is otherwise drawn by the CPU, on every frame.
+        .onGPU(margin: 0)
         .position(x: metrics.size.width / 2, y: metrics.size.height * 0.15)
         .allowsHitTesting(false)
     }
@@ -135,6 +139,7 @@ struct OverviewView: View {
         let thumbHeight: CGFloat
         let rowTop: CGFloat
         let keySize: CGFloat
+        let iconSize: CGFloat
 
         init(size: CGSize, count: Int, aspect: CGFloat) {
             self.size = size
@@ -144,9 +149,11 @@ struct OverviewView: View {
             thumbHeight = cardWidth / max(aspect, 0.3)
             rowTop = size.height * 0.37
             keySize = max(10, size.width * 0.0075)
+            iconSize = (keySize * 1.9).rounded()
         }
 
-        var cardHeight: CGFloat { thumbHeight + 10 + keySize * 2.2 }
+        /// Preview, name and the row of app icons.
+        var cardHeight: CGFloat { thumbHeight + 10 + keySize * 2.2 + 10 + iconSize }
 
         func centerX(_ i: Int) -> CGFloat {
             let total = CGFloat(count) * cardWidth + CGFloat(count - 1) * gap
@@ -162,6 +169,7 @@ private struct OverviewCard: View {
     let width: CGFloat
     let isSelected: Bool
     let keySize: CGFloat
+    let iconSize: CGFloat
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -193,6 +201,7 @@ private struct OverviewCard: View {
             }
             .foregroundStyle(.white)
             .frame(width: width)
+            AppIconRow(pids: card.appPIDs, icon: model.icon, size: iconSize, width: width)
         }
         .scaleEffect(isSelected ? 1.12 : 1)
         .offset(y: isSelected ? -width * 0.08 : 0)
@@ -211,6 +220,48 @@ private struct OverviewCard: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(card.label)
         .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
+    }
+}
+
+private extension View {
+    /// Drawn on the GPU in one pass. Drawn by the CPU, gradients, blurs and fades cost the main
+    /// thread on every frame of an animation, enough to drop frames. `margin` leaves room for a
+    /// blur, which would be cut off at the view's edges.
+    func onGPU(margin: CGFloat) -> some View {
+        padding(margin).drawingGroup().padding(-margin)
+    }
+}
+
+/// The apps with windows in a workspace, front first; those that do not fit are counted.
+private struct AppIconRow: View {
+    let pids: [pid_t]
+    let icon: (pid_t) -> CGImage?
+    let size: CGFloat
+    let width: CGFloat
+
+    var body: some View {
+        let spacing = (size * 0.2).rounded()
+        let fits = max(1, Int((width + spacing) / (size + spacing)))
+        let shown = pids.count > fits ? Array(pids.prefix(fits - 1)) : pids
+        HStack(spacing: spacing) {
+            ForEach(shown, id: \.self) { pid in
+                if let image = icon(pid) {
+                    Image(decorative: image, scale: 2)
+                        .resizable()
+                        .interpolation(.high)
+                        .frame(width: size, height: size)
+                }
+            }
+            if shown.count < pids.count {
+                Text("+\(pids.count - shown.count)")
+                    .font(.system(size: size * 0.42, weight: .semibold, design: .rounded))
+                    .foregroundStyle(.white.opacity(0.7))
+                    .frame(minWidth: size, minHeight: size)
+                    .background(.white.opacity(0.14), in: RoundedRectangle(cornerRadius: size * 0.24, style: .continuous))
+            }
+        }
+        // The row keeps its height when empty, so every preview stays on the same line.
+        .frame(width: width, height: size, alignment: .leading)
     }
 }
 

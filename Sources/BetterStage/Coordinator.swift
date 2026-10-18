@@ -876,9 +876,9 @@ final class Coordinator: WindowTrackerDelegate {
     func icon(for pid: pid_t) -> CGImage? {
         if let cached = iconCache[pid] { return cached }
         let image = demo?.icon(for: pid) ?? NSRunningApplication(processIdentifier: pid)?.icon
-        // Rendered once at the largest size a preview shows (30 pt at 2x), instead of keeping the
-        // full multi-resolution icon and converting it on every layer assignment.
-        let small = image.flatMap { Self.render($0, pixels: 64) }
+        // Rendered once at the largest size an icon row in the overview shows (about 48 pt at 2x),
+        // instead of keeping the full multi-resolution icon and converting it on every use.
+        let small = image.flatMap { Self.render($0, pixels: 96) }
         iconCache[pid] = small
         return small
     }

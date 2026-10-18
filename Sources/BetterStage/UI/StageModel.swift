@@ -29,6 +29,11 @@ struct WorkspaceCard: Identifiable, Equatable {
 
     var windowCount: Int { slots.count }
     var isEmpty: Bool { slots.isEmpty }
+    /// Apps with windows here, the one in front first, each once.
+    var appPIDs: [pid_t] {
+        var seen: Set<pid_t> = []
+        return slots.reversed().compactMap { seen.insert($0.pid).inserted ? $0.pid : nil }
+    }
 }
 
 /// Shared by every surface that shows workspaces. Changes only when membership, layout or the
