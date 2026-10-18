@@ -103,7 +103,7 @@ extension LayoutMode {
     }
 }
 
-/// The preview of one workspace at any width: wallpaper, windows at their frames, an empty hint.
+/// The preview of one workspace at any width: wallpaper and windows at their frames.
 struct WorkspaceThumb: View {
     let card: WorkspaceCard
     let model: StageModel
@@ -116,13 +116,6 @@ struct WorkspaceThumb: View {
         PreviewCanvas(slots: card.slots, hub: model.hub, wallpaper: model.wallpaper, icon: model.icon,
                       windowCorner: max(2, model.windowCorner * width / max(model.areaWidth, 1)))
             .frame(width: width, height: height)
-            .overlay {
-                if card.isEmpty {
-                    Text(tr("Empty", "空"))
-                        .font(.system(size: max(9, min(width * 0.07, 15)), weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.78))
-                }
-            }
             .clipShape(shape)
     }
 }
