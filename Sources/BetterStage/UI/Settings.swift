@@ -117,24 +117,54 @@ struct SettingsActions {
     var toggleLaunchAtLogin: () -> Void = {}
 }
 
-struct SettingsView: View {
+/// The tabs of the settings window, in toolbar order.
+enum SettingsPane: Int, CaseIterable {
+    case general, previews, workspaces, windows, shortcuts
+
+    var title: String {
+        switch self {
+        case .general: tr("General", "通用")
+        case .previews: tr("Previews", "预览")
+        case .workspaces: tr("Workspaces", "工作区")
+        case .windows: tr("Windows", "窗口")
+        case .shortcuts: tr("Shortcuts", "快捷键")
+        }
+    }
+
+    var identifier: NSToolbarItem.Identifier { .init("settings.\(self)") }
+
+    var symbol: String {
+        switch self {
+        case .general: "gearshape"
+        case .previews: "rectangle.on.rectangle"
+        case .workspaces: "square.grid.2x2"
+        case .windows: "macwindow"
+        case .shortcuts: "command"
+        }
+    }
+}
+
+/// One tab of the settings window. Every tab has the same size, so switching never resizes the window.
+private struct SettingsPaneView: View {
+    let pane: SettingsPane
     let model: SettingsModel
     let actions: SettingsActions
     let recorder: ShortcutRecorder
 
     var body: some View {
-        TabView {
-            GeneralPane(model: model, actions: actions)
-                .tabItem { Label(tr("General", "通用"), systemImage: "gearshape") }
-            WorkspacesPane(model: model, actions: actions)
-                .tabItem { Label(tr("Workspaces", "工作区"), systemImage: "square.grid.2x2") }
-            WindowsPane(model: model, actions: actions)
-                .tabItem { Label(tr("Windows", "窗口"), systemImage: "macwindow.on.rectangle") }
-            ShortcutsPane(model: model, actions: actions, recorder: recorder)
-                .tabItem { Label(tr("Shortcuts", "快捷键"), systemImage: "command") }
+        Group {
+            switch pane {
+            case .general: GeneralPane(model: model, actions: actions)
+            case .previews: PreviewsPane(model: model, actions: actions)
+            case .workspaces: WorkspacesPane(model: model, actions: actions)
+            case .windows: WindowsPane(model: model, actions: actions)
+            case .shortcuts: ShortcutsPane(model: model, actions: actions, recorder: recorder)
+            }
         }
-        .frame(width: 640, height: 520)
+        .frame(width: Self.size.width, height: Self.size.height)
     }
+
+    static let size = CGSize(width: 600, height: 500)
 }
 
 private struct GeneralPane: View {
@@ -161,54 +191,64 @@ private struct GeneralPane: View {
                     Text(tr("Dark", "深色")).tag(Theme.dark)
                     Text(tr("Light", "浅色")).tag(Theme.light)
                 }
-                if !model.isDemo {
+            }
+            if !model.isDemo {
+                Section {
                     Toggle(tr("Launch at login", "登录时启动"), isOn: Binding(get: { model.launchAtLogin }, set: { _ in actions.toggleLaunchAtLogin() }))
                         .disabled(!LoginItem.isAvailable)
                 }
             }
-            Section(tr("Seeing your workspaces", "查看工作区")) {
+        }
+        .formStyle(.grouped)
+    }
+}
+
+/// The overview, the shelf and what their previews show.
+private struct PreviewsPane: View {
+    let model: SettingsModel
+    let actions: SettingsActions
+
+    var body: some View {
+        Form {
+            Section(tr("Overview", "总览")) {
                 Toggle(isOn: binding(model.overviewOn) { on in actions.update { $0.overviewKey = (on ? OverviewKey.option : .off).rawValue } }) {
                     Text(tr("Hold ⌥ to see every workspace", "按住 ⌥ 显示所有工作区"))
                     Text(tr("A quick ⌥1–⌥9 still switches directly", "快速按 ⌥1–⌥9 仍然直接切换"))
                 }
                 LabeledContent {
-                    CommitSlider(value: model.holdDelay, range: ConfigLoader.holdDelayRange, step: 0.1) { delay in
-                        actions.update { $0.holdDelay = (delay * 10).rounded() / 10 }
+                    CommitSlider(value: model.holdDelay, range: ConfigLoader.holdDelayRange, step: 0.1,
+                                 format: { tr(String(format: "%.1f s", $0), String(format: "%.1f 秒", $0)) }) { delay in
+                        actions.update { $0.holdDelay = delay }
                     }
                 } label: {
                     Text(tr("Hold delay", "按住延迟"))
-                    Text(tr("Seconds ⌥ or ⌃⌥ is held before the overview or the deck fan opens",
-                            "按住 ⌥ 或 ⌃⌥ 多少秒后显示总览或展开牌组"))
+                    Text(tr("Also how long ⌃⌥ is held before the deck fans out", "按住 ⌃⌥ 展开牌组也用这个时间"))
                 }
+            }
+            Section(tr("Shelf", "预览架")) {
                 Toggle(isOn: binding(model.shelfPinned) { on in actions.update { $0.shelf[orNew: .init()].pinned = on } }) {
                     Text(tr("Keep the shelf on screen", "固定显示预览架"))
                     Text(tr("The shelf stays below the menu bar and windows start below it", "预览架常驻在菜单栏下方，窗口从它下面开始"))
                 }
-                LabeledContent(tr("Shelf height", "预览架高度")) {
-                    CommitSlider(value: model.shelfHeight, range: ConfigLoader.shelfHeightRange, step: 1) { height in
-                        actions.update { $0.shelf[orNew: .init()].height = height.rounded() }
+                LabeledContent(tr("Height", "高度")) {
+                    CommitSlider(value: model.shelfHeight, range: ConfigLoader.shelfHeightRange, step: 1,
+                                 format: { "\(Int($0)) pt" }) { height in
+                        actions.update { $0.shelf[orNew: .init()].height = height }
                     }
                 }
+            }
+            Section(tr("Pictures", "画面")) {
                 Toggle(tr("Show the desktop picture in previews", "预览里显示桌面壁纸"),
                        isOn: binding(model.showsWallpaper) { on in actions.update { $0.shelf[orNew: .init()].showWallpaper = on } })
                 Toggle(tr("Live previews of other workspaces", "实时预览其他工作区"),
                        isOn: binding(model.livePreview) { on in actions.update { $0.shelf[orNew: .init()].livePreview = on } })
-                LabeledContent(tr("Preview frames per second", "预览每秒帧数")) {
-                    CommitSlider(value: model.previewFPS, range: ConfigLoader.previewRateRange, step: 1) { fps in
-                        actions.update { $0.previewFPS = fps.rounded() }
+                LabeledContent(tr("Frame rate", "帧率")) {
+                    CommitSlider(value: model.previewFPS, range: ConfigLoader.previewRateRange, step: 1,
+                                 format: { "\(Int($0)) fps" }) { fps in
+                        actions.update { $0.previewFPS = fps }
                     }
                 }
                 .disabled(!model.livePreview)
-            }
-            Section(tr("Focus", "专注")) {
-                Toggle(tr("Dim other apps' windows", "调暗其他 App 的窗口"),
-                       isOn: binding(model.dimEnabled) { on in actions.update { $0.dimInactiveWindows = on } })
-                LabeledContent(tr("Dimming", "调暗程度")) {
-                    CommitSlider(value: model.dimAmount, range: ConfigLoader.dimRange, step: 0.01) { amount in
-                        actions.update { $0.dimAmount = (amount * 100).rounded() / 100 }
-                    }
-                }
-                .disabled(!model.dimEnabled)
             }
         }
         .formStyle(.grouped)
@@ -230,24 +270,33 @@ private struct WorkspacesPane: View {
                     }
                 }
             } header: {
-                Text(tr("Drop apps from the Dock or Finder on a workspace: their new windows open there.",
-                        "把 Dock 或访达里的 App 拖到工作区上，它的新窗口就会打开到那里。"))
+                Text(tr("Drop apps from the Dock or Finder on a workspace, or click +: their new windows open there.",
+                        "把 Dock 或访达里的 App 拖到工作区上（或点 +），它的新窗口就会打开到那里。"))
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .textCase(nil)
             } footer: {
                 HStack {
-                    Button(tr("Add Workspace", "添加工作区")) {
+                    Text(tr("Right-click an app to have it follow its new windows.", "右键点按 App，可以让它在新窗口打开时跟过去。"))
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button {
+                        actions.writeWorkspaces(Array(model.workspaces.dropLast()))
+                    } label: {
+                        Image(systemName: "minus").frame(width: 14, height: 14)
+                    }
+                    .help(tr("Remove the last workspace", "移除最后一个工作区"))
+                    .disabled(model.workspaces.count <= 1)
+                    Button {
                         var rows = model.workspaces
                         let index = rows.count + 1
                         rows.append(.init(index: index, name: "", layout: nil, color: .default(forIndex: index), apps: []))
                         actions.writeWorkspaces(rows)
+                    } label: {
+                        Image(systemName: "plus").frame(width: 14, height: 14)
                     }
-                    Button(tr("Remove Last", "移除最后一个")) {
-                        actions.writeWorkspaces(Array(model.workspaces.dropLast()))
-                    }
-                    .disabled(model.workspaces.count <= 1)
-                    Spacer()
+                    .help(tr("Add a workspace", "添加工作区"))
                 }
             }
         }
@@ -261,75 +310,82 @@ private struct WorkspaceRowView: View {
     let commit: (SettingsModel.WorkspaceRow) -> Void
     @State private var name = ""
     @State private var targeted = false
+    @FocusState private var editing: Bool
 
+    /// One line: color, name, the apps whose new windows open here, ⌥N and the layout. Apps
+    /// dropped anywhere on the line are added.
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 10) {
-                ColorPicker("", selection: Binding(get: { row.color.color }, set: { color in
-                    guard let rgb = NSColor(color).usingColorSpace(.sRGB) else { return }
-                    var updated = row
-                    updated.color = StageColor(red: rgb.redComponent, green: rgb.greenComponent, blue: rgb.blueComponent)
-                    commit(updated)
-                }), supportsOpacity: false)
+        HStack(spacing: 10) {
+            ColorPicker("", selection: Binding(get: { row.color.color }, set: { color in
+                guard let rgb = NSColor(color).usingColorSpace(.sRGB) else { return }
+                var updated = row
+                updated.color = StageColor(red: rgb.redComponent, green: rgb.greenComponent, blue: rgb.blueComponent)
+                commit(updated)
+            }), supportsOpacity: false)
+            .labelsHidden()
+            .controlSize(.small)
+            TextField("", text: $name, prompt: Text(tr("Workspace \(row.index)", "工作区 \(row.index)")))
                 .labelsHidden()
-                .frame(width: 28)
-                Text("⌥\(row.index)").font(.system(.body, design: .rounded).weight(.semibold)).foregroundStyle(.secondary)
-                TextField(tr("Workspace \(row.index)", "工作区 \(row.index)"), text: $name)
-                    .textFieldStyle(.roundedBorder)
-                    .onSubmit { save() }
-                    .onChange(of: row.name) { _, value in name = value }
-                Picker("", selection: Binding(get: { row.layout ?? defaultLayout }, set: { mode in
-                    var updated = row
-                    updated.layout = mode
-                    commit(updated)
-                })) {
-                    ForEach(LayoutMode.allCases, id: \.self) { Text($0.title).tag($0) }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .frame(width: 180)
-            }
-            HStack(spacing: 6) {
-                ForEach(row.apps) { app in
-                    AppChip(app: app) { follow in
-                        var updated = row
-                        if let i = updated.apps.firstIndex(of: app) { updated.apps[i].follow = follow }
-                        commit(updated)
-                    } remove: {
-                        var updated = row
-                        updated.apps.removeAll { $0 == app }
-                        commit(updated)
+                .textFieldStyle(.roundedBorder)
+                .frame(width: 130)
+                .focused($editing)
+                .onSubmit { save() }
+                .onChange(of: editing) { _, now in if !now { save() } }
+                .onChange(of: row.name) { _, value in name = value }
+            ScrollView(.horizontal) {
+                HStack(spacing: 4) {
+                    ForEach(row.apps) { app in
+                        AppChip(app: app) { follow in
+                            var updated = row
+                            if let i = updated.apps.firstIndex(of: app) { updated.apps[i].follow = follow }
+                            commit(updated)
+                        } remove: {
+                            var updated = row
+                            updated.apps.removeAll { $0 == app }
+                            commit(updated)
+                        }
                     }
+                    Button {
+                        pickApp()
+                    } label: {
+                        Image(systemName: "plus.circle")
+                            .font(.system(size: 15))
+                            .frame(width: 22, height: 22)
+                    }
+                    .buttonStyle(.borderless)
+                    .foregroundStyle(.secondary)
+                    .help(tr("Add an app whose new windows open here", "添加 App，它的新窗口会打开到这里"))
                 }
-                if row.apps.isEmpty {
-                    Text(tr("Drop apps here", "把 App 拖到这里"))
-                        .font(.callout)
-                        .foregroundStyle(.tertiary)
-                }
-                Spacer(minLength: 0)
-                Button {
-                    pickApp()
-                } label: {
-                    Image(systemName: "plus")
-                }
-                .buttonStyle(.borderless)
-                .help(tr("Add an app", "添加 App"))
             }
-            .padding(8)
-            .frame(minHeight: 40)
-            .background {
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(targeted ? Color.accentColor : Color.secondary.opacity(0.35),
-                                  style: StrokeStyle(lineWidth: targeted ? 2 : 1, dash: targeted ? [] : [5, 4]))
-                    .background(targeted ? Color.accentColor.opacity(0.1) : .clear, in: RoundedRectangle(cornerRadius: 10))
+            .scrollIndicators(.never)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            Text("⌥\(row.index)")
+                .font(.system(.callout, design: .rounded).weight(.medium))
+                .foregroundStyle(.secondary)
+            Picker("", selection: Binding(get: { row.layout ?? defaultLayout }, set: { mode in
+                var updated = row
+                updated.layout = mode
+                commit(updated)
+            })) {
+                ForEach(LayoutMode.allCases, id: \.self) { Text($0.title).tag($0) }
             }
-            .dropDestination(for: URL.self) { urls, _ in
-                add(urls)
-                return true
-            } isTargeted: { targeted = $0 }
-            .animation(Motion.hover, value: targeted)
+            .labelsHidden()
+            .fixedSize()
         }
         .padding(.vertical, 4)
+        .padding(.horizontal, 6)
+        .background {
+            let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+            shape.fill(Color.accentColor.opacity(0.12))
+                .overlay(shape.strokeBorder(Color.accentColor, lineWidth: 1.5))
+                .opacity(targeted ? 1 : 0)
+        }
+        .padding(.horizontal, -6)
+        .dropDestination(for: URL.self) { urls, _ in
+            add(urls)
+            return true
+        } isTargeted: { targeted = $0 }
+        .animation(Motion.hover, value: targeted)
         .onAppear { name = row.name }
     }
 
@@ -367,16 +423,27 @@ private func bundleIDs(_ urls: [URL]) -> [String] {
     urls.compactMap { Bundle(url: $0)?.bundleIdentifier }
 }
 
+/// Names and icons of apps by bundle ID, looked up in Launch Services once instead of on every redraw.
 @MainActor
-private func appName(_ bundleID: String) -> String {
-    NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID)
-        .map { FileManager.default.displayName(atPath: $0.path).replacingOccurrences(of: ".app", with: "") } ?? bundleID
-}
+private enum AppInfo {
+    private static var names: [String: String] = [:]
+    private static var icons: [String: NSImage] = [:]
 
-@MainActor
-private func appIcon(_ bundleID: String) -> NSImage {
-    NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID).map { NSWorkspace.shared.icon(forFile: $0.path) }
-        ?? NSImage(systemSymbolName: "app", accessibilityDescription: nil)!
+    static func name(_ bundleID: String) -> String {
+        if let name = names[bundleID] { return name }
+        let name = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID)
+            .map { FileManager.default.displayName(atPath: $0.path).replacingOccurrences(of: ".app", with: "") } ?? bundleID
+        names[bundleID] = name
+        return name
+    }
+
+    static func icon(_ bundleID: String) -> NSImage {
+        if let icon = icons[bundleID] { return icon }
+        let icon = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID).map { NSWorkspace.shared.icon(forFile: $0.path) }
+            ?? NSImage(systemSymbolName: "app", accessibilityDescription: nil)!
+        icons[bundleID] = icon
+        return icon
+    }
 }
 
 private struct AppChip: View {
@@ -386,14 +453,14 @@ private struct AppChip: View {
 
     var body: some View {
         HStack(spacing: 4) {
-            Image(nsImage: appIcon(app.bundleID))
+            Image(nsImage: AppInfo.icon(app.bundleID))
                 .resizable()
                 .frame(width: 22, height: 22)
             if app.follow {
                 Image(systemName: "arrow.turn.down.right").font(.system(size: 9, weight: .bold)).foregroundStyle(.secondary)
             }
         }
-        .help(appName(app.bundleID)
+        .help(AppInfo.name(app.bundleID)
               + (app.follow ? tr(" — follows its new windows", "，新窗口打开时跟过去") : ""))
         .contextMenu {
             Toggle(tr("Follow New Windows", "新窗口打开时跟过去"), isOn: Binding(get: { app.follow }, set: setFollow))
@@ -408,21 +475,32 @@ private struct WindowsPane: View {
 
     var body: some View {
         Form {
-            Section {
+            Section(tr("Layout", "布局")) {
                 Picker(tr("Layout of new workspaces", "工作区默认布局"),
                        selection: binding(model.defaultLayout) { mode in actions.update { $0.layout[orNew: .init()].defaultMode = mode.configName } }) {
                     ForEach(LayoutMode.allCases, id: \.self) { Text($0.title).tag($0) }
                 }
                 LabeledContent(tr("Margin around windows", "窗口外边距")) {
-                    CommitSlider(value: model.outerGap, range: ConfigLoader.gapRange, step: 1) { gap in
-                        actions.update { $0.gaps[orNew: .init()].outer = gap.rounded() }
+                    CommitSlider(value: model.outerGap, range: ConfigLoader.gapRange, step: 1, format: { "\(Int($0)) pt" }) { gap in
+                        actions.update { $0.gaps[orNew: .init()].outer = gap }
                     }
                 }
                 LabeledContent(tr("Gap between tiles", "平铺窗口间距")) {
-                    CommitSlider(value: model.innerGap, range: ConfigLoader.gapRange, step: 1) { gap in
-                        actions.update { $0.gaps[orNew: .init()].inner = gap.rounded() }
+                    CommitSlider(value: model.innerGap, range: ConfigLoader.gapRange, step: 1, format: { "\(Int($0)) pt" }) { gap in
+                        actions.update { $0.gaps[orNew: .init()].inner = gap }
                     }
                 }
+            }
+            Section(tr("Focus", "专注")) {
+                Toggle(tr("Dim other apps' windows", "调暗其他 App 的窗口"),
+                       isOn: binding(model.dimEnabled) { on in actions.update { $0.dimInactiveWindows = on } })
+                LabeledContent(tr("Dimming", "调暗程度")) {
+                    CommitSlider(value: model.dimAmount, range: ConfigLoader.dimRange, step: 0.01,
+                                 format: { "\(Int(($0 * 100).rounded()))%" }) { amount in
+                        actions.update { $0.dimAmount = amount }
+                    }
+                }
+                .disabled(!model.dimEnabled)
             }
             Section {
                 if model.floatRules.isEmpty {
@@ -443,8 +521,11 @@ private struct WindowsPane: View {
                 Text(tr("Always float", "始终浮动"))
             } footer: {
                 HStack {
-                    Button(tr("Add App…", "添加 App…")) { add(pickApps()) }
+                    Text(tr("Windows that cannot be resized float on their own.", "无法调整大小的窗口会自动浮动。"))
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
                     Spacer()
+                    Button(tr("Add App…", "添加 App…")) { add(pickApps()) }
                 }
             }
             .dropDestination(for: URL.self) { urls, _ in
@@ -468,23 +549,31 @@ private struct FloatRuleView: View {
     let commit: (SettingsModel.FloatRow) -> Void
     let remove: () -> Void
     @State private var title = ""
+    @FocusState private var editing: Bool
 
     var body: some View {
         HStack(spacing: 8) {
-            Image(nsImage: appIcon(rule.bundleID))
+            Image(nsImage: AppInfo.icon(rule.bundleID))
                 .resizable()
                 .frame(width: 20, height: 20)
-            Text(appName(rule.bundleID))
+            Text(AppInfo.name(rule.bundleID))
                 .help(rule.bundleID)
             Spacer()
-            TextField(tr("Any window title", "任意窗口标题"), text: $title)
+            TextField("", text: $title, prompt: Text(tr("Any window title", "任意窗口标题")))
+                .labelsHidden()
                 .textFieldStyle(.roundedBorder)
                 .frame(width: 200)
                 .help(tr("Only windows whose title contains this text float", "只有标题包含这段文字的窗口才浮动"))
+                .focused($editing)
                 .onSubmit { save() }
+                .onChange(of: editing) { _, now in if !now { save() } }
                 .onChange(of: rule.title) { _, value in title = value ?? "" }
-            Button(tr("Remove", "移除"), action: remove)
-                .buttonStyle(.borderless)
+            Button(action: remove) {
+                Image(systemName: "minus.circle.fill")
+            }
+            .buttonStyle(.borderless)
+            .foregroundStyle(.secondary)
+            .help(tr("Remove", "移除"))
         }
         .onAppear { title = rule.title ?? "" }
     }
@@ -503,15 +592,6 @@ private struct ShortcutsPane: View {
 
     var body: some View {
         Form {
-            ForEach(model.hotkeySections) { section in
-                Section(section.title) {
-                    ForEach(section.rows) { row in
-                        LabeledContent(row.action) {
-                            ShortcutField(row: row, recorder: recorder, set: actions.setShortcuts)
-                        }
-                    }
-                }
-            }
             Section {
                 HStack {
                     Text(tr("Click a shortcut to change it, or + to add one. Esc cancels.",
@@ -519,6 +599,15 @@ private struct ShortcutsPane: View {
                         .foregroundStyle(.secondary)
                     Spacer()
                     Button(tr("Restore Defaults", "恢复默认"), action: actions.resetShortcuts)
+                }
+            }
+            ForEach(model.hotkeySections) { section in
+                Section(section.title) {
+                    ForEach(section.rows) { row in
+                        LabeledContent(row.action) {
+                            ShortcutField(row: row, recorder: recorder, set: actions.setShortcuts)
+                        }
+                    }
                 }
             }
         }
@@ -655,34 +744,123 @@ final class ShortcutRecorder {
     }
 }
 
-/// A slider that writes once the knob is let go, not on every step.
+/// A slider that writes once the knob is let go, not on every step. It glides without tick marks
+/// and snaps the value to `step`.
 private struct CommitSlider: View {
     let value: Double
     let range: ClosedRange<Double>
     let step: Double
+    let format: (Double) -> String
     let commit: (Double) -> Void
     @State private var current: Double?
 
     var body: some View {
-        HStack {
-            Slider(value: Binding(get: { current ?? value }, set: { current = $0 }), in: range, step: step) { editing in
-                if !editing, let current { commit(current) }
+        HStack(spacing: 10) {
+            Slider(value: Binding(get: { current ?? value }, set: { current = snapped($0) }), in: range) { editing in
+                if !editing, let current, current != value { commit(current) }
             }
-            .frame(width: 200)
+            .frame(width: 180)
             Text(format(current ?? value))
                 .monospacedDigit()
                 .foregroundStyle(.secondary)
-                .frame(width: 40, alignment: .trailing)
+                .frame(width: 52, alignment: .trailing)
         }
         .onChange(of: value) { _, _ in current = nil }
     }
 
-    private func format(_ v: Double) -> String { step < 1 ? String(format: "%.2f", v) : String(Int(v)) }
+    private func snapped(_ v: Double) -> Double {
+        // Divided by a whole number, so 0.7 stays 0.7 and not 0.7000000000000001.
+        let perUnit = (1 / step).rounded()
+        return step < 1 ? (v * perUnit).rounded() / perUnit : (v / step).rounded() * step
+    }
 }
 
 @MainActor
 private func binding<T>(_ value: T, _ set: @escaping (T) -> Void) -> Binding<T> {
     Binding(get: { value }, set: set)
+}
+
+/// Toolbar tabs, the standard Mac settings window. A tab is built the first time it shows and then
+/// only hidden while another one shows: taking a SwiftUI form out of the window and putting it back
+/// lays out every row again, which made each switch stutter.
+private final class SettingsTabsController: NSViewController, NSToolbarDelegate {
+    let toolbar = NSToolbar(identifier: "BetterStageSettings")
+    private(set) var pane: SettingsPane
+    var didSelect: (SettingsPane) -> Void = { _ in }
+    private let make: (SettingsPane) -> NSView
+    private var built: [SettingsPane: NSView] = [:]
+
+    init(pane: SettingsPane, make: @escaping (SettingsPane) -> NSView) {
+        self.pane = pane
+        self.make = make
+        super.init(nibName: nil, bundle: nil)
+        toolbar.delegate = self
+        toolbar.displayMode = .iconAndLabel
+        toolbar.allowsUserCustomization = false
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    override func loadView() {
+        view = NSView(frame: NSRect(origin: .zero, size: SettingsPaneView.size))
+        show(pane)
+    }
+
+    func show(_ pane: SettingsPane) {
+        self.pane = pane
+        build(pane)
+        for (other, paneView) in built { paneView.isHidden = other != pane }
+        toolbar.selectedItemIdentifier = pane.identifier
+        title = pane.title
+        view.window?.title = pane.title
+        didSelect(pane)
+    }
+
+    /// Builds the tabs not shown yet, one per turn of the run loop, so even the first switch to
+    /// one is instant.
+    func buildRest() {
+        guard let next = SettingsPane.allCases.first(where: { built[$0] == nil }) else { return }
+        build(next)
+        built[next]?.isHidden = true
+        view.layoutSubtreeIfNeeded()
+        DispatchQueue.main.async { [weak self] in self?.buildRest() }
+    }
+
+    private func build(_ pane: SettingsPane) {
+        guard built[pane] == nil else { return }
+        let paneView = make(pane)
+        paneView.frame = view.bounds
+        paneView.autoresizingMask = [.width, .height]
+        view.addSubview(paneView)
+        built[pane] = paneView
+    }
+
+    @objc private func pick(_ item: NSToolbarItem) {
+        if let pane = SettingsPane.allCases.first(where: { $0.identifier == item.itemIdentifier }), pane != self.pane { show(pane) }
+    }
+
+    func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        SettingsPane.allCases.map(\.identifier)
+    }
+
+    func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        SettingsPane.allCases.map(\.identifier)
+    }
+
+    func toolbarSelectableItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        SettingsPane.allCases.map(\.identifier)
+    }
+
+    func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier identifier: NSToolbarItem.Identifier,
+                 willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
+        guard let pane = SettingsPane.allCases.first(where: { $0.identifier == identifier }) else { return nil }
+        let item = NSToolbarItem(itemIdentifier: identifier)
+        item.label = pane.title
+        item.image = NSImage(systemSymbolName: pane.symbol, accessibilityDescription: pane.title)
+        item.target = self
+        item.action = #selector(pick(_:))
+        return item
+    }
 }
 
 @MainActor
@@ -693,19 +871,24 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     /// `--demo` covers the screen with its desktop; settings go above it.
     var level = NSWindow.Level.normal
     private var window: NSWindow?
+    /// Kept while the window is closed and across a rebuild.
+    private var pane = SettingsPane.general
 
     func show() {
         recorder.onPause = actions.pauseShortcuts
         if window == nil {
-            let host = NSHostingController(rootView: SettingsView(model: model, actions: actions, recorder: recorder))
-            let window = NSWindow(contentViewController: host)
-            window.title = tr("Better Stage Settings", "Better Stage 设置")
+            let tabs = makeTabs()
+            let window = NSWindow(contentViewController: tabs)
             window.styleMask = [.titled, .closable, .miniaturizable]
+            window.toolbar = tabs.toolbar
+            window.toolbarStyle = .preference
+            window.title = tabs.pane.title
             window.isReleasedWhenClosed = false
             window.delegate = self
             window.center()
             window.level = level
             self.window = window
+            buildRestSoon(tabs)
         }
         NSApp.setActivationPolicy(.regular)
         NSApp.activate()
@@ -718,8 +901,27 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
             self.window = nil
             return
         }
-        window.contentViewController = NSHostingController(rootView: SettingsView(model: model, actions: actions, recorder: recorder))
-        window.title = tr("Better Stage Settings", "Better Stage 设置")
+        let tabs = makeTabs()
+        window.contentViewController = tabs
+        window.toolbar = tabs.toolbar
+        window.title = tabs.pane.title
+        buildRestSoon(tabs)
+    }
+
+    /// After the window has opened, not while it animates in.
+    private func buildRestSoon(_ tabs: SettingsTabsController) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak tabs] in tabs?.buildRest() }
+    }
+
+    private func makeTabs() -> SettingsTabsController {
+        let tabs = SettingsTabsController(pane: pane) { [model, actions, recorder] pane in
+            NSHostingView(rootView: SettingsPaneView(pane: pane, model: model, actions: actions, recorder: recorder))
+        }
+        tabs.didSelect = { [weak self] pane in
+            self?.pane = pane
+            self?.recorder.stop()
+        }
+        return tabs
     }
 
     func windowDidResignKey(_ notification: Notification) {
