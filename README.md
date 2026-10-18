@@ -5,13 +5,13 @@ English | [简体中文](README.zh-CN.md)
 A macOS workspace manager that leaves the screen to your windows. At rest it is a row of colored dots in the menu bar; hold ⌥ to see every workspace in a row, let go to get there.
 
 - **Menu bar dots**: one per workspace. The current one stretches and glows, workspaces with windows are solid, empty ones a ring.
-- **Hold ⌥ for the overview**: live previews of every workspace in a row, a beam of light on the selected one. ← → ↑ ↓ or ⌥N choose, letting go of ⌥ switches, esc cancels. A quick ⌥N still switches directly.
+- **Hold ⌥ for the overview**: live previews of every workspace in a row, a beam of light on the selected one, and under each preview the icons of the apps it holds. ← → ↑ ↓ or ⌥N choose, letting go of ⌥ switches, esc cancels. A quick ⌥N still switches directly.
 - **Shelf**: point at the dots and a shelf of previews drops down below the menu bar. Drag a window to the top of the screen and drop it on a preview to move it there.
 - **Three layouts**, per workspace: tiles (default), deck (windows lie on top of each other like a stack of cards, the top edge of every card behind showing above the front one with its title) and free.
 - **Tiles by mouse**: drag a window onto another one and drop it on a side to split that cell, or in the middle to swap. Drag the gap between windows to move a split line, double-click it to even it out.
 - **Settings window** for the common options; drop apps on a workspace to open their new windows there.
 - **Main display only**: windows on other displays are left as they are.
-- **Interface language**: English (default) and Simplified Chinese.
+- **Interface language**: English (default) and Simplified Chinese, switched under Settings › General; every surface changes at once.
 
 ## Install and run
 
@@ -32,7 +32,7 @@ swift run BetterStage --demo                  # simulated windows; hotkeys, over
 swift run BetterStage --demo --tour           # plays every gesture once
 swift run BetterStage --demo --cycle          # switches workspaces every 1.6 seconds
 swift run BetterStage --demo --pinned         # with the shelf kept on screen
-swift run BetterStage --demo --open overview  # opens one surface: overview, fan, shelf, panel or settings
+swift run BetterStage --demo --open overview  # opens one surface: overview, deck, fan, shelf, panel or settings
 ```
 
 Tests: `swift test` runs the core model tests; `./scripts/e2e.sh` runs end-to-end tests with real windows (the terminal needs Accessibility permission).
@@ -57,7 +57,7 @@ Tests: `swift test` runs the core model tests; `./scripts/e2e.sh` runs end-to-en
 
 Moving a window and following it, and choosing a layout directly, have no shortcut by default; add them under Settings › Shortcuts.
 
-Swapping, resizing, evening out and rotating only apply to the tiles layout; ⌥N hotkeys beyond the number of workspaces do nothing. The overview opens after holding ⌥ for 1 second (the deck fan likewise for ⌃⌥), so ⌥ combinations and other apps' shortcuts never show it; change the delay (`holdDelay`, 0.1–2 seconds) or turn the overview off under Settings › General.
+Swapping, resizing, evening out and rotating only apply to the tiles layout; ⌥N hotkeys beyond the number of workspaces do nothing. The overview opens after holding ⌥ for 1 second (the deck fan likewise for ⌃⌥), so ⌥ combinations and other apps' shortcuts never show it; change the hold delay (0.1–2 seconds) or turn the overview off under Settings › General.
 
 ## Settings
 
@@ -78,12 +78,14 @@ Settings are kept in the app's preferences. Earlier versions used `~/.config/bet
 - **Menu bar**: click the dots for the panel (workspaces, layout of the current one, dimming, live previews, settings); right-click for settings, launch at login and quit.
 - **Other displays**: dragging a window to another display releases it; dragging it back to the main display adds it to the current workspace.
 - **Hidden and full screen**: windows hidden with ⌘H or in native full screen give up their tile and rejoin when restored.
+- **Previews and CPU**: windows are captured only while previews are on screen (the overview, the shelf, the menu bar panel or the deck fan). The rest of the time nothing streams; a window that was on screen gets a single still once its workspace is left, so the next overview opens on a recent picture. Turning off live previews or lowering their frame rate under Settings › General captures less while previews show.
 - **Window recovery**: windows of inactive workspaces are parked in a screen corner and all put back on quit; after a crash, the next launch restores them from `~/Library/Application Support/BetterStage/recovery.json`.
 
 ## Limitations
 
 - System Spaces, the Space of a native full-screen window, popovers and child windows are not managed; the system Stage Manager must be off.
-- The overview and deck fan are drawn from window previews, so they need Screen Recording permission.
+- Previews need Screen Recording permission; without it the overview, shelf and deck fan show app icons in place of windows.
+- The permission prompts are shown by macOS in the system language, whatever the interface language.
 - Holding ⌥ is watched globally and the key still reaches the focused app. A click or a typed key cancels a pending hold, but holding ⌥ for longer than the hold delay before an ⌥-click opens the overview first; turn it off under Settings › General if that gets in the way.
 - Dragging a window to the very top edge may also trigger the system's Mission Control or tiling gestures; drop on the shelf before reaching the edge.
 - Drag-to-swap, drop zones, the split handle, hiding and full screen, and taking over from other displays have not yet been fully tested on real hardware.

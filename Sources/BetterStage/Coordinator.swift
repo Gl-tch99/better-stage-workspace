@@ -251,12 +251,9 @@ final class Coordinator: WindowTrackerDelegate {
         frames.framesPerSecond = config.previewFramesPerSecond
         registerHotkeys()
         refreshSettings()
-        if languageChanged {
-            // Every text is drawn again in the new language.
-            stage.settings.rebuild()
-            stage.shelf.retext()
-            stage.overview.retext()
-        }
+        // SwiftUI views follow the language on their own (see `L10n`); the settings window's
+        // title does not.
+        if languageChanged { stage.settings.rebuild() }
         commit(.init(layoutChanged: true))
     }
 

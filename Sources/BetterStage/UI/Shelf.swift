@@ -160,7 +160,6 @@ private struct ShelfCard: View {
 final class ShelfController {
     let shelf = ShelfModel()
     private let panel = OverlayPanel(level: StageLevel.shelf)
-    private let model: StageModel
     private var hideWork: DispatchWorkItem?
     private var showWork: DispatchWorkItem?
     private var orderOutWork: DispatchWorkItem?
@@ -171,7 +170,6 @@ final class ShelfController {
     var onVisibilityChange: () -> Void = {}
 
     init(model: StageModel) {
-        self.model = model
         let host = FirstMouseHostingView(rootView: ShelfView(model: model, shelf: shelf))
         host.sizingOptions = []
         panel.contentView = host
@@ -183,10 +181,6 @@ final class ShelfController {
 
     var isVisible: Bool { shelf.visible || shelf.pinned }
     var windowNumber: Int { panel.windowNumber }
-
-    func retext() {
-        (panel.contentView as? FirstMouseHostingView<ShelfView>)?.rootView = ShelfView(model: model, shelf: shelf)
-    }
 
     /// Sizes the shelf for the band below the menu bar (AX coordinates).
     func layout(band: CGRect, count: Int, aspect: CGFloat, pinned: Bool) {

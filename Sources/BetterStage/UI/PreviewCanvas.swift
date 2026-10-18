@@ -21,6 +21,8 @@ struct PreviewCanvas: NSViewRepresentable {
     func updateNSView(_ view: PreviewCanvasView, context: Context) {
         view.windowCorner = windowCorner
         view.setWallpaper(wallpaper)
+        // Read here so that a change of language updates the badges, which Core Animation draws.
+        _ = L10n.language
         view.update(slots: slots, icon: icon, animated: !context.transaction.disablesAnimations)
     }
 
@@ -177,7 +179,7 @@ private final class SlotLayer: CALayer {
     private let badge = CATextLayer()
     /// Last applied inputs; unchanged ones are skipped so refreshes create no needless animations.
     private var placedRect: CGRect?
-    private var shown: (status: CaptureStatus, hasFrame: Bool, icon: CGImage?)?
+    private var shown: (status: CaptureStatus, hasFrame: Bool, icon: CGImage?, language: Language)?
 
     var corner: CGFloat = 3 {
         didSet {
@@ -266,8 +268,9 @@ private final class SlotLayer: CALayer {
     }
 
     func show(status: CaptureStatus, hasFrame: Bool, icon: CGImage?) {
-        if let shown, shown.status == status, shown.hasFrame == hasFrame, shown.icon === icon { return }
-        shown = (status, hasFrame, icon)
+        let language = L10n.language
+        if let shown, shown.status == status, shown.hasFrame == hasFrame, shown.icon === icon, shown.language == language { return }
+        shown = (status, hasFrame, icon, language)
         var text: String?
         var contentOpacity: Float = 1
         switch status {

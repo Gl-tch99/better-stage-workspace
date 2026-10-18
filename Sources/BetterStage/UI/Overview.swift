@@ -302,15 +302,9 @@ struct VisualEffectBackdrop: NSViewRepresentable {
 final class OverviewController {
     let overview = OverviewModel()
     private let panel = OverlayPanel(level: StageLevel.overlay)
-    private let model: StageModel
     private var orderOutWork: DispatchWorkItem?
 
-    func retext() {
-        (panel.contentView as? FirstMouseHostingView<OverviewView>)?.rootView = OverviewView(model: model, overview: overview)
-    }
-
     init(model: StageModel) {
-        self.model = model
         let host = FirstMouseHostingView(rootView: OverviewView(model: model, overview: overview))
         host.sizingOptions = []
         panel.contentView = host
