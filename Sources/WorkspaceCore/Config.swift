@@ -91,6 +91,8 @@ public struct StoredSettings: Codable, Sendable {
     public var shelf: Shelf?
     /// "option" (hold ⌥ to see every workspace) or "off".
     public var overviewKey: String?
+    /// Seconds ⌥ or ⌃⌥ is held before the overview or the deck fan opens, 0.1–2.
+    public var holdDelay: Double?
     /// Earlier names of the shelf settings, still read.
     public var sidebar: Sidebar?
     public var strip: Sidebar?
@@ -220,6 +222,7 @@ public enum ConfigLoader {
     public static let gapRange = 0.0...64.0
     public static let dimRange = 0.05...0.8
     public static let shelfHeightRange = 96.0...320.0
+    public static let holdDelayRange = 0.1...2.0
 
     public static let defaultHotkeys: [(String, String)] = {
         var bindings: [(String, String)] = []
@@ -363,6 +366,7 @@ public enum ConfigLoader {
                                   "总览键“\(text)”无效，可选 option、off"))
             }
         }
+        if let delay = file.holdDelay { stage.holdDelay = min(max(delay, holdDelayRange.lowerBound), holdDelayRange.upperBound) }
         if let outer = file.gaps?.outer { stage.gap = min(max(outer, gapRange.lowerBound), gapRange.upperBound) }
         if let inner = file.gaps?.inner { layout.innerGap = min(max(inner, gapRange.lowerBound), gapRange.upperBound) }
 

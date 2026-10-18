@@ -279,7 +279,7 @@ extension Coordinator {
             ui.overviewTimer?.cancel()
             let work = DispatchWorkItem { [weak self] in self?.openOverview() }
             ui.overviewTimer = work
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2, execute: work)
+            DispatchQueue.main.asyncAfter(deadline: .now() + state.stage.holdDelay, execute: work)
         case .controlOption:
             ui.overviewTimer?.cancel()
             guard !ui.overview.isOpen, !ui.fan.isOpen, let active = state.operationDisplay.flatMap({ state.activeWorkspace[$0] }),
@@ -287,7 +287,7 @@ extension Coordinator {
             ui.fanTimer?.cancel()
             let work = DispatchWorkItem { [weak self] in self?.openFan() }
             ui.fanTimer = work
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.18, execute: work)
+            DispatchQueue.main.asyncAfter(deadline: .now() + state.stage.holdDelay, execute: work)
         case .none, .other:
             ui.overviewTimer?.cancel()
             ui.fanTimer?.cancel()

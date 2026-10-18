@@ -46,6 +46,7 @@ final class SettingsModel {
     var language = Language.en
     var theme = Theme.system
     var overviewOn = true
+    var holdDelay = 1.0
     var shelfPinned = false
     var shelfHeight = 150.0
     var showsWallpaper = true
@@ -67,6 +68,7 @@ final class SettingsModel {
         language = config.language
         theme = config.theme
         overviewOn = config.stage.overviewKey == .option
+        holdDelay = config.stage.holdDelay
         shelfPinned = config.stage.shelfPinned
         shelfHeight = config.stage.shelfHeight
         showsWallpaper = config.stage.showsWallpaper
@@ -168,6 +170,15 @@ private struct GeneralPane: View {
                 Toggle(isOn: binding(model.overviewOn) { on in actions.update { $0.overviewKey = (on ? OverviewKey.option : .off).rawValue } }) {
                     Text(tr("Hold ⌥ to see every workspace", "按住 ⌥ 显示所有工作区"))
                     Text(tr("A quick ⌥1–⌥9 still switches directly", "快速按 ⌥1–⌥9 仍然直接切换"))
+                }
+                LabeledContent {
+                    CommitSlider(value: model.holdDelay, range: ConfigLoader.holdDelayRange, step: 0.1) { delay in
+                        actions.update { $0.holdDelay = (delay * 10).rounded() / 10 }
+                    }
+                } label: {
+                    Text(tr("Hold delay", "按住延迟"))
+                    Text(tr("Seconds ⌥ or ⌃⌥ is held before the overview or the deck fan opens",
+                            "按住 ⌥ 或 ⌃⌥ 多少秒后显示总览或展开牌组"))
                 }
                 Toggle(isOn: binding(model.shelfPinned) { on in actions.update { $0.shelf[orNew: .init()].pinned = on } }) {
                     Text(tr("Keep the shelf on screen", "固定显示预览架"))

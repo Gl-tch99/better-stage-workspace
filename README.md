@@ -57,13 +57,13 @@ Tests: `swift test` runs the core model tests; `./scripts/e2e.sh` runs end-to-en
 
 Moving a window and following it, and choosing a layout directly, have no shortcut by default; add them under Settings › Shortcuts.
 
-Swapping, resizing, evening out and rotating only apply to the tiles layout; ⌥N hotkeys beyond the number of workspaces do nothing. The overview opens after holding ⌥ for 0.2 seconds, so ⌥ combinations typed quickly never show it; turn it off under Settings › General.
+Swapping, resizing, evening out and rotating only apply to the tiles layout; ⌥N hotkeys beyond the number of workspaces do nothing. The overview opens after holding ⌥ for 1 second (the deck fan likewise for ⌃⌥), so ⌥ combinations and other apps' shortcuts never show it; change the delay (`holdDelay`, 0.1–2 seconds) or turn the overview off under Settings › General.
 
 ## Settings
 
 Everything is set in the settings window (click the menu bar dots › Settings…) and applies at once:
 
-- **General**: language, appearance and launch at login; holding ⌥ for the overview; keeping the shelf on screen and its height; the desktop picture in previews, live previews and their frame rate; dimming other apps' windows and how much.
+- **General**: language, appearance and launch at login; holding ⌥ for the overview and how long to hold; keeping the shelf on screen and its height; the desktop picture in previews, live previews and their frame rate; dimming other apps' windows and how much.
 - **Workspaces**: how many there are, and the name, color and layout of each. Drop apps from the Dock or Finder on a workspace, or click +, and their new windows open there; right-click an app to follow its new windows.
 - **Windows**: the layout new workspaces start with, the margin around windows and the gap between tiles, and apps whose windows always float, either all of them or only those whose title contains a text. Windows that cannot be resized float automatically.
 - **Shortcuts**: every command and its shortcuts. Click a shortcut to record a new one, + to add another, × to remove it; a shortcut that another command had moves over. Shortcuts need at least one modifier, and Restore Defaults brings back the table above.
@@ -84,7 +84,7 @@ Settings are kept in the app's preferences. Earlier versions used `~/.config/bet
 
 - System Spaces, the Space of a native full-screen window, popovers and child windows are not managed; the system Stage Manager must be off.
 - The overview and deck fan are drawn from window previews, so they need Screen Recording permission.
-- Holding ⌥ is watched globally and the key still reaches the focused app. A click or a typed key cancels a pending hold, but holding ⌥ for longer than 0.2 seconds before an ⌥-click opens the overview first; turn it off under Settings › General if that gets in the way.
+- Holding ⌥ is watched globally and the key still reaches the focused app. A click or a typed key cancels a pending hold, but holding ⌥ for longer than the hold delay before an ⌥-click opens the overview first; turn it off under Settings › General if that gets in the way.
 - Dragging a window to the very top edge may also trigger the system's Mission Control or tiling gestures; drop on the shelf before reaching the edge.
 - Drag-to-swap, drop zones, the split handle, hiding and full screen, and taking over from other displays have not yet been fully tested on real hardware.
 

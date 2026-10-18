@@ -20,14 +20,15 @@ struct LayoutConfigTests {
           "workspaces": [ { "name": "代码", "layout": "tiles" }, { "name": "设计", "layout": "deck" }, { "name": "旧", "layout": "float" } ],
           "gaps": { "outer": 20, "inner": 4 },
           "shelf": { "pinned": true, "height": 9999, "showWallpaper": false, "livePreview": false },
-          "overviewKey": "off"
+          "overviewKey": "off",
+          "holdDelay": 0.5
         }
         """)
         #expect(result.warnings.isEmpty)
         #expect(result.config.layout == LayoutSettings(defaultMode: .float, innerGap: 4))
         #expect(result.config.workspaces.map(\.layout) == [.bsp, .stack, .float])
         #expect(result.config.stage == StageSettings(gap: 20, shelfPinned: true, shelfHeight: 320, showsWallpaper: false,
-                                                     livePreview: false, overviewKey: .off))
+                                                     livePreview: false, overviewKey: .off, holdDelay: 0.5))
     }
 
     @Test func theShelfIsADropDownAndTheOverviewKeyIsOptionByDefault() throws {
@@ -36,6 +37,12 @@ struct LayoutConfigTests {
         #expect(!stage.shelfPinned)
         #expect(stage.overviewKey == .option)
         #expect(try resolve(#"{ "overviewKey": "hyper" }"#).warnings.count == 1)
+    }
+
+    @Test func holdingWaitsASecondByDefaultAndTheDelayIsClamped() throws {
+        #expect(try resolve("{}").config.stage.holdDelay == 1)
+        #expect(try resolve(#"{ "holdDelay": 0 }"#).config.stage.holdDelay == ConfigLoader.holdDelayRange.lowerBound)
+        #expect(try resolve(#"{ "holdDelay": 60 }"#).config.stage.holdDelay == ConfigLoader.holdDelayRange.upperBound)
     }
 
     @Test func workspacesGetPaletteColorsUnlessTheyNameOne() throws {
