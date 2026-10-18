@@ -960,12 +960,12 @@ private struct OnboardingView: View {
             VStack(spacing: 0) {
                 step(1, done: model.accessibility, title: tr("Accessibility", "辅助功能"),
                      detail: tr("To move and arrange windows", "用来移动和排列窗口"),
-                     action: tr("Open System Settings", "打开系统设置")) { Permissions.openAccessibilitySettings() }
+                     action: tr("Allow…", "授权…")) { Permissions.askForAccessibility() }
                 Divider()
                 step(2, done: model.screenRecording, title: tr("Screen Recording", "屏幕录制"),
                      detail: tr("For live previews. Reopen Better Stage after allowing it",
                                 "用于实时预览，授权后需重新打开 Better Stage"),
-                     action: tr("Open System Settings", "打开系统设置")) { Permissions.openScreenRecordingSettings() }
+                     action: tr("Allow…", "授权…")) { Permissions.askForScreenRecording() }
                 Divider()
                 step(3, done: model.stageManagerOff, title: tr("Turn off Stage Manager", "关闭系统的台前调度"),
                      detail: tr("Both at once get in each other's way", "两者同时开启会互相干扰"),
@@ -1047,6 +1047,8 @@ final class OnboardingController: NSObject, NSWindowDelegate {
         NSApp.setActivationPolicy(.regular)
         NSApp.activate()
         window?.makeKeyAndOrderFront(nil)
+        // At launch macOS may turn down the activation, which would leave the window behind others.
+        window?.orderFrontRegardless()
         timer?.invalidate()
         timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {

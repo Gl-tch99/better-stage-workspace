@@ -34,21 +34,24 @@ enum Permissions {
         return cached.granted
     }
 
-    static func requestAccessibility() {
+    @MainActor private static var asked: Set<String> = []
+
+    /// Asked for from our own prompts only, never at launch, so the system's dialog does not show
+    /// next to ours. The first time the system asks, which also lists the app in System Settings;
+    /// after that the settings pane opens.
+    @MainActor static func askForAccessibility() {
+        guard asked.insert("accessibility").inserted else {
+            return open("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
+        }
         let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
         _ = AXIsProcessTrustedWithOptions(options)
     }
 
-    static func requestScreenRecording() {
+    @MainActor static func askForScreenRecording() {
+        guard asked.insert("screen").inserted else {
+            return open("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")
+        }
         _ = CGRequestScreenCaptureAccess()
-    }
-
-    static func openAccessibilitySettings() {
-        open("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
-    }
-
-    static func openScreenRecordingSettings() {
-        open("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")
     }
 
     /// The first version expects the system Stage Manager to be off.

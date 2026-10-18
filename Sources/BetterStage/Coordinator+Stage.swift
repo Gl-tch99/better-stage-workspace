@@ -73,8 +73,8 @@ extension Coordinator {
             fanDeck: { [weak self] in self?.openFan() },
             notice: { action in
                 switch action {
-                case "accessibility": Permissions.openAccessibilitySettings()
-                case "screen": Permissions.openScreenRecordingSettings()
+                case "accessibility": Permissions.askForAccessibility()
+                case "screen": Permissions.askForScreenRecording()
                 default: break
                 }
             },
@@ -249,12 +249,12 @@ extension Coordinator {
         guard demo == nil else { return [] }
         var notices: [PanelState.Notice] = []
         if !Permissions.hasAccessibility {
-            notices.append(.init(text: tr("Accessibility permission is needed to manage windows. Click to open Settings",
-                                          "需要“辅助功能”权限来管理窗口，点按前往设置"), symbol: "hand.raised.fill", action: "accessibility"))
+            notices.append(.init(text: tr("Accessibility permission is needed to manage windows. Click to allow it",
+                                          "需要“辅助功能”权限来管理窗口，点按授权"), symbol: "hand.raised.fill", action: "accessibility"))
         }
         if !Permissions.hasScreenRecordingRecently {
-            notices.append(.init(text: tr("Screen Recording permission is needed for previews. Click to open Settings",
-                                          "需要“屏幕录制”权限来显示预览，点按前往设置"), symbol: "record.circle", action: "screen"))
+            notices.append(.init(text: tr("Screen Recording permission is needed for previews. Click to allow it",
+                                          "需要“屏幕录制”权限来显示预览，点按授权"), symbol: "record.circle", action: "screen"))
         }
         if Permissions.systemStageManagerEnabled {
             notices.append(.init(text: tr("Stage Manager is on. Turn it off so it does not conflict with workspaces",

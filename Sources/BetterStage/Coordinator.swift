@@ -156,7 +156,6 @@ final class Coordinator: WindowTrackerDelegate {
             if Permissions.hasAccessibility {
                 startTracking()
             } else {
-                Permissions.requestAccessibility()
                 permissionTimer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in
                     MainActor.assumeIsolated {
                         guard let self, Permissions.hasAccessibility else { return }
@@ -165,7 +164,6 @@ final class Coordinator: WindowTrackerDelegate {
                     }
                 }
             }
-            if !Permissions.hasScreenRecording { Permissions.requestScreenRecording() }
             if stage.onboarding.isNeeded { stage.onboarding.show() }
             mouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .leftMouseUp]) { [weak self] event in
                 let down = event.type == .leftMouseDown
