@@ -4,6 +4,10 @@ English | [简体中文](README.zh-CN.md)
 
 A macOS workspace manager that leaves the screen to your windows. At rest it is a row of colored dots in the menu bar; hold ⌥ to see every workspace, let go to get there.
 
+[![Better Stage in 30 seconds: the overview, a deck fanning out, the shelf and layouts](docs/promo.webp)](docs/promo.mp4)
+
+Recorded from the built-in demo tour with `./scripts/make-promo.sh`; the [MP4](docs/promo.mp4) is the full-quality version.
+
 ## Features
 
 - **Menu bar dots**: one per workspace; the current one glows, empty ones are rings. Click for a panel, right-click for settings and quit.
