@@ -150,3 +150,39 @@ struct GeometryTests {
         #expect(!ParkingGeometry.looksParked(CGRect(x: 100, y: 100, width: 800, height: 600), displays: displays))
     }
 }
+
+@Suite("Shelf cover")
+struct ShelfCoverTests {
+    private let glass = CGRect(x: 500, y: 40, width: 600, height: 120)
+
+    private func window(_ id: UInt32, _ frame: CGRect, layer: Int = 0, alpha: Double = 1) -> ScreenWindow {
+        ScreenWindow(id: id, layer: layer, frame: frame, alpha: alpha)
+    }
+
+    @Test func windowsBelowTheShelfLeaveItInFront() {
+        let windows = [window(1, CGRect(x: 0, y: 172, width: 1600, height: 800))]
+        #expect(StageGeometry.shelfCover(glass: glass, windows: windows) == nil)
+    }
+
+    @Test func theShelfStepsBehindTheBackmostWindowOverIt() {
+        // Front to back: a dialog over the shelf, a managed window below it, an unmanaged window over it.
+        let windows = [
+            window(1, CGRect(x: 600, y: 100, width: 400, height: 300)),
+            window(2, CGRect(x: 0, y: 172, width: 1600, height: 800)),
+            window(3, CGRect(x: 0, y: 80, width: 1600, height: 900)),
+        ]
+        #expect(StageGeometry.shelfCover(glass: glass, windows: windows) == 3)
+    }
+
+    @Test func invisibleOtherLevelAndIgnoredWindowsDoNotCount() {
+        let over = CGRect(x: 600, y: 100, width: 400, height: 300)
+        let windows = [
+            window(1, over, layer: 101),
+            window(2, over, alpha: 0),
+            window(3, over),
+            // Touching the glass by a rounding error.
+            window(4, CGRect(x: 0, y: 159, width: 1600, height: 800)),
+        ]
+        #expect(StageGeometry.shelfCover(glass: glass, windows: windows, ignoring: [3]) == nil)
+    }
+}

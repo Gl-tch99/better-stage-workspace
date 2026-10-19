@@ -88,6 +88,34 @@ public enum StageGeometry {
         let g = s.gap, top = s.shelfPinned ? s.shelfHeight + g : 0
         return CGRect(x: v.minX + g, y: v.minY + g + top, width: v.width - 2 * g, height: v.height - 2 * g - top)
     }
+
+    /// The window the pinned shelf steps behind so that windows over it can be clicked: dialogs,
+    /// windows that are not managed or that refuse their place. Of the normal-level windows over
+    /// its glass it is the one furthest back, so all of them come out on top; nil when none is.
+    /// `windows` are front to back, as the window server lists them.
+    public static func shelfCover(glass: CGRect, windows: [ScreenWindow], ignoring: Set<UInt32> = []) -> UInt32? {
+        windows.last { window in
+            guard window.layer == 0, window.alpha > 0, !ignoring.contains(window.id) else { return false }
+            let overlap = window.frame.intersection(glass)
+            // Frames are rounded; a sliver is no overlap.
+            return !overlap.isNull && overlap.width > 2 && overlap.height > 2
+        }?.id
+    }
+}
+
+/// A window as the window server lists it, in AX coordinates.
+public struct ScreenWindow: Equatable, Sendable {
+    public var id: UInt32
+    public var layer: Int
+    public var frame: CGRect
+    public var alpha: Double
+
+    public init(id: UInt32, layer: Int, frame: CGRect, alpha: Double) {
+        self.id = id
+        self.layer = layer
+        self.frame = frame
+        self.alpha = alpha
+    }
 }
 
 /// What dropping a dragged tiled window onto another one does: trade places, or split the

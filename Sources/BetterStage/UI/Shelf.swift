@@ -167,6 +167,12 @@ final class ShelfController {
     private(set) var frame: CGRect = .zero
     private var pointerOnShelf = false
     private var pointerOnMarks = false
+    /// Off in the demo, whose windows are not real.
+    var stepsBehindCovers = false
+    /// The window the pinned shelf stepped behind; see `StageGeometry.shelfCover`.
+    private var cover: UInt32?
+    private var coverTimer: Timer?
+    var windowsOnScreen: () -> [ScreenWindow] = ScreenWindows.onScreen
     var onVisibilityChange: () -> Void = {}
 
     init(model: StageModel) {
@@ -176,6 +182,8 @@ final class ShelfController {
         shelf.onHover = { [weak self] inside in
             self?.pointerOnShelf = inside
             self?.pointerMoved()
+            // About to click: whatever lies over the shelf must be reachable.
+            if inside { self?.updateCover() }
         }
     }
 
@@ -193,6 +201,7 @@ final class ShelfController {
         if shelf.pinned != pinned {
             shelf.pinned = pinned
             if pinned { orderFront() } else if !shelf.visible { scheduleOrderOut() }
+            watchCovers()
             onVisibilityChange()
         }
     }
@@ -220,6 +229,7 @@ final class ShelfController {
                 self.panel.ignoresMouseEvents = true
                 self.scheduleOrderOut()
             }
+            self.updateCover()
             self.onVisibilityChange()
         }
         hideWork = work
@@ -281,11 +291,52 @@ final class ShelfController {
     }
 
     func close() {
+        coverTimer?.invalidate()
+        coverTimer = nil
         panel.orderOut(nil)
+    }
+
+    // MARK: Windows over the pinned shelf
+
+    /// Pinned, the shelf is looked at for windows over it: an app opens a dialog or a window
+    /// Better Stage does not manage there, or one that refuses its place.
+    private func watchCovers() {
+        coverTimer?.invalidate()
+        coverTimer = nil
+        if shelf.pinned, stepsBehindCovers {
+            coverTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated { self?.updateCover() }
+            }
+        }
+        updateCover()
+    }
+
+    /// The pinned shelf steps behind windows over its glass so they can be clicked, and comes back
+    /// on top once they are gone. Dropped down on demand it always stays on top.
+    func updateCover() {
+        // A window dragged across the shelf is fitted below it on release.
+        guard NSEvent.pressedMouseButtons & 1 == 0 else { return }
+        var found: UInt32?
+        if stepsBehindCovers, shelf.pinned, !shelf.visible {
+            let glass = frame.insetBy(dx: ShelfLayout.margin, dy: ShelfLayout.margin)
+            found = StageGeometry.shelfCover(glass: glass, windows: windowsOnScreen(),
+                                             ignoring: [UInt32(panel.windowNumber)])
+        }
+        guard found != cover else { return }
+        cover = found
+        if let found {
+            panel.level = .normal
+            panel.order(.below, relativeTo: Int(found))
+        } else {
+            panel.level = StageLevel.shelf
+            if isVisible { panel.orderFrontRegardless() }
+        }
     }
 
     private func orderFront() {
         orderOutWork?.cancel()
+        cover = nil
+        panel.level = StageLevel.shelf
         panel.alphaValue = 1
         panel.ignoresMouseEvents = false
         panel.orderFrontRegardless()

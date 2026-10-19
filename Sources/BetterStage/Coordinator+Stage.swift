@@ -57,6 +57,7 @@ extension Coordinator {
         }
         ui.shelf.shelf.onMoveFocusedWindow = { [weak self] id in self?.perform(.moveWindow(id)) }
         ui.shelf.onVisibilityChange = { [weak self] in self?.updateCaptureSet() }
+        ui.shelf.stepsBehindCovers = demo == nil
         ui.menuBar.onHover = { [weak self] inside in
             guard let self, !self.stage.overview.isOpen, !self.stage.menuBar.isPanelShown else { return }
             self.stage.shelf.pointerOnMarks(inside)

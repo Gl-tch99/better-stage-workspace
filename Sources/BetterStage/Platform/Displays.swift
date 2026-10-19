@@ -50,3 +50,17 @@ extension CGRect {
             && abs(width - other.width) <= tolerance && abs(height - other.height) <= tolerance
     }
 }
+
+/// Windows on screen in the current Space, front to back.
+enum ScreenWindows {
+    static func onScreen() -> [ScreenWindow] {
+        let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        return info.compactMap { entry in
+            guard let id = entry[kCGWindowNumber as String] as? CGWindowID,
+                  let layer = entry[kCGWindowLayer as String] as? Int,
+                  let bounds = entry[kCGWindowBounds as String] as? NSDictionary,
+                  let frame = CGRect(dictionaryRepresentation: bounds) else { return nil }
+            return ScreenWindow(id: id, layer: layer, frame: frame, alpha: entry[kCGWindowAlpha as String] as? Double ?? 1)
+        }
+    }
+}
