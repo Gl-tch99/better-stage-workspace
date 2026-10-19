@@ -11,11 +11,11 @@ Recorded from the built-in demo tour with `./scripts/make-promo.sh`; the [MP4](d
 ## Features
 
 - **Menu bar dots**: one per workspace; the current one glows, empty ones are rings. Click for a panel, right-click for settings and quit.
-- **Overview**: hold ⌥ for live previews of every workspace with their app icons. ← → ↑ ↓ or ⌥N choose, releasing ⌥ switches, esc cancels. A quick ⌥N switches directly.
+- **Overview**: hold ⌥ for live previews of every workspace with their app icons. ← → ↑ ↓ choose, releasing ⌥ switches, esc cancels.
 - **Shelf**: point at the dots and previews drop down below the menu bar. Drag a window to the top of the screen and drop it on a preview to move it there.
 - **Three layouts** per workspace:
   - **Tiles** (default): drop a window on another one's side to split it, in the middle to swap. Drag the gap between windows to move the split, double-click to even it out.
-  - **Deck**: windows stack like cards, the top edge of each one behind peeking out with its title; click an edge to bring it to the front. Hold ⌃⌥ to fan the deck out and pick a card with ↑ ↓.
+  - **Deck**: windows stack like cards, the top edge of each one behind peeking out with its title; click an edge to bring it to the front, or fan the deck out from the menu bar panel (or by holding ⌃⌥, once turned on) and pick a card with ↑ ↓.
   - **Free**: windows stay where you put them.
 - **Main display only**: windows on other displays are left alone; dragging one back adds it to the current workspace. Hidden (⌘H) and full-screen windows rejoin when restored.
 - **Window recovery**: windows of inactive workspaces are parked in a screen corner and all put back on quit, or on the next launch after a crash.
@@ -42,35 +42,26 @@ swift run BetterStage --demo --open overview  # or deck, fan, shelf, panel, sett
 
 Tests: `swift test`; `./scripts/e2e.sh` for end-to-end tests with real windows (the terminal needs Accessibility permission).
 
-## Default hotkeys
+## Keys
 
-| Keys | Action |
-| --- | --- |
-| hold ⌥ | Overview |
-| hold ⌃⌥ | Fan out a deck |
-| ⌥1 – ⌥9 | Switch to workspace N |
-| ⌥⇧1 – ⌥⇧9 | Move the focused window to workspace N |
-| ⌥⇥ | Back to the previous workspace |
-| ⌥] / ⌥[ | Next / previous workspace |
-| ⌃⌥←↓↑→ or ⌃⌥H J K L | Move focus; in a deck, ↑ ↓ look through it |
-| ⌃⌥⇧←↓↑→ | Swap with the window in that direction |
-| ⌃⌥= / ⌃⌥- | Change the split ratio by ±5% |
-| ⌃⌥0 | Even out all splits |
-| ⌃⌥R | Rotate the focused window's subtree by 90° |
-| ⌃⌥Space | Cycle layouts: tiles → deck → free |
-| ⌃⌥F | Toggle floating |
+Out of the box the only key is **hold ⌥** for the overview; everything else is done with clicks: the menu bar dots and panel, the shelf, the deck edges and drag and drop. Settings › Shortcuts can turn on holding ⌃⌥ to fan out a deck, and give any of these commands a shortcut:
 
-Swap, resize, even out and rotate apply to tiles only. The overview and the deck fan open after a 1-second hold, so ⌥ shortcuts of other apps never trigger them.
+- Switch to a workspace, the next or previous one, or back to the previous one
+- Move the focused window to a workspace, with or without following it; toggle floating
+- Move focus or swap with the window in a direction (in a deck, focus up and down look through it)
+- Cycle layouts or choose one; change the split ratio by ±5%, even out all splits, rotate a subtree by 90°
+
+Swap, resize, even out and rotate apply to tiles only. The overview and the deck fan open after a 1-second hold, so shortcuts of other apps that start with ⌥ or ⌃⌥ never trigger them.
 
 ## Settings
 
 Open them from the menu bar dots › Settings…; changes apply at once.
 
 - **General**: language, appearance, launch at login.
-- **Previews**: the overview and its hold delay, the shelf, live previews and their frame rate.
+- **Previews**: the shelf, live previews and their frame rate.
 - **Workspaces**: name, color and layout of each. Drop apps from the Dock or Finder on a workspace to open their new windows there; right-click an app to follow them.
 - **Windows**: default layout, gaps, dimming of other apps, and apps that always float (optionally by window title). Windows that cannot be resized always float.
-- **Shortcuts**: click a shortcut to record a new one; a shortcut taken from another command moves over. Moving a window and following it, and choosing a layout directly, have no default shortcut.
+- **Shortcuts**: holding ⌥ for the overview and ⌃⌥ for the deck fan, with their hold delay; and a shortcut for every command: click + to record one, or a shortcut to change it. A shortcut taken from another command moves over.
 
 Settings live in the app's preferences.
 

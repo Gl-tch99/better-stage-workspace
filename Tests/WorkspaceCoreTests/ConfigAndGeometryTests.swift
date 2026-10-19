@@ -35,13 +35,12 @@ struct ConfigTests {
         #expect(!result.config.hotkeys.contains { $0.combo == KeyCombo(key: "2", modifiers: [.option]) })
     }
 
-    @Test func defaultHotkeysCoverSwitchingAndMoving() throws {
+    /// Holding ⌥ for the overview is the only key on by default; everything else is a click.
+    @Test func nothingIsBoundByDefaultButTheOverviewHold() throws {
         let result = try ConfigLoader.resolve(data: Data("{}".utf8))
-        let commands = Set(result.config.hotkeys.map(\.command))
-        let first = result.config.workspaces[0].id
-        #expect(commands.contains(.switchTo(first)))
-        #expect(commands.contains(.moveWindow(first)))
-        #expect(commands.contains(.backAndForth))
+        #expect(result.config.hotkeys.isEmpty)
+        #expect(result.config.stage.overviewKey == .option)
+        #expect(!result.config.stage.fanDeckOnHold)
         #expect(result.config.stage.gap == 12)
         #expect(result.config.layout == LayoutSettings(defaultMode: .bsp, innerGap: 8))
         #expect(result.config.previewFramesPerSecond == 8)

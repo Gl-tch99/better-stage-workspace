@@ -16,6 +16,8 @@ struct DeckBandCard: Identifiable, Equatable {
 final class DeckBandModel {
     /// Nearest first.
     var cards: [DeckBandCard] = []
+    /// Holding ⌃⌥ fans the deck out, so the nearest card says so.
+    var fanOnHold = false
 
     @ObservationIgnored var onSelect: (WindowID) -> Void = { _ in }
 
@@ -36,7 +38,7 @@ private struct DeckBandView: View {
             ZStack(alignment: .bottom) {
                 // Deepest first, so nearer cards cover the lower part of the ones behind.
                 ForEach(Array(model.cards.enumerated()).reversed(), id: \.element.id) { offset, card in
-                    DeckEdgeView(card: card, depth: offset + 1, isNearest: offset == 0) { model.onSelect(card.id) }
+                    DeckEdgeView(card: card, depth: offset + 1, isNearest: offset == 0, fanOnHold: model.fanOnHold) { model.onSelect(card.id) }
                         .frame(width: max(0, geometry.size.width - 2 * DeckEdgeView.inset(depth: offset + 1)),
                                height: CGFloat(offset + 1) * WindowStack.peekHeight)
                         .transition(.move(edge: .bottom).combined(with: .opacity))
@@ -51,6 +53,7 @@ private struct DeckEdgeView: View {
     let card: DeckBandCard
     let depth: Int
     let isNearest: Bool
+    let fanOnHold: Bool
     let select: () -> Void
     @State private var hovering = false
 
@@ -105,7 +108,7 @@ private struct DeckEdgeView: View {
                     .truncationMode(.middle)
             }
             Spacer(minLength: 8)
-            if isNearest {
+            if isNearest, fanOnHold {
                 Text(tr("Hold ⌃⌥ to look through", "按住 ⌃⌥ 翻看"))
                     .font(.system(size: 10.5, weight: .medium, design: .rounded))
                     .foregroundStyle(.tertiary)

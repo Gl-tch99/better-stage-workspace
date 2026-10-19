@@ -109,7 +109,7 @@ extension Coordinator {
             writeWorkspaces: { [weak self] rows in self?.writeWorkspaces(rows) },
             writeFloatRules: { [weak self] rows in self?.writeFloatRules(rows) },
             setShortcuts: { [weak self] combos, command in self?.setShortcuts(combos, for: command) },
-            resetShortcuts: { [weak self] in self?.updateSettings { $0.hotkeys = nil } },
+            removeAllShortcuts: { [weak self] in self?.updateSettings { $0.hotkeys = nil } },
             pauseShortcuts: { [weak self] paused in self?.pauseShortcuts(paused) },
             toggleLaunchAtLogin: { [weak self] in
                 self?.toggleLaunchAtLogin()
@@ -200,6 +200,7 @@ extension Coordinator {
                 guard let window = state.windows[id] else { return nil }
                 return DeckBandCard(id: id, icon: icon(for: window.pid), app: appName(for: window.pid), title: title(of: id))
             }
+            if ui.deckBand.model.fanOnHold != state.stage.fanDeckOnHold { ui.deckBand.model.fanOnHold = state.stage.fanDeckOnHold }
             ui.deckBand.show(cards, at: band, above: ui.demoDesktop.map { (StageLevel.demoDesktop, $0.windowNumber) })
         } else {
             ui.deckBand.hide()
@@ -282,7 +283,7 @@ extension Coordinator {
             DispatchQueue.main.asyncAfter(deadline: .now() + state.stage.holdDelay, execute: work)
         case .controlOption:
             ui.overviewTimer?.cancel()
-            guard !ui.overview.isOpen, !ui.fan.isOpen, let active = state.operationDisplay.flatMap({ state.activeWorkspace[$0] }),
+            guard state.stage.fanDeckOnHold, !ui.overview.isOpen, !ui.fan.isOpen, let active = state.operationDisplay.flatMap({ state.activeWorkspace[$0] }),
                   state.deck(of: active).count > 1 else { return }
             ui.fanTimer?.cancel()
             let work = DispatchWorkItem { [weak self] in self?.openFan() }
@@ -343,13 +344,13 @@ extension Coordinator {
               let active = state.activeWorkspace[main], !stage.fan.isOpen else { return }
         let deck = state.deck(of: active)
         guard deck.count > 1 else { return }
-        stage.fanHeldByKeys = stage.modifiers.held == .controlOption
+        stage.fanHeldByKeys = state.stage.fanDeckOnHold && stage.modifiers.held == .controlOption
         let cards = deck.compactMap { id -> FanModel.Card? in
             guard let window = state.windows[id] else { return nil }
             return FanModel.Card(id: id, app: appName(for: window.pid), title: title(of: id), pid: window.pid)
         }
         // The cards fan out from where the front window is, below the band.
-        stage.fan.open(cards, screen: screen, area: state.placedFrame(of: deck[0]) ?? area, icon: { [weak self] in self?.icon(for: $0) })
+        stage.fan.open(cards, heldByKeys: stage.fanHeldByKeys, screen: screen, area: state.placedFrame(of: deck[0]) ?? area, icon: { [weak self] in self?.icon(for: $0) })
         stage.transientKeys.register([
             (KeyCombo(key: "escape", modifiers: [.control, .option]), { [weak self] in self?.cancelFan() }),
             (KeyCombo(key: "escape", modifiers: []), { [weak self] in self?.cancelFan() }),
@@ -399,7 +400,7 @@ extension Coordinator {
             return true
         }
         if case .focus(let direction) = command, !ui.fan.isOpen, direction == .up || direction == .down,
-           ui.modifiers.held == .controlOption, canShowStage,
+           state.stage.fanDeckOnHold, ui.modifiers.held == .controlOption, canShowStage,
            let active = state.operationDisplay.flatMap({ state.activeWorkspace[$0] }), state.deck(of: active).count > 1 {
             // ↑ ↓ with ⌃⌥ held fan the deck out at once and look through it; letting go picks.
             ui.overviewTimer?.cancel()
@@ -596,7 +597,7 @@ extension Coordinator {
                 row.apps.map { StoredSettings.AppRule(bundleId: $0.bundleID, workspace: String(row.index), follow: $0.follow ? true : nil) }
             }
             if let hotkeys = settings.hotkeys {
-                settings.hotkeys = ConfigLoader.hotkeyOverrides(hotkeys, from: workspaces, keeping: rows.count)
+                settings.hotkeys = ConfigLoader.hotkeyEntries(hotkeys, from: workspaces, keeping: rows.count)
             }
         }
     }
@@ -612,7 +613,7 @@ extension Coordinator {
         let bindings = config.hotkeys.filter { $0.command != command && !combos.contains($0.combo) }
             + combos.map { HotkeyBinding(combo: $0, command: command) }
         let workspaces = config.workspaces
-        updateSettings { $0.hotkeys = ConfigLoader.hotkeyOverrides(for: bindings, workspaces: workspaces) }
+        updateSettings { $0.hotkeys = ConfigLoader.hotkeyEntries(for: bindings, workspaces: workspaces) }
     }
 
     /// The command as the shortcuts list names it.

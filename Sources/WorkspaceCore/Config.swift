@@ -80,9 +80,11 @@ public struct StoredSettings: Codable, Sendable {
     public var shelf: Shelf?
     /// "option" (hold ⌥ to see every workspace) or "off".
     public var overviewKey: String?
+    /// Holding ⌃⌥ on a deck fans it out. Off unless set.
+    public var fanDeckOnHold: Bool?
     /// Seconds ⌥ or ⌃⌥ is held before the overview or the deck fan opens, 0.1–2.
     public var holdDelay: Double?
-    /// Combo → command, e.g. `"alt+1": "workspace 1"`. Merged over the default bindings; "none" unbinds.
+    /// Combo → command, e.g. `"alt+1": "workspace 1"`. Nothing is bound unless set here.
     public var hotkeys: [String: String]?
     public var previewFPS: Double?
 
@@ -210,37 +212,6 @@ public enum ConfigLoader {
     public static let shelfHeightRange = 96.0...320.0
     public static let holdDelayRange = 0.1...2.0
 
-    public static let defaultHotkeys: [(String, String)] = {
-        var bindings: [(String, String)] = []
-        for n in 1...9 {
-            bindings.append(("alt+\(n)", "workspace \(n)"))
-            bindings.append(("alt+shift+\(n)", "move-window \(n)"))
-        }
-        bindings += [
-            ("alt+tab", "workspace-back-and-forth"),
-            ("alt+]", "workspace-next"),
-            ("alt+[", "workspace-prev"),
-        ]
-        for direction in Direction.allCases {
-            bindings.append(("ctrl+alt+\(direction.rawValue)", "focus \(direction.rawValue)"))
-            bindings.append(("ctrl+alt+shift+\(direction.rawValue)", "swap \(direction.rawValue)"))
-        }
-        // Vim-style focus, in the order left, down, up, right.
-        for (key, direction) in zip(["h", "j", "k", "l"], ["left", "down", "up", "right"]) {
-            bindings.append(("ctrl+alt+\(key)", "focus \(direction)"))
-        }
-        bindings += [
-            ("ctrl+alt+=", "resize grow"),
-            ("ctrl+alt+-", "resize shrink"),
-            ("ctrl+alt+0", "balance"),
-            ("ctrl+alt+r", "rotate"),
-            // ⌃⌥T is commonly taken by launchers' keyboard taps and never reaches hotkeys.
-            ("ctrl+alt+space", "toggle-layout"),
-            ("ctrl+alt+f", "toggle-float"),
-        ]
-        return bindings
-    }()
-
     public static func resolve(data: Data) throws -> ConfigLoadResult {
         let file = try JSONDecoder().decode(StoredSettings.self, from: data)
         return resolve(file)
@@ -347,6 +318,7 @@ public enum ConfigLoader {
                                   "总览键“\(text)”无效，可选 option、off"))
             }
         }
+        if let fan = file.fanDeckOnHold { stage.fanDeckOnHold = fan }
         if let delay = file.holdDelay { stage.holdDelay = min(max(delay, holdDelayRange.lowerBound), holdDelayRange.upperBound) }
         if let outer = file.gaps?.outer { stage.gap = min(max(outer, gapRange.lowerBound), gapRange.upperBound) }
         if let inner = file.gaps?.inner { layout.innerGap = min(max(inner, gapRange.lowerBound), gapRange.upperBound) }
@@ -371,15 +343,13 @@ public enum ConfigLoader {
         return nil
     }
 
-    /// Configured bindings replace or unbind ("none") the same combos, and a configured command
-    /// releases every default combo bound to it. A configured binding that fails to parse still
-    /// takes its combo away from the default, but releases no command.
-    private static func resolveHotkeys(_ configured: [String: String]?, lookup: (String) -> WorkspaceID?,
+    /// The stored bindings; there are no others.
+    private static func resolveHotkeys(_ stored: [String: String]?, lookup: (String) -> WorkspaceID?,
                                        language: Language, warnings: inout [String]) -> [HotkeyBinding] {
         let t = language.text
         var claimed = Set<KeyCombo>()
-        var configuredBindings: [HotkeyBinding] = []
-        for (comboText, commandText) in (configured ?? [:]).sorted(by: { $0.key < $1.key }) {
+        var bindings: [HotkeyBinding] = []
+        for (comboText, commandText) in (stored ?? [:]).sorted(by: { $0.key < $1.key }) {
             guard let combo = KeyCombo(parsing: comboText) else {
                 warnings.append(t("Shortcut \"\(comboText)\" is not recognized", "快捷键“\(comboText)”无法识别"))
                 continue
@@ -389,24 +359,14 @@ public enum ConfigLoader {
                                   "快捷键 \(combo) 重复绑定，已忽略“\(commandText)”"))
                 continue
             }
-            if commandText.trimmingCharacters(in: .whitespaces).lowercased() == "none" { continue }
             switch parseCommand(commandText, lookup: lookup, language: language) {
             case .success(let command):
-                configuredBindings.append(HotkeyBinding(combo: combo, command: command))
+                bindings.append(HotkeyBinding(combo: combo, command: command))
             case .failure(let error):
                 warnings.append(t("Shortcut \(combo): \(error.message)", "快捷键 \(combo)：\(error.message)"))
             }
         }
-
-        let configuredCommands = Set(configuredBindings.map(\.command))
-        // Default bindings beyond the configured workspace count are silently dropped.
-        let defaults = defaultHotkeys.compactMap { text, commandText -> HotkeyBinding? in
-            guard let combo = KeyCombo(parsing: text), !claimed.contains(combo),
-                  case .success(let command) = parseCommand(commandText, lookup: lookup, language: language),
-                  !configuredCommands.contains(command) else { return nil }
-            return HotkeyBinding(combo: combo, command: command)
-        }
-        return defaults + configuredBindings
+        return bindings
     }
 
     struct CommandError: Error { let message: String }
@@ -482,35 +442,23 @@ public enum ConfigLoader {
         }
     }
 
-    /// The fewest `hotkeys` entries that, merged over the default hotkeys of `workspaces`, give
-    /// exactly `bindings`: a command keeping its default combos needs none, one with other combos
-    /// lists them, and one without any unbinds its defaults that no other command took.
-    public static func hotkeyOverrides(for bindings: [HotkeyBinding], workspaces: [WorkspaceDefinition]) -> [String: String] {
-        var ignored: [String] = []
-        let defaults = resolveHotkeys(nil, lookup: { workspace($0, in: workspaces) }, language: .en, warnings: &ignored)
-        func combos(_ list: [HotkeyBinding]) -> [Command: Set<KeyCombo>] {
-            Dictionary(grouping: list, by: \.command).mapValues { Set($0.map(\.combo)) }
+    /// The `hotkeys` entries for exactly `bindings`.
+    public static func hotkeyEntries(for bindings: [HotkeyBinding], workspaces: [WorkspaceDefinition]) -> [String: String] {
+        var entries: [String: String] = [:]
+        for binding in bindings {
+            if let text = text(for: binding.command, workspaces: workspaces) { entries[binding.combo.storageText] = text }
         }
-        let wanted = combos(bindings), standard = combos(defaults)
-        var overrides: [String: String] = [:]
-        for (command, set) in wanted where set != standard[command] {
-            guard let text = text(for: command, workspaces: workspaces) else { continue }
-            for combo in set { overrides[combo.storageText] = text }
-        }
-        for (command, set) in standard where wanted[command] == nil {
-            for combo in set where overrides[combo.storageText] == nil { overrides[combo.storageText] = "none" }
-        }
-        return overrides
+        return entries
     }
 
     /// `hotkeys` entries for the first `count` of `workspaces`, e.g. after the last ones were
     /// removed: commands name workspaces by number so renaming keeps them, and commands for a
     /// removed workspace are dropped. Entries that do not parse are kept as they are.
-    public static func hotkeyOverrides(_ overrides: [String: String], from workspaces: [WorkspaceDefinition],
-                                       keeping count: Int) -> [String: String] {
+    public static func hotkeyEntries(_ entries: [String: String], from workspaces: [WorkspaceDefinition],
+                                     keeping count: Int) -> [String: String] {
         let kept = Set(workspaces.filter { $0.index <= count }.map(\.id))
         var result: [String: String] = [:]
-        for (combo, text) in overrides {
+        for (combo, text) in entries {
             guard case .success(let command) = parseCommand(text, lookup: { workspace($0, in: workspaces) }, language: .en) else {
                 result[combo] = text
                 continue

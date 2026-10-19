@@ -21,6 +21,7 @@ struct LayoutConfigTests {
           "gaps": { "outer": 20, "inner": 4 },
           "shelf": { "pinned": true, "height": 9999, "showWallpaper": false, "livePreview": false },
           "overviewKey": "off",
+          "fanDeckOnHold": true,
           "holdDelay": 0.5
         }
         """)
@@ -28,7 +29,7 @@ struct LayoutConfigTests {
         #expect(result.config.layout == LayoutSettings(defaultMode: .float, innerGap: 4))
         #expect(result.config.workspaces.map(\.layout) == [.bsp, .stack, .float])
         #expect(result.config.stage == StageSettings(gap: 20, shelfPinned: true, shelfHeight: 320, showsWallpaper: false,
-                                                     livePreview: false, overviewKey: .off, holdDelay: 0.5))
+                                                     livePreview: false, overviewKey: .off, fanDeckOnHold: true, holdDelay: 0.5))
     }
 
     @Test func theShelfIsADropDownAndTheOverviewKeyIsOptionByDefault() throws {
@@ -94,80 +95,27 @@ struct LayoutConfigTests {
         ])
     }
 
-    @Test func defaultHotkeysIncludeTheTilingCommands() throws {
-        let map = bindings(try resolve("{}"))
-        let ctrlAlt: Set<KeyModifier> = [.control, .option]
-        #expect(map[KeyCombo(key: "left", modifiers: ctrlAlt)] == .focus(.left))
-        #expect(map[KeyCombo(key: "down", modifiers: ctrlAlt.union([.shift]))] == .swap(.down))
-        #expect(map[KeyCombo(key: "=", modifiers: ctrlAlt)] == .resize(.grow))
-        #expect(map[KeyCombo(key: "-", modifiers: ctrlAlt)] == .resize(.shrink))
-        #expect(map[KeyCombo(key: "0", modifiers: ctrlAlt)] == .balance)
-        #expect(map[KeyCombo(key: "r", modifiers: ctrlAlt)] == .rotate)
-        // Vim-style focus next to the arrows; ⌃⌥T is taken by common launchers, so the layout
-        // toggle sits on ⌃⌥Space.
-        for (key, direction) in [("h", Direction.left), ("j", .down), ("k", .up), ("l", .right)] {
-            #expect(map[KeyCombo(key: key, modifiers: ctrlAlt)] == .focus(direction))
-        }
-        #expect(map[KeyCombo(key: "space", modifiers: ctrlAlt)] == .toggleLayout)
-        #expect(map[KeyCombo(key: "t", modifiers: ctrlAlt)] == nil)
-        #expect(map[KeyCombo(key: "f", modifiers: ctrlAlt)] == .toggleFloat)
-        // Only the main display is managed: nothing moves workspaces between displays.
-        #expect(map[KeyCombo(key: "right", modifiers: ctrlAlt.union([.command]))] == nil)
-    }
-
-    @Test func configuredHotkeysMergeOverTheDefaults() throws {
+    @Test func onlyTheStoredShortcutsAreBound() throws {
         let result = try resolve("""
         {
           "workspaces": [ { "name": "代码" }, { "name": "资料" } ],
           "hotkeys": {
-            "ctrl+alt+r": "none",
-            "alt+1": "move-window-follow 资料",
-            "ctrl+alt+shift+t": "toggle-layout"
-          }
-        }
-        """)
-        #expect(result.warnings.isEmpty)
-        let map = bindings(result)
-        let ids = result.config.workspaces.map(\.id)
-        #expect(map[KeyCombo(key: "r", modifiers: [.control, .option])] == nil)
-        #expect(map[KeyCombo(key: "1", modifiers: [.option])] == .moveWindowAndFollow(ids[1]))
-        #expect(map[KeyCombo(key: "t", modifiers: [.control, .option, .shift])] == .toggleLayout)
-        // Untouched defaults stay.
-        #expect(map[KeyCombo(key: "2", modifiers: [.option])] == .switchTo(ids[1]))
-        #expect(map[KeyCombo(key: "f", modifiers: [.control, .option])] == .toggleFloat)
-    }
-
-    @Test func configuringACommandReleasesItsDefaultCombos() throws {
-        let result = try resolve("""
-        {
-          "workspaces": [ { "name": "代码" }, { "name": "资料" } ],
-          "hotkeys": {
-            "ctrl+alt+shift+t": "toggle-layout",
+            "ctrl+alt+r": "rotate",
             "cmd+alt+h": "focus left",
             "ctrl+1": "workspace 代码",
-            "ctrl+alt+r": "none",
-            "cmd+alt+x": "explode"
+            "alt+1": "move-window-follow 资料",
+            "cmd+alt+x": "none"
           }
         }
         """)
-        let map = bindings(result)
         let ids = result.config.workspaces.map(\.id)
-        let ctrlAlt: Set<KeyModifier> = [.control, .option]
-        #expect(map[KeyCombo(key: "t", modifiers: ctrlAlt.union([.shift]))] == .toggleLayout)
-        #expect(map[KeyCombo(key: "space", modifiers: ctrlAlt)] == nil)
-        // Every default combo of the command is released, both the arrow and the vim key.
-        #expect(map[KeyCombo(key: "h", modifiers: [.command, .option])] == .focus(.left))
-        #expect(map[KeyCombo(key: "left", modifiers: ctrlAlt)] == nil)
-        #expect(map[KeyCombo(key: "h", modifiers: ctrlAlt)] == nil)
-        // Commands match after resolving workspace names, so ⌥1 is released by "workspace 代码".
-        #expect(map[KeyCombo(key: "1", modifiers: [.control])] == .switchTo(ids[0]))
-        #expect(map[KeyCombo(key: "1", modifiers: [.option])] == nil)
-        // Other defaults stay, and "none" or an invalid command releases no command.
-        #expect(map[KeyCombo(key: "2", modifiers: [.option])] == .switchTo(ids[1]))
-        #expect(map[KeyCombo(key: "right", modifiers: ctrlAlt)] == .focus(.right))
-        #expect(map[KeyCombo(key: "r", modifiers: ctrlAlt)] == nil)
-        #expect(result.config.hotkeys.filter { $0.command == .rotate }.isEmpty)
-        #expect(map[KeyCombo(key: "f", modifiers: ctrlAlt)] == .toggleFloat)
+        #expect(bindings(result) == [
+            KeyCombo(key: "r", modifiers: [.control, .option]): .rotate,
+            KeyCombo(key: "h", modifiers: [.command, .option]): .focus(.left),
+            KeyCombo(key: "1", modifiers: [.control]): .switchTo(ids[0]),
+            KeyCombo(key: "1", modifiers: [.option]): .moveWindowAndFollow(ids[1]),
+        ])
+        // "none" is not a command.
         #expect(result.warnings.count == 1)
     }
 

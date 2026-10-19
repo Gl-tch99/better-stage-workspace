@@ -56,18 +56,22 @@ public struct StageSettings: Equatable, Sendable {
     /// show the last still.
     public var livePreview: Bool
     public var overviewKey: OverviewKey
+    /// Holding ⌃⌥ on a deck fans it out; otherwise the fan opens only from the menu bar panel.
+    public var fanDeckOnHold: Bool
     /// Seconds ⌥ (overview) or ⌃⌥ (deck fan) must be held before either opens, so shortcuts
     /// of other apps that start with those keys do not set them off.
     public var holdDelay: Double
 
     public init(gap: Double = 12, shelfPinned: Bool = false, shelfHeight: Double = 150, showsWallpaper: Bool = true,
-                livePreview: Bool = true, overviewKey: OverviewKey = .option, holdDelay: Double = 1) {
+                livePreview: Bool = true, overviewKey: OverviewKey = .option, fanDeckOnHold: Bool = false,
+                holdDelay: Double = 1) {
         self.gap = gap
         self.shelfPinned = shelfPinned
         self.shelfHeight = shelfHeight
         self.showsWallpaper = showsWallpaper
         self.livePreview = livePreview
         self.overviewKey = overviewKey
+        self.fanDeckOnHold = fanDeckOnHold
         self.holdDelay = holdDelay
     }
 }

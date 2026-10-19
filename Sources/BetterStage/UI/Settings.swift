@@ -46,6 +46,7 @@ final class SettingsModel {
     var language = Language.en
     var theme = Theme.system
     var overviewOn = true
+    var fanOnHold = false
     var holdDelay = 1.0
     var shelfPinned = false
     var shelfHeight = 150.0
@@ -68,6 +69,7 @@ final class SettingsModel {
         language = config.language
         theme = config.theme
         overviewOn = config.stage.overviewKey == .option
+        fanOnHold = config.stage.fanDeckOnHold
         holdDelay = config.stage.holdDelay
         shelfPinned = config.stage.shelfPinned
         shelfHeight = config.stage.shelfHeight
@@ -111,7 +113,7 @@ struct SettingsActions {
     var writeFloatRules: ([SettingsModel.FloatRow]) -> Void = { _ in }
     /// Gives a command exactly these shortcuts, taking them from any other command.
     var setShortcuts: ([KeyCombo], Command) -> Void = { _, _ in }
-    var resetShortcuts: () -> Void = {}
+    var removeAllShortcuts: () -> Void = {}
     /// Global shortcuts are off while one is recorded.
     var pauseShortcuts: (Bool) -> Void = { _ in }
     var toggleLaunchAtLogin: () -> Void = {}
@@ -203,28 +205,13 @@ private struct GeneralPane: View {
     }
 }
 
-/// The overview, the shelf and what their previews show.
+/// The shelf and what previews show.
 private struct PreviewsPane: View {
     let model: SettingsModel
     let actions: SettingsActions
 
     var body: some View {
         Form {
-            Section(tr("Overview", "总览")) {
-                Toggle(isOn: binding(model.overviewOn) { on in actions.update { $0.overviewKey = (on ? OverviewKey.option : .off).rawValue } }) {
-                    Text(tr("Hold ⌥ to see every workspace", "按住 ⌥ 显示所有工作区"))
-                    Text(tr("A quick ⌥1–⌥9 still switches directly", "快速按 ⌥1–⌥9 仍然直接切换"))
-                }
-                LabeledContent {
-                    CommitSlider(value: model.holdDelay, range: ConfigLoader.holdDelayRange, step: 0.1,
-                                 format: { tr(String(format: "%.1f s", $0), String(format: "%.1f 秒", $0)) }) { delay in
-                        actions.update { $0.holdDelay = delay }
-                    }
-                } label: {
-                    Text(tr("Hold delay", "按住延迟"))
-                    Text(tr("Also how long ⌃⌥ is held before the deck fans out", "按住 ⌃⌥ 展开牌组也用这个时间"))
-                }
-            }
             Section(tr("Shelf", "预览架")) {
                 Toggle(isOn: binding(model.shelfPinned) { on in actions.update { $0.shelf[orNew: .init()].pinned = on } }) {
                     Text(tr("Keep the shelf on screen", "固定显示预览架"))
@@ -585,20 +572,53 @@ private struct FloatRuleView: View {
     }
 }
 
+/// Held keys, and a shortcut for every command. Only holding ⌥ is on by default; everything else
+/// is a click until it is given a shortcut here.
 private struct ShortcutsPane: View {
     let model: SettingsModel
     let actions: SettingsActions
     let recorder: ShortcutRecorder
+    @State private var confirmingRemoval = false
+
+    private var hasShortcuts: Bool {
+        model.hotkeySections.contains { $0.rows.contains { !$0.combos.isEmpty } }
+    }
 
     var body: some View {
         Form {
+            Section(tr("Held keys", "按住按键")) {
+                Toggle(isOn: binding(model.overviewOn) { on in actions.update { $0.overviewKey = (on ? OverviewKey.option : .off).rawValue } }) {
+                    Text(tr("Hold ⌥ to see every workspace", "按住 ⌥ 显示所有工作区"))
+                    Text(tr("Shortcuts with ⌥ still act at once", "带 ⌥ 的快捷键仍然立即生效"))
+                }
+                Toggle(isOn: binding(model.fanOnHold) { on in actions.update { $0.fanDeckOnHold = on } }) {
+                    Text(tr("Hold ⌃⌥ to fan out a deck", "按住 ⌃⌥ 展开牌组"))
+                    Text(tr("↑ ↓ look through it; letting go brings the card to the front. The menu bar panel fans it out too.",
+                            "↑ ↓ 翻看，松开把这张放到最前。菜单栏面板里也能展开。"))
+                }
+                LabeledContent {
+                    CommitSlider(value: model.holdDelay, range: ConfigLoader.holdDelayRange, step: 0.1,
+                                 format: { tr(String(format: "%.1f s", $0), String(format: "%.1f 秒", $0)) }) { delay in
+                        actions.update { $0.holdDelay = delay }
+                    }
+                } label: {
+                    Text(tr("Hold delay", "按住延迟"))
+                    Text(tr("So shortcuts of other apps that start with these keys do not set them off",
+                            "避免其他 App 以这些键开头的快捷键误触"))
+                }
+                .disabled(!model.overviewOn && !model.fanOnHold)
+            }
             Section {
                 HStack {
-                    Text(tr("Click a shortcut to change it, or + to add one. Esc cancels.",
-                            "点按快捷键可以修改，点按 + 可以添加，按 Esc 取消。"))
+                    Text(tr("No shortcuts are set at first. Click + to add one, or a shortcut to change it. Esc cancels.",
+                            "默认没有快捷键。点按 + 添加，点按快捷键修改，按 Esc 取消。"))
                         .foregroundStyle(.secondary)
                     Spacer()
-                    Button(tr("Restore Defaults", "恢复默认"), action: actions.resetShortcuts)
+                    Button(tr("Remove All", "全部移除")) { confirmingRemoval = true }
+                        .disabled(!hasShortcuts)
+                        .confirmationDialog(tr("Remove every shortcut?", "移除所有快捷键？"), isPresented: $confirmingRemoval) {
+                            Button(tr("Remove All", "全部移除"), role: .destructive, action: actions.removeAllShortcuts)
+                        }
                 }
             }
             ForEach(model.hotkeySections) { section in

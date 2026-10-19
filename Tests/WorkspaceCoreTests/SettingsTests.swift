@@ -49,8 +49,12 @@ struct StoredSettingsTests {
 @Suite("Shortcut editing")
 struct ShortcutEditingTests {
     @Test func everyKeyComboIsStoredAsTextThatParsesBack() {
-        for binding in resolving(overrides: [:]).hotkeys {
-            #expect(KeyCombo(parsing: binding.combo.storageText) == binding.combo)
+        let modifiers: [Set<KeyModifier>] = [[.option], [.option, .shift], ctrlAlt, ctrlAlt.union([.shift, .command])]
+        for key in ["1", "9", "left", "down", "=", "-", "0", "space", "tab", "]", "[", "h", "f"] {
+            for set in modifiers {
+                let combo = KeyCombo(key: key, modifiers: set)
+                #expect(KeyCombo(parsing: combo.storageText) == combo)
+            }
         }
         #expect(KeyCombo(key: "left", modifiers: [.command, .shift, .control]).storageText == "ctrl+shift+cmd+left")
     }
@@ -78,38 +82,29 @@ struct ShortcutEditingTests {
         }
     }
 
-    @Test func theDefaultShortcutsNeedNoOverrides() {
+    @Test func withoutShortcutsNothingIsStored() {
         let config = resolving(overrides: [:])
-        #expect(ConfigLoader.hotkeyOverrides(for: config.hotkeys, workspaces: config.workspaces).isEmpty)
+        #expect(ConfigLoader.hotkeyEntries(for: [], workspaces: config.workspaces).isEmpty)
     }
 
-    @Test func aNewShortcutReplacesTheDefaultOnes() {
+    @Test func everyShortcutIsStoredAndReadBack() {
         let config = resolving(overrides: [:])
-        let x = KeyCombo(key: "x", modifiers: ctrlAlt)
-        let wanted = config.hotkeys.filter { $0.command != .rotate } + [HotkeyBinding(combo: x, command: .rotate)]
-        let overrides = ConfigLoader.hotkeyOverrides(for: wanted, workspaces: config.workspaces)
-        #expect(overrides == ["ctrl+alt+x": "rotate"])
-        #expect(bindings(resolving(overrides: overrides)) == Set(wanted))
+        let wanted = [HotkeyBinding(combo: KeyCombo(key: "x", modifiers: ctrlAlt), command: .rotate),
+                      HotkeyBinding(combo: KeyCombo(key: "left", modifiers: ctrlAlt), command: .focus(.left)),
+                      HotkeyBinding(combo: KeyCombo(key: "h", modifiers: ctrlAlt), command: .focus(.left))]
+        let entries = ConfigLoader.hotkeyEntries(for: wanted, workspaces: config.workspaces)
+        #expect(entries == ["ctrl+alt+x": "rotate", "ctrl+alt+left": "focus left", "ctrl+alt+h": "focus left"])
+        #expect(bindings(resolving(overrides: entries)) == Set(wanted))
     }
 
-    @Test func aCommandWithoutShortcutsUnbindsItsDefaults() {
-        let config = resolving(overrides: [:])
-        let wanted = config.hotkeys.filter { $0.command != .focus(.left) }
-        let overrides = ConfigLoader.hotkeyOverrides(for: wanted, workspaces: config.workspaces)
-        #expect(overrides == ["ctrl+alt+left": "none", "ctrl+alt+h": "none"])
-        #expect(bindings(resolving(overrides: overrides)) == Set(wanted))
-    }
-
-    /// Giving one command the shortcut of another leaves that one without it, not with its defaults back.
+    /// Giving one command the shortcut of another leaves that one without it.
     @Test func aTakenShortcutLeavesItsCommand() {
         let config = resolving(overrides: ["ctrl+alt+x": "rotate"])
         let x = KeyCombo(key: "x", modifiers: ctrlAlt)
-        let wanted = config.hotkeys.filter { $0.combo != x && $0.command != .balance } + [HotkeyBinding(combo: x, command: .balance)]
-        let overrides = ConfigLoader.hotkeyOverrides(for: wanted, workspaces: config.workspaces)
-        #expect(overrides == ["ctrl+alt+x": "balance", "ctrl+alt+r": "none"])
-        let resolved = resolving(overrides: overrides)
-        #expect(bindings(resolved) == Set(wanted))
-        #expect(!resolved.hotkeys.contains { $0.command == .rotate })
+        let wanted = config.hotkeys.filter { $0.combo != x } + [HotkeyBinding(combo: x, command: .balance)]
+        let entries = ConfigLoader.hotkeyEntries(for: wanted, workspaces: config.workspaces)
+        #expect(entries == ["ctrl+alt+x": "balance"])
+        #expect(!resolving(overrides: entries).hotkeys.contains { $0.command == .rotate })
     }
 
     @Test func workspaceShortcutsAreStoredByNumber() {
@@ -117,17 +112,17 @@ struct ShortcutEditingTests {
         settings.workspaces = [.init(name: "Code"), .init()]
         let config = resolve(settings).config
         let combo = KeyCombo(key: "c", modifiers: [.control, .command])
-        let wanted = config.hotkeys + [HotkeyBinding(combo: combo, command: .moveWindowAndFollow(config.workspaces[0].id))]
-        #expect(ConfigLoader.hotkeyOverrides(for: wanted, workspaces: config.workspaces) == ["ctrl+cmd+c": "move-window-follow 1"])
+        let wanted = [HotkeyBinding(combo: combo, command: .moveWindowAndFollow(config.workspaces[0].id))]
+        #expect(ConfigLoader.hotkeyEntries(for: wanted, workspaces: config.workspaces) == ["ctrl+cmd+c": "move-window-follow 1"])
     }
 
     /// Names give way to numbers, so renaming keeps the shortcuts, and removed workspaces lose theirs.
-    @Test func overridesFollowTheWorkspaces() {
+    @Test func shortcutsFollowTheWorkspaces() {
         var settings = StoredSettings()
         settings.workspaces = [.init(name: "Code"), .init(), .init(), .init()]
         let workspaces = resolve(settings).config.workspaces
-        let overrides = ["ctrl+1": "workspace Code", "ctrl+4": "move-window 4", "alt+1": "none", "ctrl+alt+b": "balance"]
-        #expect(ConfigLoader.hotkeyOverrides(overrides, from: workspaces, keeping: 3)
-            == ["ctrl+1": "workspace 1", "alt+1": "none", "ctrl+alt+b": "balance"])
+        let entries = ["ctrl+1": "workspace Code", "ctrl+4": "move-window 4", "ctrl+alt+b": "balance"]
+        #expect(ConfigLoader.hotkeyEntries(entries, from: workspaces, keeping: 3)
+            == ["ctrl+1": "workspace 1", "ctrl+alt+b": "balance"])
     }
 }

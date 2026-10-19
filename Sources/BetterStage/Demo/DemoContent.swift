@@ -54,15 +54,19 @@ final class DemoContent: FrameSource {
         self.hub = hub
     }
 
-    /// Built-in settings: "Code" tiles, "Design" is free, "Research" is a deck. The settings
-    /// window changes them in memory; nothing is saved.
+    /// Built-in settings: "Code" tiles, "Design" is free, "Research" is a deck. The tour shows
+    /// ⌃⌥ fanning a deck and ⌥1 switching, so both are on. The settings window changes them in
+    /// memory; nothing is saved.
     static func settings() -> StoredSettings {
+        let switching = (1...7).map { #""alt+\#($0)": "workspace \#($0)""# }.joined(separator: ", ")
         let json = """
         {
           "workspaces": [ { "name": "Code" }, { "name": "Design", "layout": "free" }, { "name": "Research", "layout": "deck" },
                           { "name": "Chat" }, {}, {}, {} ],
           "gaps": { "outer": 12, "inner": 8 },
-          "shelf": { "pinned": \(CommandLine.arguments.contains("--pinned")) }
+          "shelf": { "pinned": \(CommandLine.arguments.contains("--pinned")) },
+          "fanDeckOnHold": true,
+          "hotkeys": { \(switching) }
         }
         """
         return (try? JSONDecoder().decode(StoredSettings.self, from: Data(json.utf8))) ?? StoredSettings()

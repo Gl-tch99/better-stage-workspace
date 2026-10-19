@@ -17,6 +17,8 @@ final class FanModel {
     var cards: [Card] = []
     var selected = 0
     var isOpen = false
+    /// Opened by holding ⌃⌥, so letting go picks; otherwise Return or a click does.
+    var heldByKeys = false
 }
 
 private struct FanLabel: View {
@@ -41,8 +43,13 @@ private struct FanLabel: View {
                     Text(tr("Look through", "翻看"))
                 }
                 HStack(spacing: 4) {
-                    KeyCap(text: "⌃⌥", tint: .white.opacity(0.22), size: 10)
-                    Text(tr("Release to bring it to the front", "松开放到最前"))
+                    if fan.heldByKeys {
+                        KeyCap(text: "⌃⌥", tint: .white.opacity(0.22), size: 10)
+                        Text(tr("Release to bring it to the front", "松开放到最前"))
+                    } else {
+                        KeyCap(text: "↩", tint: .white.opacity(0.22), size: 10)
+                        Text(tr("Bring it to the front", "放到最前"))
+                    }
                 }
             }
             .font(.system(size: 12, weight: .medium))
@@ -148,8 +155,9 @@ final class DeckFanController {
     var windowNumber: Int { panel.windowNumber }
 
     /// `screen` and `area` are in AX coordinates; the first card is the front window.
-    func open(_ cards: [FanModel.Card], screen: CGRect, area: CGRect, icon: (pid_t) -> CGImage?) {
+    func open(_ cards: [FanModel.Card], heldByKeys: Bool, screen: CGRect, area: CGRect, icon: (pid_t) -> CGImage?) {
         orderOutWork?.cancel()
+        fan.heldByKeys = heldByKeys
         clearCards()
         panel.place(screen)
         panel.contentView?.frame = CGRect(origin: .zero, size: screen.size)
