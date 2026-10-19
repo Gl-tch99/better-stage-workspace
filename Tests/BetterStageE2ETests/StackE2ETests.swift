@@ -22,7 +22,7 @@ final class StackE2ETests {
     init() throws {
         try #require(AXIsProcessTrusted(), "the process running the tests needs Accessibility permission")
         host = try WindowHost()
-        let config = try ConfigLoader.resolve(data: Data(#"{ "layout": { "default": "stack" }, "workspaces": [ {} ] }"#.utf8)).config
+        let config = try ConfigLoader.resolve(data: Data(#"{ "layout": { "default": "deck" }, "workspaces": [ {} ] }"#.utf8)).config
         let displays = Displays.current()
         guard let main = displays.first(where: { $0.isMain }) else { throw E2EFailure(description: "no main display") }
         self.main = main

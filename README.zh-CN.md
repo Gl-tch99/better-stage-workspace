@@ -72,7 +72,7 @@ swift run BetterStage --demo --open overview  # 或 deck、fan、shelf、panel�
 - **窗口**：默认布局、间距、调暗其他 App，以及始终浮动的 App（可按窗口标题）。无法调整大小的窗口总是浮动。
 - **快捷键**：点按快捷键录制新的；其他命令占用的快捷键会转过来。“移动窗口并跟过去”和“直接指定布局”默认没有快捷键。
 
-设置保存在 App 的偏好设置里；旧的 `~/.config/better-stage/config.json` 会被导入一次。
+设置保存在 App 的偏好设置里。
 
 ## 限制
 

@@ -19,7 +19,7 @@ enum Fixtures {
     }
 
     /// "代码" and unnamed "2" on the laptop; the external display borrows "资料", the last one.
-    static func threeWorkspaces(displays: [DisplayInfo] = [laptop, external], layout: String = "bsp",
+    static func threeWorkspaces(displays: [DisplayInfo] = [laptop, external], layout: String = "tiles",
                                 extra: String = "") throws -> WorkspaceState {
         let config = try config("""
         {

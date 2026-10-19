@@ -42,12 +42,11 @@ public enum LayoutMode: String, Codable, Sendable, CaseIterable {
         }
     }
 
-    /// Reads "tiles", "deck" and "free", and the original "bsp", "stack" and "float".
     public init?(configName text: String) {
         switch text.trimmingCharacters(in: .whitespaces).lowercased() {
-        case "tiles", "bsp": self = .bsp
-        case "deck", "stack": self = .stack
-        case "free", "float": self = .float
+        case "tiles": self = .bsp
+        case "deck": self = .stack
+        case "free": self = .float
         default: return nil
         }
     }

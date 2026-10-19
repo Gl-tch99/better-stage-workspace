@@ -15,7 +15,7 @@ private let area = CGRect(x: 236, y: 42, width: 1352, height: 946)
 
 /// "代码" in stack layout, active on the laptop, with windows opened and focused in order.
 private func stacked(_ count: UInt32) throws -> WorkspaceState {
-    var state = try Fixtures.threeWorkspaces(layout: "stack")
+    var state = try Fixtures.threeWorkspaces(layout: "deck")
     _ = state.noteFocusedDisplay(1)
     for id in 1...count {
         _ = state.assignNewWindow(window(id, pid: Int32(100 + id)), now: Fixtures.t0)

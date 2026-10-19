@@ -44,15 +44,6 @@ struct StoredSettingsTests {
         #expect(config.floatRules == [FloatRule(bundleID: "com.tinyspeck.slackmacgap", titleContains: "Huddle")])
         #expect(config.previewFramesPerSecond == 4)
     }
-
-    /// The config file of earlier versions decodes as stored settings.
-    @Test func theOldConfigFileDecodes() throws {
-        let file = #"{ "theme": "dark", "shelf": { "pinned": true }, "hotkeys": { "ctrl+alt+b": "balance" } }"#
-        let settings = try JSONDecoder().decode(StoredSettings.self, from: Data(file.utf8))
-        let config = resolve(settings).config
-        #expect(config.theme == .dark && config.stage.shelfPinned)
-        #expect(config.hotkeys.contains(HotkeyBinding(combo: KeyCombo(key: "b", modifiers: ctrlAlt), command: .balance)))
-    }
 }
 
 @Suite("Shortcut editing")

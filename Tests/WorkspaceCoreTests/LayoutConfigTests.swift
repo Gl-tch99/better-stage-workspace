@@ -17,7 +17,7 @@ struct LayoutConfigTests {
         let result = try resolve("""
         {
           "layout": { "default": "free" },
-          "workspaces": [ { "name": "代码", "layout": "tiles" }, { "name": "设计", "layout": "deck" }, { "name": "旧", "layout": "float" } ],
+          "workspaces": [ { "name": "代码", "layout": "tiles" }, { "name": "设计", "layout": "deck" }, { "name": "自由", "layout": "free" } ],
           "gaps": { "outer": 20, "inner": 4 },
           "shelf": { "pinned": true, "height": 9999, "showWallpaper": false, "livePreview": false },
           "overviewKey": "off",
@@ -66,14 +66,12 @@ struct LayoutConfigTests {
         #expect(result.warnings.count == 2)
     }
 
-    @Test func theOldSidebarSettingsStillApplyToPreviews() throws {
-        let legacy = try resolve(#"{ "sidebar": { "position": "right", "size": 240, "showWallpaper": false, "livePreview": false } }"#)
-        #expect(legacy.warnings.isEmpty)
-        #expect(!legacy.config.stage.showsWallpaper)
-        #expect(!legacy.config.stage.livePreview)
-        #expect(try !resolve(#"{ "strip": { "livePreview": false } }"#).config.stage.livePreview)
-        // The shelf wins over the old names.
-        #expect(try resolve(#"{ "sidebar": { "livePreview": false }, "shelf": { "livePreview": true } }"#).config.stage.livePreview)
+    @Test func onlyTheCurrentLayoutNamesAreRead() throws {
+        let result = try resolve(#"{ "layout": { "default": "stack" }, "workspaces": [ { "layout": "bsp" } ], "hotkeys": { "cmd+alt+k": "layout float" } }"#)
+        #expect(result.config.layout.defaultMode == .bsp)
+        #expect(result.config.workspaces[0].layout == nil)
+        #expect(bindings(result)[KeyCombo(key: "k", modifiers: [.command, .option])] == nil)
+        #expect(result.warnings.count == 3)
     }
 
     @Test func appRulesCanFollowAndFloatRulesAreRead() throws {
@@ -176,7 +174,7 @@ struct LayoutConfigTests {
     @Test(arguments: [
         ("focus up", Command.focus(.up)), ("swap left", .swap(.left)), ("resize grow", .resize(.grow)),
         ("resize shrink", .resize(.shrink)), ("balance", .balance), ("rotate", .rotate),
-        ("toggle-layout", .toggleLayout), ("toggle-float", .toggleFloat), ("layout stack", .setLayout(.stack)),
+        ("toggle-layout", .toggleLayout), ("toggle-float", .toggleFloat),
         ("layout deck", .setLayout(.stack)), ("layout tiles", .setLayout(.bsp)), ("layout free", .setLayout(.float)),
     ])
     func tilingCommandsParse(text: String, expected: Command) throws {
@@ -190,25 +188,12 @@ struct LayoutConfigTests {
         #expect(result.warnings.count == 3)
     }
 
-    @Test func stackIsALayout() throws {
-        let result = try resolve(#"{ "layout": { "default": "stack" }, "workspaces": [ { "layout": "float" } ] }"#)
+    @Test func deckIsALayout() throws {
+        let result = try resolve(#"{ "layout": { "default": "deck" }, "workspaces": [ { "layout": "free" } ] }"#)
         #expect(result.warnings.isEmpty)
         #expect(result.config.layout.defaultMode == .stack)
         let state = WorkspaceState(config: result.config, displays: [Fixtures.laptop])
         #expect(state.workspaces[0].layout == .float)
-    }
-
-    /// Only the main display is managed, so settings that target other displays are dropped with a hint.
-    @Test func displaySettingsAreIgnoredWithAWarning() throws {
-        let result = try resolve("""
-        {
-          "workspaces": [ { "name": "代码", "display": "main" }, { "name": "资料", "display": "secondary" } ],
-          "hotkeys": { "ctrl+alt+cmd+right": "move-workspace-to-next-display" }
-        }
-        """)
-        #expect(result.config.workspaces.map(\.label) == ["代码", "资料"])
-        #expect(result.warnings.count == 2)
-        #expect(bindings(result)[KeyCombo(key: "right", modifiers: [.control, .option, .command])] == nil)
     }
 }
 

@@ -61,7 +61,7 @@ struct TilingTests {
     }
 
     @Test func workspacesCanStartInFreeLayout() throws {
-        let config = try Fixtures.config(#"{ "workspaces": [ { "name": "代码" }, { "name": "设计", "layout": "float" } ]}"#)
+        let config = try Fixtures.config(#"{ "workspaces": [ { "name": "代码" }, { "name": "设计", "layout": "free" } ]}"#)
         var state = WorkspaceState(config: config, displays: [Fixtures.laptop])
         _ = state.switchTo(state.id("设计"), now: Fixtures.t0)
         _ = state.assignNewWindow(window(1), now: Fixtures.t0)
@@ -145,7 +145,7 @@ struct LayoutSwitchingTests {
     }
 
     @Test func freeWindowsAreTiledLeftToRightWhenNoTreeExists() throws {
-        var state = try Fixtures.threeWorkspaces(layout: "float")
+        var state = try Fixtures.threeWorkspaces(layout: "free")
         _ = state.noteFocusedDisplay(1)
         _ = state.assignNewWindow(window(1, frame: CGRect(x: 900, y: 100, width: 500, height: 400)), now: Fixtures.t0)
         _ = state.assignNewWindow(window(2, frame: CGRect(x: 300, y: 100, width: 500, height: 400)), now: Fixtures.t0)
@@ -404,7 +404,7 @@ struct TiledMouseTests {
     }
 
     @Test func aStackCardRefusingTheAreaStaysInTheStack() throws {
-        var state = try Fixtures.threeWorkspaces(layout: "stack")
+        var state = try Fixtures.threeWorkspaces(layout: "deck")
         _ = state.noteFocusedDisplay(1)
         _ = state.assignNewWindow(window(1), now: Fixtures.t0)
         let changed = state.windowRefusedCell(w(1), actualSize: CGSize(width: 2000, height: 500))

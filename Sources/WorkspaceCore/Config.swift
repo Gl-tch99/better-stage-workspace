@@ -1,13 +1,11 @@
 import Foundation
 
 /// The settings as the settings window saves them, encoded as JSON. Every field is optional so
-/// an unset one takes its default. The config file of earlier versions has the same shape.
+/// an unset one takes its default.
 public struct StoredSettings: Codable, Sendable {
     public struct WorkspaceEntry: Codable, Sendable {
         public var name: String?
-        /// No longer supported: only the main display is managed. Read only to warn about it.
-        public var display: String?
-        /// "tiles", "deck" or "free" (or "bsp", "stack", "float"); falls back to `layout.default`.
+        /// "tiles", "deck" or "free"; falls back to `layout.default`.
         public var layout: String?
         /// "#RRGGBB"; falls back to the palette color of the workspace's position.
         public var color: String?
@@ -66,15 +64,6 @@ public struct StoredSettings: Codable, Sendable {
         public init() {}
     }
 
-    /// The sidebar of earlier versions. Its preview settings still apply; position and size are
-    /// read only so old config files keep decoding.
-    public struct Sidebar: Codable, Sendable {
-        public var position: String?
-        public var size: Double?
-        public var showWallpaper: Bool?
-        public var livePreview: Bool?
-    }
-
     /// "en" or "zh".
     public var language: String?
     /// "system", "dark" or "light".
@@ -93,9 +82,6 @@ public struct StoredSettings: Codable, Sendable {
     public var overviewKey: String?
     /// Seconds ⌥ or ⌃⌥ is held before the overview or the deck fan opens, 0.1–2.
     public var holdDelay: Double?
-    /// Earlier names of the shelf settings, still read.
-    public var sidebar: Sidebar?
-    public var strip: Sidebar?
     /// Combo → command, e.g. `"alt+1": "workspace 1"`. Merged over the default bindings; "none" unbinds.
     public var hotkeys: [String: String]?
     public var previewFPS: Double?
@@ -330,10 +316,6 @@ public enum ConfigLoader {
                 layout: layoutMode(entry.layout, context: ("Layout of workspace \(index)", "第 \(index) 个工作区的布局")),
                 color: color))
         }
-        if entries.contains(where: { $0.display != nil }) {
-            warnings.append(t("The workspace \"display\" field is no longer supported (only the main display is managed) and was ignored",
-                              "工作区的 display 字段已不再支持（只管理主显示器），已忽略"))
-        }
 
         let lookup = { workspace($0, in: definitions) }
 
@@ -353,11 +335,10 @@ public enum ConfigLoader {
         let hotkeys = resolveHotkeys(file.hotkeys, lookup: lookup, language: language, warnings: &warnings)
 
         var stage = StageSettings()
-        let legacy = file.sidebar ?? file.strip
         if let pinned = file.shelf?.pinned { stage.shelfPinned = pinned }
         if let height = file.shelf?.height { stage.shelfHeight = min(max(height, shelfHeightRange.lowerBound), shelfHeightRange.upperBound) }
-        if let wallpaper = file.shelf?.showWallpaper ?? legacy?.showWallpaper { stage.showsWallpaper = wallpaper }
-        if let live = file.shelf?.livePreview ?? legacy?.livePreview { stage.livePreview = live }
+        if let wallpaper = file.shelf?.showWallpaper { stage.showsWallpaper = wallpaper }
+        if let live = file.shelf?.livePreview { stage.livePreview = live }
         if let text = file.overviewKey {
             if let key = OverviewKey(rawValue: text.trimmingCharacters(in: .whitespaces).lowercased()) {
                 stage.overviewKey = key

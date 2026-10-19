@@ -72,7 +72,7 @@ Open them from the menu bar dots › Settings…; changes apply at once.
 - **Windows**: default layout, gaps, dimming of other apps, and apps that always float (optionally by window title). Windows that cannot be resized always float.
 - **Shortcuts**: click a shortcut to record a new one; a shortcut taken from another command moves over. Moving a window and following it, and choosing a layout directly, have no default shortcut.
 
-Settings live in the app's preferences; an old `~/.config/better-stage/config.json` is imported once.
+Settings live in the app's preferences.
 
 ## Limitations
 

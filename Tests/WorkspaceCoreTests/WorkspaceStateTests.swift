@@ -348,7 +348,7 @@ struct ReservedAreaTests {
     let main = CGRect(x: 236, y: 42, width: 1352, height: 946)
 
     @Test func nothingIsReservedBesideTheWindowsAndTheShelfDropsDownOverThem() throws {
-        let state = try Fixtures.threeWorkspaces(layout: "float")
+        let state = try Fixtures.threeWorkspaces(layout: "free")
         #expect(try #require(state.availableFrame(for: 1)) == main)
         let shelf = try #require(state.shelfFrame(for: 1))
         #expect(shelf == CGRect(x: 236, y: 42, width: 1352, height: 150))
@@ -356,7 +356,7 @@ struct ReservedAreaTests {
     }
 
     @Test func aPinnedShelfKeepsItsBandAboveTheWindows() throws {
-        let state = try Fixtures.threeWorkspaces(layout: "float", extra: #""shelf": { "pinned": true, "height": 120 },"#)
+        let state = try Fixtures.threeWorkspaces(layout: "free", extra: #""shelf": { "pinned": true, "height": 120 },"#)
         let shelf = try #require(state.shelfFrame(for: 1))
         let available = try #require(state.availableFrame(for: 1))
         #expect(shelf == CGRect(x: 236, y: 42, width: 1352, height: 120))
@@ -365,7 +365,7 @@ struct ReservedAreaTests {
     }
 
     @Test func newWindowsAreKeptInsideTheMainArea() throws {
-        var state = try Fixtures.threeWorkspaces(layout: "float")
+        var state = try Fixtures.threeWorkspaces(layout: "free")
         _ = state.noteFocusedDisplay(1)
         _ = state.assignNewWindow(window(1, frame: CGRect(x: 1300, y: 50, width: 900, height: 2000)), now: Fixtures.t0)
         _ = state.assignNewWindow(window(2, frame: CGRect(x: 0, y: 200, width: 500, height: 300)), now: Fixtures.t0)
@@ -376,14 +376,14 @@ struct ReservedAreaTests {
     }
 
     @Test func windowsOpenedFullSizeFillTheMainArea() throws {
-        var state = try Fixtures.threeWorkspaces(layout: "float")
+        var state = try Fixtures.threeWorkspaces(layout: "free")
         _ = state.noteFocusedDisplay(1)
         _ = state.assignNewWindow(window(1, frame: Fixtures.laptop.visibleFrame), now: Fixtures.t0)
         #expect(state.windows[WindowID(1)]?.frame == main)
     }
 
     @Test func zoomingAWindowFillsExactlyTheMainArea() throws {
-        var state = try Fixtures.threeWorkspaces(layout: "float")
+        var state = try Fixtures.threeWorkspaces(layout: "free")
         _ = state.noteFocusedDisplay(1)
         _ = state.assignNewWindow(window(1), now: Fixtures.t0)
         let corrected = state.updateFrame(WindowID(1), to: Fixtures.laptop.visibleFrame)
@@ -392,7 +392,7 @@ struct ReservedAreaTests {
     }
 
     @Test func movesInsideTheMainAreaAreAcceptedAsIs() throws {
-        var state = try Fixtures.threeWorkspaces(layout: "float")
+        var state = try Fixtures.threeWorkspaces(layout: "free")
         _ = state.noteFocusedDisplay(1)
         _ = state.assignNewWindow(window(1), now: Fixtures.t0)
         let inside = CGRect(x: 400, y: 50, width: 300, height: 300)
@@ -404,7 +404,7 @@ struct ReservedAreaTests {
     }
 
     @Test func onlyTheTopIsProtected() throws {
-        var state = try Fixtures.threeWorkspaces(layout: "float", extra: #""shelf": { "pinned": true },"#)
+        var state = try Fixtures.threeWorkspaces(layout: "free", extra: #""shelf": { "pinned": true },"#)
         _ = state.noteFocusedDisplay(1)
         _ = state.assignNewWindow(window(1), now: Fixtures.t0)
         // The pinned shelf ends at y 192; window area starts at 204.
@@ -420,7 +420,7 @@ struct ReservedAreaTests {
     }
 
     @Test func storedFramesCanBypassFitting() throws {
-        var state = try Fixtures.threeWorkspaces(layout: "float")
+        var state = try Fixtures.threeWorkspaces(layout: "free")
         _ = state.noteFocusedDisplay(1)
         _ = state.assignNewWindow(window(1), now: Fixtures.t0)
         // An app that refuses the fitted size keeps its own frame.
