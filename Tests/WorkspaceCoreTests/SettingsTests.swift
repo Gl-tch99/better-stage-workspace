@@ -46,6 +46,44 @@ struct StoredSettingsTests {
     }
 }
 
+@Suite("Settings across versions")
+struct SettingsAcrossVersionsTests {
+    /// A setting stored in a shape this version cannot read is dropped on its own; the others stay.
+    @Test func anUnreadableSettingLeavesTheOthers() throws {
+        let stored = #"""
+        {
+          "theme": "dark",
+          "previewFPS": "fast",
+          "shelf": { "pinned": true, "height": "tall" },
+          "workspaces": [ { "name": "Code", "color": 5 }, { "name": "Web", "layout": "deck" } ],
+          "appRules": [ { "bundleId": "com.apple.Safari", "workspace": "2" }, { "workspace": "1" } ],
+          "floatRules": [ 7, { "bundleId": "com.apple.Calculator" } ],
+          "hotkeys": { "alt+1": "workspace 1" },
+          "gaps": { "outer": 20, "inner": false }
+        }
+        """#
+        let settings = try JSONDecoder().decode(StoredSettings.self, from: Data(stored.utf8))
+        #expect(settings.theme == "dark")
+        #expect(settings.previewFPS == nil)
+        #expect(settings.shelf?.pinned == true && settings.shelf?.height == nil)
+        #expect(settings.workspaces?.map(\.name) == ["Code", "Web"])
+        #expect(settings.workspaces?[0].color == nil && settings.workspaces?[1].layout == "deck")
+        #expect(settings.appRules?.map(\.bundleId) == ["com.apple.Safari"])
+        #expect(settings.floatRules?.map(\.bundleId) == ["com.apple.Calculator"])
+        #expect(settings.hotkeys == ["alt+1": "workspace 1"])
+        #expect(settings.gaps?.outer == 20 && settings.gaps?.inner == nil)
+    }
+
+    /// Settings this version no longer has are gone once the settings are saved again.
+    @Test func settingsNoLongerSupportedAreDroppedOnSave() throws {
+        let stored = #"{ "language": "zh", "sidebar": { "size": 200 }, "shelf": { "pinned": true, "width": 3 } }"#
+        let settings = try JSONDecoder().decode(StoredSettings.self, from: Data(stored.utf8))
+        let saved = try #require(try JSONSerialization.jsonObject(with: JSONEncoder().encode(settings)) as? [String: Any])
+        #expect(Set(saved.keys) == ["language", "shelf"])
+        #expect((saved["shelf"] as? [String: Any])?.keys.sorted() == ["pinned"])
+    }
+}
+
 @Suite("Shortcut editing")
 struct ShortcutEditingTests {
     @Test func everyKeyComboIsStoredAsTextThatParsesBack() {

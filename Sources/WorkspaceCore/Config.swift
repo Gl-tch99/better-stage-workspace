@@ -91,6 +91,130 @@ public struct StoredSettings: Codable, Sendable {
     public init() {}
 }
 
+// MARK: Reading settings saved by another version
+
+/// Each setting is read on its own: one stored in a shape this version cannot read is dropped,
+/// instead of failing the whole read and so resetting every other setting. Settings this version
+/// does not know are ignored, and gone once the settings are saved again.
+extension StoredSettings {
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: SettingKey.self)
+        self.init()
+        language = c.lenient("language")
+        theme = c.lenient("theme")
+        dimInactiveWindows = c.lenient("dimInactiveWindows")
+        dimAmount = c.lenient("dimAmount")
+        layout = c.lenient("layout")
+        workspaces = c.lenientArray("workspaces")
+        appRules = c.lenientArray("appRules")
+        floatRules = c.lenientArray("floatRules")
+        gaps = c.lenient("gaps")
+        shelf = c.lenient("shelf")
+        overviewKey = c.lenient("overviewKey")
+        fanDeckOnHold = c.lenient("fanDeckOnHold")
+        holdDelay = c.lenient("holdDelay")
+        hotkeys = c.lenientStrings("hotkeys")
+        previewFPS = c.lenient("previewFPS")
+    }
+}
+
+extension StoredSettings.WorkspaceEntry {
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: SettingKey.self)
+        self.init(name: c.lenient("name"), layout: c.lenient("layout"), color: c.lenient("color"))
+    }
+}
+
+extension StoredSettings.AppRule {
+    /// Without its app or workspace the rule is skipped.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: SettingKey.self)
+        self.init(bundleId: try c.decode(String.self, forKey: "bundleId"), workspace: try c.decode(String.self, forKey: "workspace"),
+                  follow: c.lenient("follow"))
+    }
+}
+
+extension StoredSettings.FloatRuleEntry {
+    /// Without its app the rule is skipped.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: SettingKey.self)
+        self.init(bundleId: try c.decode(String.self, forKey: "bundleId"), title: c.lenient("title"))
+    }
+}
+
+extension StoredSettings.Layout {
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: SettingKey.self)
+        self.init()
+        defaultMode = c.lenient("default")
+    }
+}
+
+extension StoredSettings.Gaps {
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: SettingKey.self)
+        self.init()
+        outer = c.lenient("outer")
+        inner = c.lenient("inner")
+    }
+}
+
+extension StoredSettings.Shelf {
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: SettingKey.self)
+        self.init()
+        pinned = c.lenient("pinned")
+        height = c.lenient("height")
+        showWallpaper = c.lenient("showWallpaper")
+        livePreview = c.lenient("livePreview")
+    }
+}
+
+/// A stored setting's name.
+struct SettingKey: CodingKey, ExpressibleByStringLiteral {
+    let stringValue: String
+    var intValue: Int? { nil }
+    init(stringValue: String) { self.stringValue = stringValue }
+    init?(intValue: Int) { nil }
+    init(stringLiteral value: String) { stringValue = value }
+}
+
+extension KeyedDecodingContainer where Key == SettingKey {
+    /// The value, or nil when it is missing or cannot be read.
+    func lenient<T: Decodable>(_ key: SettingKey) -> T? {
+        (try? decodeIfPresent(T.self, forKey: key)) ?? nil
+    }
+
+    /// The elements that can be read; the others are skipped.
+    func lenientArray<T: Decodable>(_ key: SettingKey) -> [T]? {
+        guard var array = try? nestedUnkeyedContainer(forKey: key) else { return nil }
+        var elements: [T] = []
+        while !array.isAtEnd {
+            if let element = try? array.decode(T.self) {
+                elements.append(element)
+            } else if (try? array.decode(Skipped.self)) == nil {
+                break
+            }
+        }
+        return elements
+    }
+
+    /// The entries whose value is text; the others are skipped.
+    func lenientStrings(_ key: SettingKey) -> [String: String]? {
+        guard let entries = try? nestedContainer(keyedBy: SettingKey.self, forKey: key) else { return nil }
+        var result: [String: String] = [:]
+        for entry in entries.allKeys {
+            if let value: String = entries.lenient(entry) { result[entry.stringValue] = value }
+        }
+        return result
+    }
+}
+
+/// Reads any element, to step over one that could not be read.
+private struct Skipped: Decodable {
+    init(from decoder: Decoder) {}
+}
+
 extension Optional {
     /// The wrapped value, or `make()` to change and store, e.g. `settings.shelf[orNew: .init()].pinned = true`.
     public subscript(orNew make: @autoclosure () -> Wrapped) -> Wrapped {
