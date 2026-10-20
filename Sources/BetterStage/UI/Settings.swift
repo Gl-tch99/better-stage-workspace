@@ -121,7 +121,7 @@ struct SettingsActions {
 
 /// The tabs of the settings window, in toolbar order.
 enum SettingsPane: Int, CaseIterable {
-    case general, previews, workspaces, windows, shortcuts
+    case general, previews, workspaces, windows, shortcuts, about
 
     var title: String {
         switch self {
@@ -130,6 +130,7 @@ enum SettingsPane: Int, CaseIterable {
         case .workspaces: tr("Workspaces", "工作区")
         case .windows: tr("Windows", "窗口")
         case .shortcuts: tr("Shortcuts", "快捷键")
+        case .about: tr("About", "关于")
         }
     }
 
@@ -142,6 +143,7 @@ enum SettingsPane: Int, CaseIterable {
         case .workspaces: "square.grid.2x2"
         case .windows: "macwindow"
         case .shortcuts: "command"
+        case .about: "info.circle"
         }
     }
 }
@@ -161,6 +163,7 @@ private struct SettingsPaneView: View {
             case .workspaces: WorkspacesPane(model: model, actions: actions)
             case .windows: WindowsPane(model: model, actions: actions)
             case .shortcuts: ShortcutsPane(model: model, actions: actions, recorder: recorder)
+            case .about: AboutPane()
             }
         }
         .frame(width: Self.size.width, height: Self.size.height)
@@ -792,6 +795,81 @@ private struct CommitSlider: View {
         // Divided by a whole number, so 0.7 stays 0.7 and not 0.7000000000000001.
         let perUnit = (1 / step).rounded()
         return step < 1 ? (v * perUnit).rounded() / perUnit : (v / step).rounded() * step
+    }
+}
+
+/// The app, its version and where it comes from.
+private struct AboutPane: View {
+    private static let repository = URL(string: "https://github.com/nicholasxjy/better-stage-workspace")!
+    private static let author = URL(string: "https://github.com/nicholasxjy")!
+
+    /// From the bundle; a bare `swift run` binary has none.
+    private var version: String {
+        let info = Bundle.main.infoDictionary
+        guard let short = info?["CFBundleShortVersionString"] as? String else { return tr("Development build", "开发版本") }
+        let full = (info?["CFBundleVersion"] as? String).map { "\(short) (\($0))" } ?? short
+        return tr("Version \(full)", "版本 \(full)")
+    }
+
+    var body: some View {
+        Form {
+            Section {
+                LabeledContent(tr("Author", "作者")) {
+                    Link("nicholasxjy", destination: Self.author)
+                }
+                LabeledContent(tr("Source code", "源代码")) {
+                    Link("github.com/nicholasxjy/better-stage-workspace", destination: Self.repository)
+                }
+                LabeledContent(tr("License", "许可证")) {
+                    Link("GPL-3.0", destination: Self.repository.appending(path: "blob/main/LICENSE"))
+                }
+            } header: {
+                hero
+            }
+            Section {
+                LabeledContent(tr("Found a bug or have an idea?", "遇到问题或有想法？")) {
+                    Link(tr("Open an issue", "提交 Issue"), destination: Self.repository.appending(path: "issues"))
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .scrollDisabled(true)
+    }
+
+    private var hero: some View {
+        VStack(spacing: 10) {
+            Image(nsImage: NSApp.applicationIconImage)
+                .resizable()
+                .frame(width: 96, height: 96)
+                .shadow(color: .black.opacity(0.18), radius: 10, y: 4)
+            Text("Better Stage").font(.title.bold()).foregroundStyle(.primary)
+            Text(tr("A macOS workspace manager that leaves the screen to your windows.",
+                    "把屏幕留给窗口的 macOS 工作区管理器。"))
+                .font(.body)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+            // The menu bar at rest: the current workspace glows, the others are dots.
+            HStack(spacing: 7) {
+                ForEach(Array(StageColor.palette.prefix(5).enumerated()), id: \.offset) { index, color in
+                    Circle()
+                        .fill(color.color.gradient)
+                        .frame(width: 8, height: 8)
+                        .shadow(color: index == 0 ? color.color : .clear, radius: 4)
+                        .opacity(index == 0 ? 1 : 0.55)
+                }
+            }
+            .padding(.top, 2)
+            Text(version)
+                .font(.callout.monospacedDigit())
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 3)
+                .background(.quaternary.opacity(0.6), in: Capsule())
+                .textSelection(.enabled)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.top, 12)
+        .padding(.bottom, 16)
     }
 }
 
