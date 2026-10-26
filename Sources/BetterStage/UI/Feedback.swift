@@ -91,7 +91,9 @@ private struct DropZonesView: View {
         GeometryReader { geometry in
             let w = geometry.size.width, h = geometry.size.height
             ZStack(alignment: .topLeading) {
-                if model.allowsSides {
+                if case .dock(let side) = model.zone {
+                    zone(model.zone, Self.dockTitle(side), CGRect(x: 0, y: 0, width: w, height: h))
+                } else if model.allowsSides {
                     zone(.side(.left), tr("Left", "左侧"), CGRect(x: 0, y: h * 0.22, width: w * 0.22, height: h * 0.56))
                     zone(.side(.right), tr("Right", "右侧"), CGRect(x: w * 0.78, y: h * 0.22, width: w * 0.22, height: h * 0.56))
                     zone(.side(.up), tr("Top", "上方"), CGRect(x: w * 0.25, y: 0, width: w * 0.5, height: h * 0.22))
@@ -104,6 +106,15 @@ private struct DropZonesView: View {
             .padding(8)
         }
         .animation(Motion.hover, value: model.zone)
+    }
+
+    private static func dockTitle(_ side: Direction) -> String {
+        switch side {
+        case .left: tr("Left column", "左侧整列")
+        case .right: tr("Right column", "右侧整列")
+        case .up: tr("Top row", "顶部整行")
+        case .down: tr("Bottom row", "底部整行")
+        }
     }
 
     private func zone(_ zone: DropZone, _ title: String, _ rect: CGRect) -> some View {
@@ -124,7 +135,7 @@ private struct DropZonesView: View {
 }
 
 /// Five drop zones over the tiled window a dragged one is over: the sides split its cell, the
-/// middle swaps.
+/// middle swaps. Along an edge of the window area, one zone where the window would land.
 @MainActor
 final class DropZonesController {
     private let model = DropZonesModel()
@@ -137,7 +148,7 @@ final class DropZonesController {
         panel.contentView = host
     }
 
-    /// `frame` is the target window's cell in AX coordinates.
+    /// `frame` is the target window's cell in AX coordinates, or where a docked window would land.
     func show(over frame: CGRect, zone: DropZone, allowsSides: Bool) {
         if model.zone != zone { model.zone = zone }
         if model.allowsSides != allowsSides { model.allowsSides = allowsSides }

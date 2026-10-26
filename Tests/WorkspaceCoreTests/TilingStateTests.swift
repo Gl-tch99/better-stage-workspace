@@ -291,11 +291,11 @@ struct TiledMouseTests {
         var state = try tiledPair()
         _ = state.assignNewWindow(window(3), now: Fixtures.t0)
         _ = state.noteFocus(w(3), now: Fixtures.t0)
-        // 1 on the left; 2 above 3 on the right. Drop 3 on the top edge of 1.
-        let target = try #require(state.dropTarget(for: w(3), at: CGPoint(x: 572, y: 60)))
+        // 1 on the left; 2 above 3 on the right. Drop 3 on the top edge of 1, below the docking band.
+        let target = try #require(state.dropTarget(for: w(3), at: CGPoint(x: 572, y: 180)))
         #expect(target.window == w(1))
         #expect(target.zone == .side(.up))
-        #expect(state.dropTiledWindow(w(3), at: CGPoint(x: 572, y: 60)) == .inserted(beside: w(1), side: .up))
+        #expect(state.dropTiledWindow(w(3), at: CGPoint(x: 572, y: 180)) == .inserted(beside: w(1), side: .up))
         #expect(state.placedFrame(of: w(3)) == CGRect(x: 236, y: 42, width: 672, height: 469))
         #expect(state.placedFrame(of: w(1)) == CGRect(x: 236, y: 519, width: 672, height: 469))
         // 2 takes the whole right side again.
@@ -306,7 +306,7 @@ struct TiledMouseTests {
         let state = try tiledPair()
         #expect(state.dropTarget(for: w(2), at: CGPoint(x: 1200, y: 500)) == nil)
         #expect(state.dropTarget(for: w(2), at: CGPoint(x: 912, y: 500)) == nil)
-        #expect(state.dropTarget(for: w(2), at: CGPoint(x: 300, y: 500))?.zone == .side(.left))
+        #expect(state.dropTarget(for: w(2), at: CGPoint(x: 380, y: 500))?.zone == .side(.left))
     }
 
     @Test func splitLinesCanBeDraggedAndListed() throws {
@@ -324,6 +324,29 @@ struct TiledMouseTests {
         #expect(split.ratio(at: CGPoint(x: 0, y: 0), gap: 8) == BSPTree.ratioRange.lowerBound)
         let noSplitThere = state.setSplitRatio(in: ws, at: [true], to: 0.5)
         #expect(!noSplitThere)
+    }
+
+    @Test func droppingAlongAnEdgeOfTheWindowAreaGivesTheWindowThatWholeSide() throws {
+        // 1 and 2 side by side; 1 dragged down within its own half, into the band along the bottom.
+        var state = try tiledPair()
+        let bottomRow = CGRect(x: 236, y: 519, width: 1352, height: 469)
+        let target = try #require(state.dropTarget(for: w(1), at: CGPoint(x: 572, y: 950)))
+        #expect(target.window == nil)
+        #expect(target.zone == .dock(.down))
+        #expect(target.frame == bottomRow)
+        #expect(state.dropTiledWindow(w(1), at: CGPoint(x: 572, y: 950)) == .docked(.down))
+        #expect(state.placedFrame(of: w(1)) == bottomRow)
+        #expect(state.placedFrame(of: w(2)) == CGRect(x: 236, y: 42, width: 1352, height: 469))
+        // From there, the left edge makes it a column beside the other one again.
+        #expect(state.dropTiledWindow(w(1), at: CGPoint(x: 260, y: 500)) == .docked(.left))
+        #expect(state.placedFrame(of: w(1)) == leftHalf)
+    }
+
+    @Test func aLoneTiledWindowHasNowhereToDock() throws {
+        var state = try Fixtures.threeWorkspaces()
+        _ = state.noteFocusedDisplay(1)
+        _ = state.assignNewWindow(window(1), now: Fixtures.t0)
+        #expect(state.dropTarget(for: w(1), at: CGPoint(x: 260, y: 500)) == nil)
     }
 
     @Test func droppingOnTheGutterSnapsBack() throws {
@@ -364,6 +387,62 @@ struct TiledMouseTests {
         #expect(abs(state.placedFrame(of: w(1))!.maxX - 808) < 0.001)
         #expect(abs(state.placedFrame(of: w(3))!.minX - 816) < 0.001)
         #expect(state.placedFrame(of: w(3))?.minY == 519)
+    }
+
+    @Test func aLiveEdgeDragIsMeasuredFromWhereItBegan() throws {
+        // 1 on the left; 2 and 3 side by side on the right.
+        var state = try tiledPair()
+        _ = state.assignNewWindow(window(3), now: Fixtures.t0)
+        #expect(state.dropTiledWindow(w(3), at: CGPoint(x: 1440, y: 250)) == .inserted(beside: w(2), side: .right))
+        let three = try #require(state.placedFrame(of: w(3)))
+        let baseline = try #require(state.workspace(state.id("代码"))?.tree)
+        func drag(to maxX: CGFloat) {
+            _ = state.resizeTiledWindow(w(1), to: CGRect(x: 236, y: 42, width: maxX - 236, height: 946), edges: [.right],
+                                        from: baseline)
+        }
+        drag(to: 1100)
+        #expect(abs(state.placedFrame(of: w(1))!.maxX - 1100) < 0.001)
+        #expect(state.placedFrame(of: w(3)).map { PlacementCheck.matches($0, three) } == true)
+        // Past the line between 2 and 3, which gives way, and back: it returns to where it was.
+        drag(to: 1400)
+        #expect(state.placedFrame(of: w(3))!.minX > three.minX + 100)
+        drag(to: 1100)
+        #expect(state.placedFrame(of: w(3)).map { PlacementCheck.matches($0, three) } == true)
+    }
+
+    @Test func aDraggedEdgeStopsAtTheNeighboursMinimum() throws {
+        var state = try tiledPair()
+        state.windowRefusedCell(w(2), actualSize: CGSize(width: 900, height: 500))
+        _ = state.resizeTiledWindow(w(1), to: CGRect(x: 236, y: 42, width: 764, height: 946), edges: [.right])
+        #expect(abs(state.placedFrame(of: w(1))!.maxX - 680) < 0.001)
+        #expect(abs(state.placedFrame(of: w(2))!.width - 900) < 0.001)
+    }
+
+    @Test func whereTheMinimumsCannotFitTheDraggedLineGoesWhereTheUserPutsIt() throws {
+        var state = try tiledPair()
+        state.windowRefusedCell(w(2), actualSize: CGSize(width: 900, height: 500))
+        state.windowRefusedCell(w(1), actualSize: CGSize(width: 600, height: 500))
+        // 600 + 900 do not fit in 1344 pt: the windows overlap wherever the line is.
+        _ = state.resizeTiledWindow(w(1), to: CGRect(x: 236, y: 42, width: 464, height: 946), edges: [.right])
+        #expect(abs(state.placedFrame(of: w(1))!.maxX - 700) < 0.001)
+    }
+
+    @Test func aWindowDraggedSmallerThanItsMinimumWasNotAtItsMinimum() throws {
+        var state = try tiledPair()
+        state.windowRefusedCell(w(2), actualSize: CGSize(width: 900, height: 500))
+        // The app lets the user make it 588 pt wide after all.
+        _ = state.resizeTiledWindow(w(2), to: CGRect(x: 1000, y: 42, width: 588, height: 946), edges: [.left])
+        #expect(state.windows[w(2)]?.minimumSize == CGSize(width: 588, height: 0))
+        #expect(abs(state.placedFrame(of: w(2))!.minX - 1000) < 0.001)
+    }
+
+    @Test func droppingKeepsTheKnownMinimums() throws {
+        var state = try tiledPair()
+        state.windowRefusedCell(w(2), actualSize: CGSize(width: 900, height: 500))
+        // Swapped into the narrower left cell, 2 takes the room it needs from 1 right away.
+        #expect(state.dropTiledWindow(w(1), at: CGPoint(x: 1200, y: 500)) == .swapped(with: w(2)))
+        #expect(abs(state.placedFrame(of: w(2))!.width - 900) < 0.001)
+        #expect(abs(state.placedFrame(of: w(2))!.minX - area.minX) < 0.001)
     }
 
     @Test func windowsThatRefuseTheirCellStayTiledAndGrowTheirCell() throws {

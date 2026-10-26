@@ -575,13 +575,24 @@ public struct WorkspaceState: Sendable {
         case swapped(with: WindowID)
         /// Took the given side of the other window's cell, which was split for it.
         case inserted(beside: WindowID, side: Direction)
+        /// Took the given side of the whole window area.
+        case docked(Direction)
         case snappedBack
     }
 
-    /// The tiled window the pointer is over while another one is dragged, its cell and what a
-    /// drop there would do. Only tiles layout splits cells; a deck only swaps.
-    public func dropTarget(for id: WindowID, at point: CGPoint) -> (window: WindowID, frame: CGRect, zone: DropZone)? {
+    /// What a drop of the dragged tiled window at the point would do. Along an edge of the window
+    /// area it takes that whole side, and `frame` is where it would land; over another tiled
+    /// window it swaps with it or splits its cell, and `frame` is that window's cell. Only tiles
+    /// layout splits cells and docks; a deck only swaps.
+    public func dropTarget(for id: WindowID, at point: CGPoint) -> (window: WindowID?, frame: CGRect, zone: DropZone)? {
         guard let window = windows[id], isTiled(id), let ws = workspace(window.workspace) else { return nil }
+        if ws.layout == .bsp, ws.tree.windows.count > 1, let area = area(of: ws.id),
+           let side = DropZone.dock(at: point, in: area) {
+            var tree = ws.tree
+            tree.remove(id)
+            tree.insert(id, along: side)
+            if let landing = tree.frames(in: area, gap: CGFloat(layout.innerGap))[id] { return (nil, landing, .dock(side)) }
+        }
         let frames = tiledFrames(in: window.workspace)
         // Cards behind the front one are parked, whatever their frame.
         guard let other = frames.keys.sorted().first(where: { $0 != id && isVisible($0) && frames[$0]!.contains(point) }),
@@ -590,23 +601,35 @@ public struct WorkspaceState: Sendable {
         return (other, frame, zone)
     }
 
-    /// The user released a dragged tiled window with the pointer at `point`.
+    /// The user released a dragged tiled window with the pointer at `point`. The cells it leaves
+    /// make room for the minimum sizes known.
     public mutating func dropTiledWindow(_ id: WindowID, at point: CGPoint) -> TiledDrop {
         guard let target = dropTarget(for: id, at: point), let window = windows[id] else { return .snappedBack }
-        switch target.zone {
-        case .swap:
+        let drop: TiledDrop
+        switch (target.zone, target.window) {
+        case (.swap, let other?):
             modify(window.workspace) {
-                $0.tree.swap(id, target.window)
-                $0.stack.swap(id, target.window)
+                $0.tree.swap(id, other)
+                $0.stack.swap(id, other)
             }
-            return .swapped(with: target.window)
-        case .side(let side):
+            drop = .swapped(with: other)
+        case (.side(let side), let other?):
             modify(window.workspace) {
                 $0.tree.remove(id)
-                $0.tree.insert(id, beside: target.window, on: side)
+                $0.tree.insert(id, beside: other, on: side)
             }
-            return .inserted(beside: target.window, side: side)
+            drop = .inserted(beside: other, side: side)
+        case (.dock(let side), _):
+            modify(window.workspace) {
+                $0.tree.remove(id)
+                $0.tree.insert(id, along: side)
+            }
+            drop = .docked(side)
+        default:
+            return .snappedBack
         }
+        fitMinimums(in: window.workspace)
+        return drop
     }
 
     /// The split lines between tiled windows of a workspace in tiles layout.
@@ -615,35 +638,50 @@ public struct WorkspaceState: Sendable {
         return ws.tree.splits(in: area, gap: CGFloat(layout.innerGap))
     }
 
-    /// Moves a split line, as when its handle is dragged; `ratio` is the first side's share.
+    /// Moves a split line, as when its handle is dragged; `ratio` is the first side's share. During
+    /// a drag `baseline` is the tree as it began, so a line pushed aside returns when the dragged
+    /// one comes back. Lines stop where a window would get smaller than its known minimum.
     @discardableResult
-    public mutating func setSplitRatio(in workspace: WorkspaceID, at path: [Bool], to ratio: Double) -> Bool {
-        guard self.workspace(workspace)?.layout == .bsp else { return false }
-        var changed = false
-        modify(workspace) { changed = $0.tree.setRatio(at: path, to: ratio) }
-        return changed
+    public mutating func setSplitRatio(in workspace: WorkspaceID, at path: [Bool], to ratio: Double,
+                                       from baseline: BSPTree? = nil) -> Bool {
+        guard self.workspace(workspace)?.layout == .bsp, let area = area(of: workspace) else { return false }
+        let gap = CGFloat(layout.innerGap)
+        return changingTree(of: workspace, from: baseline) { $0.setRatio(at: path, to: ratio, in: area, gap: gap) }
     }
 
     /// The user dragged an edge of a tiled window; the matching split lines follow it. The front
     /// card of a stack always fills the window area, so it snaps back.
     public mutating func resizeTiledWindow(_ id: WindowID, to frame: CGRect) -> Bool {
-        guard let window = windows[id], isTiled(id), workspace(window.workspace)?.layout == .bsp,
-              let area = area(of: window.workspace) else { return false }
-        let gap = CGFloat(layout.innerGap)
-        var changed = false
-        modify(window.workspace) { changed = $0.tree.resize(id, to: frame, in: area, gap: gap) }
-        return changed
+        guard let window = windows[id], let cell = tiledFrames(in: window.workspace)[id] else { return false }
+        return resizeTiledWindow(id, to: frame, edges: FrameMath.movedEdges(from: cell, to: frame, tolerance: 1))
     }
 
     /// The user is dragging these edges of a tiled window; only their split lines follow, so an
-    /// edge the window never quite filled (character grid) does not move its neighbours.
-    public mutating func resizeTiledWindow(_ id: WindowID, to frame: CGRect, edges: Set<Direction>) -> Bool {
+    /// edge the window never quite filled (character grid) does not move its neighbours. As for
+    /// `setSplitRatio`, `baseline` is the tree when the drag began. A window the user made smaller
+    /// than its known minimum was not at its minimum: what it is now is the new one.
+    public mutating func resizeTiledWindow(_ id: WindowID, to frame: CGRect, edges: Set<Direction>,
+                                           from baseline: BSPTree? = nil) -> Bool {
         guard let window = windows[id], isTiled(id), workspace(window.workspace)?.layout == .bsp,
               let area = area(of: window.workspace) else { return false }
+        let minimum = window.minimumSize
+        windows[id]?.minimumSize = CGSize(width: min(minimum.width, frame.width), height: min(minimum.height, frame.height))
         let gap = CGFloat(layout.innerGap)
-        var changed = false
-        modify(window.workspace) { changed = $0.tree.resize(id, edges: edges, to: frame, in: area, gap: gap) }
-        return changed
+        return changingTree(of: window.workspace, from: baseline) { $0.resize(id, edges: edges, to: frame, in: area, gap: gap) }
+    }
+
+    /// Applies a drag to the workspace's tree, or to `baseline` while that has the same windows in
+    /// the same places, then makes room for the minimums where they fit; where they cannot, the
+    /// line stays where the user drags it. True when any cell changed.
+    private mutating func changingTree(of workspace: WorkspaceID, from baseline: BSPTree?,
+                                       _ change: (inout BSPTree) -> Void) -> Bool {
+        guard let before = self.workspace(workspace)?.tree else { return false }
+        modify(workspace) {
+            if let baseline, baseline.hasSameShape(as: $0.tree) { $0.tree = baseline }
+            change(&$0.tree)
+        }
+        fitMinimums(in: workspace, sharingShortfall: false)
+        return self.workspace(workspace)?.tree != before
     }
 
     /// Applies a saved layout. Windows that are gone or elsewhere are dropped from the tree and
@@ -804,7 +842,7 @@ public struct WorkspaceState: Sendable {
 
     /// Grows BSP cells to the minimum sizes their windows are known to keep.
     @discardableResult
-    private mutating func fitMinimums(in workspace: WorkspaceID) -> Bool {
+    private mutating func fitMinimums(in workspace: WorkspaceID, sharingShortfall: Bool = true) -> Bool {
         guard let ws = self.workspace(workspace), ws.layout == .bsp, let area = area(of: workspace) else { return false }
         var minimums: [WindowID: CGSize] = [:]
         for id in ws.tree.windows {
@@ -812,7 +850,7 @@ public struct WorkspaceState: Sendable {
         }
         let gap = CGFloat(layout.innerGap)
         var changed = false
-        modify(workspace) { changed = $0.tree.fit(minimums: minimums, in: area, gap: gap) }
+        modify(workspace) { changed = $0.tree.fit(minimums: minimums, in: area, gap: gap, sharingShortfall: sharingShortfall) }
         return changed
     }
 

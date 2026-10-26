@@ -41,23 +41,47 @@ final class Coordinator: WindowTrackerDelegate {
     var pendingFrames: [WindowID: DispatchWorkItem] = [:]
     /// Free windows the user moved or resized: their frame changed while the pointer held them.
     var userTouched: Set<WindowID> = []
-    /// Where the left button went down, in AX coordinates, while it is down. A window whose frame
-    /// changes meanwhile is the user's to move only if the button went down on it.
-    var mouseDownPoint: CGPoint?
+    /// Where the left button went down, while it is down.
+    struct Press {
+        /// In AX coordinates.
+        let point: CGPoint
+        /// Managed windows it may have gone down on, with their frames then as the window server
+        /// has them: the one under it and those whose edges are within reach.
+        let candidates: [WindowID: CGRect]
+        /// The first of them whose frame changed: the only one the user can be moving or resizing
+        /// until the release.
+        var window: WindowID?
+    }
+    var press: Press?
     var mouseMonitor: Any?
-    /// How far outside a window its resize handles reach.
-    private static let grabReach: CGFloat = 10
     /// A tiled window the user is dragging, by its title bar or an edge.
     struct Interaction {
         let window: WindowID
-        /// Where it was when the drag began.
+        /// Where it was when the drag began, and where the button went down.
         let start: CGRect
+        let grab: CGPoint
+        /// Its workspace's tree then; edge drags are measured from it.
+        let tree: BSPTree?
         var lastFrame: CGRect
-        var resized = false
-        /// Edges the pointer moved so far; only their split lines follow.
-        var edges: Set<Direction> = []
+        /// Nil until the frame shows what the user does.
+        var gesture: DragGesture?
+
+        /// Takes in a frame the window reached. Its first change decides the gesture; a resize then
+        /// gains the grabbed edges that moved since, and a move stays a move whatever its size does.
+        mutating func follow(_ frame: CGRect) -> DragGesture? {
+            lastFrame = frame
+            let seen = DragGesture.classify(start: start, grab: grab, current: frame)
+            switch (gesture, seen) {
+            case (nil, _): gesture = seen
+            case (.resize(let edges)?, .resize(let more)?): gesture = .resize(edges.union(more))
+            default: break
+            }
+            return gesture
+        }
     }
     var interaction: Interaction?
+    /// The tree when a split line's handle began to be dragged.
+    var splitBaseline: BSPTree?
     var interactionTimer: Timer?
     /// Live reflow placements still running; a newer request waits for them instead of piling up.
     var reflowInFlight = false
@@ -509,13 +533,13 @@ final class Coordinator: WindowTrackerDelegate {
 
     func mouseButton(down: Bool) {
         guard !down else {
-            mouseDownPoint = ScreenSpace.toAX(NSEvent.mouseLocation)
+            press = pressTarget(at: ScreenSpace.toAX(NSEvent.mouseLocation))
             // ⌥-click and ⌥-drag in apps are not a hold for the overview.
             stage.overviewTimer?.cancel()
             stage.fanTimer?.cancel()
             return
         }
-        mouseDownPoint = nil
+        press = nil
         if interaction != nil { finishInteraction() }
         if stage.freeDrag != nil { finishFreeDrag() }
         // Closing a window in the background does not always report it gone.
@@ -525,13 +549,33 @@ final class Coordinator: WindowTrackerDelegate {
     }
 
     /// Whether the user rather than the app is moving or resizing the window: the left button is
-    /// down and went down on the window or within reach of its edges. Without a recorded press
-    /// (it went down on our own sidebar, say) the pointer has to be there now.
-    func isGrabbed(_ id: WindowID) -> Bool {
-        guard NSEvent.pressedMouseButtons & 1 != 0, state.isVisible(id),
-              let frame = supervisor.frame(of: id) ?? state.placedFrame(of: id) else { return false }
-        let point = mouseDownPoint ?? ScreenSpace.toAX(NSEvent.mouseLocation)
-        return frame.insetBy(dx: -Self.grabReach, dy: -Self.grabReach).contains(point)
+    /// down and went down on it. Without a recorded press (it went down on our own panel, say)
+    /// the pointer has to be on it now. `claim` is for a frame that just changed: the first
+    /// window that may have the press and moves gets it.
+    func isGrabbed(_ id: WindowID, claim: Bool = true) -> Bool {
+        guard NSEvent.pressedMouseButtons & 1 != 0, state.isVisible(id) else { return false }
+        guard var current = press else {
+            return pressTarget(at: ScreenSpace.toAX(NSEvent.mouseLocation)).candidates[id] != nil
+        }
+        if let held = current.window { return held == id }
+        guard claim, current.candidates[id] != nil else { return false }
+        // Once one moves, a neighbour within reach of the same spot is never taken for it.
+        current.window = id
+        press = current
+        return true
+    }
+
+    /// A press at the point on the windows that may have it (see `DragGesture.pressed`); none of
+    /// them is held yet. Windows behind one that is not managed cannot be.
+    func pressTarget(at point: CGPoint) -> Press {
+        // Windows never shown have no number yet (-1).
+        let ours = Set(NSApp.windows.compactMap { UInt32(exactly: $0.windowNumber) })
+        let windows = ScreenWindows.onScreen().filter { !ours.contains($0.id) }
+        var candidates: [WindowID: CGRect] = [:]
+        for window in DragGesture.pressed(at: point, in: windows) where state.windows[WindowID(window.id)] != nil {
+            candidates[WindowID(window.id)] = window.frame
+        }
+        return Press(point: point, candidates: candidates)
     }
 
     // MARK: Dragging tiled windows
@@ -544,11 +588,14 @@ final class Coordinator: WindowTrackerDelegate {
             return
         }
         if interaction != nil { finishInteraction() }
-        guard let start = supervisor.frame(of: id) else { return }
+        let pressed = press.flatMap { $0.window == id ? $0 : nil }
+        guard let start = pressed?.candidates[id] ?? supervisor.frame(of: id) else { return }
         pendingFrames.removeValue(forKey: id)?.cancel()
         // The pointer owns the window now; nothing places or checks it until the release.
         supervisor.record(id, at: start)
-        interaction = Interaction(window: id, start: start, lastFrame: start)
+        let tree = state.windows[id].flatMap { state.workspace($0.workspace)?.tree }
+        interaction = Interaction(window: id, start: start, grab: pressed?.point ?? ScreenSpace.toAX(NSEvent.mouseLocation),
+                                  tree: tree, lastFrame: start)
         let timer = Timer(timeInterval: 1.0 / 30, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.trackInteraction() }
         }
@@ -566,19 +613,18 @@ final class Coordinator: WindowTrackerDelegate {
             return
         }
         guard let frame = tracker.element(for: current.window)?.frame, !frame.isAlmostEqual(to: current.lastFrame) else { return }
-        interaction?.lastFrame = frame
         supervisor.record(current.window, at: frame)
-        let resized = abs(frame.width - current.start.width) > 1 || abs(frame.height - current.start.height) > 1
-        guard resized else {
-            // Moved by its title bar: show where it would land.
+        switch interaction?.follow(frame) {
+        case .move?:
+            // Show where it would land.
             dragMoved(current.window, at: ScreenSpace.toAX(NSEvent.mouseLocation))
-            return
+        case .resize(let edges)?:
+            if state.resizeTiledWindow(current.window, to: frame, edges: edges, from: current.tree) {
+                reflowLive(around: current.window)
+            }
+        case nil:
+            break
         }
-        // An edge follows the pointer from its first move on, also back to where it started.
-        let edges = current.edges.union(FrameMath.movedEdges(from: current.start, to: frame))
-        interaction?.resized = true
-        interaction?.edges = edges
-        if state.resizeTiledWindow(current.window, to: frame, edges: edges) { reflowLive(around: current.window) }
     }
 
     /// Places the other windows of the dragged window's workspace, leaving the dragged one alone.
@@ -608,26 +654,34 @@ final class Coordinator: WindowTrackerDelegate {
         }
     }
 
-    /// Mouse released: an edge drag settles the split lines; a title-bar drag swaps with the window
-    /// under the pointer, joins another display or snaps back. Every window involved is placed
-    /// again so each lands exactly in its cell and apps that refuse their cell are noticed.
+    /// Mouse released: an edge drag settles the split lines; a move swaps with the window under the
+    /// pointer, takes a side of its cell, joins another display or snaps back. A size macOS or the
+    /// app gave the window on the way, e.g. tiling it against the screen edge, changes nothing.
+    /// Every window involved is placed again so each lands exactly in its cell and apps that refuse
+    /// their cell are noticed.
     func finishInteraction() {
         interactionTimer?.invalidate()
         interactionTimer = nil
-        guard let done = interaction else { return }
+        guard var done = interaction else { return }
         interaction = nil
         reflowPending = false
         let involved = state.windows[done.window].flatMap { state.workspace($0.workspace)?.windowOrder } ?? []
-        if !done.resized, dragEnded(done.window) { return }
-        if state.isTiled(done.window), let frame = tracker.element(for: done.window)?.frame {
-            let resized = done.resized || abs(frame.width - done.start.width) > 1 || abs(frame.height - done.start.height) > 1
-            if resized {
-                let edges = done.edges.union(FrameMath.movedEdges(from: done.start, to: frame))
-                _ = state.resizeTiledWindow(done.window, to: frame, edges: edges)
-            } else if !isOnMainDisplay(frame) {
-                releaseWindow(done.window)
-            } else if !frame.isAlmostEqual(to: done.start) {
-                _ = state.dropTiledWindow(done.window, at: ScreenSpace.toAX(NSEvent.mouseLocation))
+        let frame = tracker.element(for: done.window)?.frame
+        let gesture = frame.map { done.follow($0) } ?? done.gesture
+        let resized = if case .resize = gesture { true } else { false }
+        if !resized, dragEnded(done.window) { return }
+        if state.isTiled(done.window), let frame {
+            switch gesture {
+            case .resize(let edges)?:
+                _ = state.resizeTiledWindow(done.window, to: frame, edges: edges, from: done.tree)
+            case .move?:
+                if isOnMainDisplay(frame) {
+                    _ = state.dropTiledWindow(done.window, at: ScreenSpace.toAX(NSEvent.mouseLocation))
+                } else {
+                    releaseWindow(done.window)
+                }
+            case nil:
+                break
             }
         }
         for id in involved + [done.window] where state.windows[id] != nil { supervisor.invalidate(id) }
@@ -655,7 +709,7 @@ final class Coordinator: WindowTrackerDelegate {
         guard !supervisor.isPlacing(id), let element = tracker.element(for: id) else { return }
         if NSEvent.pressedMouseButtons & 1 != 0 {
             // Never fight the pointer. A tiled window it holds is followed live.
-            if isGrabbed(id) {
+            if isGrabbed(id, claim: false) {
                 if state.isTiled(id), state.isVisible(id) {
                     beginInteraction(with: id)
                     return

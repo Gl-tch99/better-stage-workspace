@@ -118,11 +118,25 @@ public struct ScreenWindow: Equatable, Sendable {
     }
 }
 
-/// What dropping a dragged tiled window onto another one does: trade places, or split the
-/// other one's cell and take the side the pointer is on.
+/// What dropping a dragged tiled window does: trade places with the window under the pointer,
+/// split that one's cell and take the side the pointer is on, or take a whole side of the window
+/// area when the pointer is along its edge.
 public enum DropZone: Equatable, Sendable {
     case swap
     case side(Direction)
+    case dock(Direction)
+
+    /// The side of the window area whose band along the edge holds the point, nearest first. The
+    /// band is 12% of the area across, between 48 and 120 pt.
+    public static func dock(at point: CGPoint, in area: CGRect) -> Direction? {
+        guard area.contains(point) else { return nil }
+        let band = { (length: CGFloat) in min(max(length * 0.12, 48), 120) }
+        let distances: [(Direction, CGFloat, CGFloat)] = [
+            (.left, point.x - area.minX, band(area.width)), (.right, area.maxX - point.x, band(area.width)),
+            (.up, point.y - area.minY, band(area.height)), (.down, area.maxY - point.y, band(area.height)),
+        ]
+        return distances.filter { $0.1 <= $0.2 }.min { $0.1 < $1.1 }?.0
+    }
 
     /// The middle half of the target (in both directions) swaps; elsewhere the nearest edge wins.
     public static func at(_ point: CGPoint, in rect: CGRect) -> DropZone {
@@ -131,6 +145,55 @@ public enum DropZone: Equatable, Sendable {
         if (0.25...0.75).contains(x), (0.25...0.75).contains(y) { return .swap }
         let distances: [(Direction, CGFloat)] = [(.left, x), (.right, 1 - x), (.up, y), (.down, 1 - y)]
         return .side(distances.min { $0.1 < $1.1 }!.0)
+    }
+}
+
+/// What the user does to a window they hold: move it, or drag some of its edges. Told apart by
+/// where the button went down and how the frame changed since, never by a size change alone:
+/// macOS tiles windows dragged against the screen edge and some apps resize themselves on the way.
+public enum DragGesture: Equatable, Sendable {
+    case move
+    /// The edges, named by the side they face, the pointer drags.
+    case resize(Set<Direction>)
+
+    /// How far inside or outside an edge a press may be to have grabbed it. Generous: a size
+    /// change still has to show that edge moving and the one across from it staying.
+    public static let edgeReach: CGFloat = 10
+
+    /// Windows a press at the point may have grabbed, front to back: those within reach of it, up
+    /// to the first one right under it, which hides those behind. `windows` are front to back.
+    /// Which of them the user holds shows once one of them moves.
+    public static func pressed(at point: CGPoint, in windows: [ScreenWindow]) -> [ScreenWindow] {
+        var result: [ScreenWindow] = []
+        for window in windows where window.layer == 0 && window.alpha > 0 {
+            guard window.frame.insetBy(dx: -edgeReach, dy: -edgeReach).contains(point) else { continue }
+            result.append(window)
+            if window.frame.contains(point) { break }
+        }
+        return result
+    }
+
+    /// Edges whose resize area holds the point, two of them at a corner.
+    public static func edges(at point: CGPoint, of frame: CGRect) -> Set<Direction> {
+        let r = edgeReach
+        guard frame.insetBy(dx: -r, dy: -r).contains(point) else { return [] }
+        var edges: Set<Direction> = []
+        if abs(point.x - frame.minX) <= r { edges.insert(.left) }
+        if abs(point.x - frame.maxX) <= r { edges.insert(.right) }
+        if abs(point.y - frame.minY) <= r { edges.insert(.up) }
+        if abs(point.y - frame.maxY) <= r { edges.insert(.down) }
+        return edges
+    }
+
+    /// The gesture the frame shows, nil while it has not changed. `start` is the window's frame
+    /// when the button went down on `grab`. Edges the pointer drags are grabbed ones that moved
+    /// while the edge across from them stayed; any other change is the window moving.
+    public static func classify(start: CGRect, grab: CGPoint, current: CGRect) -> DragGesture? {
+        let moved = FrameMath.movedEdges(from: start, to: current)
+        guard !moved.isEmpty else { return nil }
+        let dragged = moved.intersection(edges(at: grab, of: start))
+        let acrossMoved = moved.isSuperset(of: [.left, .right]) || moved.isSuperset(of: [.up, .down])
+        return dragged.isEmpty || acrossMoved ? .move : .resize(dragged)
     }
 }
 

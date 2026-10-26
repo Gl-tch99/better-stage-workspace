@@ -550,13 +550,15 @@ extension Coordinator {
     func dragSplit(_ split: BSPSplit, to point: CGPoint) {
         guard let active = state.operationDisplay.flatMap({ state.activeWorkspace[$0] }) else { return }
         let ratio = split.ratio(at: point, gap: CGFloat(state.layout.innerGap))
-        guard state.setSplitRatio(in: active, at: split.path, to: ratio) else { return }
+        if splitBaseline == nil { splitBaseline = state.workspace(active)?.tree }
+        guard state.setSplitRatio(in: active, at: split.path, to: ratio, from: splitBaseline) else { return }
         if let moved = state.splits(in: active).first(where: { $0.path == split.path }) { stage.splitHandle.follow(moved) }
         reflowWorkspace(active)
         refreshUI(animated: false)
     }
 
     func splitDragEnded() {
+        splitBaseline = nil
         guard let active = state.operationDisplay.flatMap({ state.activeWorkspace[$0] }) else { return }
         state.workspace(active)?.windowOrder.forEach { supervisor.invalidate($0) }
         commit(.init(layoutChanged: true))

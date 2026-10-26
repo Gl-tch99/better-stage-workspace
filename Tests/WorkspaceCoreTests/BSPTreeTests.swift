@@ -38,6 +38,20 @@ struct BSPTreeTests {
         #expect(unchanged == threeWindowTree())
     }
 
+    @Test func aWindowCanTakeAWholeSideOfTheArea() {
+        var tree = threeWindowTree()
+        tree.remove(w(3))
+        tree.insert(w(3), along: .down)
+        let frames = tree.frames(in: area, gap: gap)
+        #expect(frames[w(3)] == CGRect(x: 0, y: 305, width: 1000, height: 295))
+        #expect(frames[w(1)] == CGRect(x: 0, y: 0, width: 495, height: 295))
+        #expect(frames[w(2)] == CGRect(x: 505, y: 0, width: 495, height: 295))
+        var left = BSPTree()
+        left.insert(w(1), along: .left)
+        left.insert(w(2), along: .left)
+        #expect(left.windows == [w(2), w(1)])
+    }
+
     @Test func splitsListEveryDividerOutermostFirst() {
         let splits = threeWindowTree().splits(in: area, gap: gap)
         #expect(splits.map(\.path) == [[], [true]])
@@ -45,11 +59,11 @@ struct BSPTreeTests {
         #expect(splits[1].axis == .vertical)
         #expect(splits[1].divider == CGRect(x: 505, y: 295, width: 495, height: 10))
         var tree = threeWindowTree()
-        let changed = tree.setRatio(at: [true], to: 0.25)
+        let changed = tree.setRatio(at: [true], to: 0.25, in: area, gap: gap)
         #expect(changed)
         #expect(tree.frames(in: area, gap: gap)[w(2)]?.height == 147.5)
-        let again = tree.setRatio(at: [true], to: 0.25)
-        let onALeaf = tree.setRatio(at: [false], to: 0.3)
+        let again = tree.setRatio(at: [true], to: 0.25, in: area, gap: gap)
+        let onALeaf = tree.setRatio(at: [false], to: 0.3, in: area, gap: gap)
         #expect(!again && !onALeaf)
     }
 
@@ -204,6 +218,40 @@ struct BSPTreeTests {
         #expect(FrameMath.movedEdges(from: start, to: CGRect(x: 505, y: -50, width: 495, height: 330)) == [.up])
         // Rounding is not a move.
         #expect(FrameMath.movedEdges(from: start, to: start.offsetBy(dx: 1, dy: -1)).isEmpty)
+    }
+
+    @Test func movingALineLeavesTheLinesBeyondItInPlace() {
+        // 1, 2 and 3 side by side: 2 and 3 share the right half.
+        var tree = BSPTree()
+        tree.insert(w(1), splitting: nil, in: area, gap: gap)
+        tree.insert(w(2), beside: w(1), on: .right)
+        tree.insert(w(3), beside: w(2), on: .right)
+        let before = tree.frames(in: area, gap: gap)
+        // The right edge of 1 dragged to x = 600: only 2, on the other side of that line, shrinks.
+        tree.resize(w(1), edges: [.right], to: CGRect(x: 0, y: 0, width: 600, height: 600), in: area, gap: gap)
+        var frames = tree.frames(in: area, gap: gap)
+        #expect(abs(frames[w(1)]!.maxX - 600) < 0.001)
+        #expect(abs(frames[w(2)]!.minX - 610) < 0.001)
+        #expect(abs(frames[w(2)]!.maxX - before[w(2)]!.maxX) < 0.001)
+        #expect(abs(frames[w(3)]!.minX - before[w(3)]!.minX) < 0.001)
+        // The same for a split line dragged by its handle.
+        tree.setRatio(at: [], to: 0.25, in: area, gap: gap)
+        frames = tree.frames(in: area, gap: gap)
+        #expect(abs(frames[w(1)]!.width - 247.5) < 0.001)
+        #expect(abs(frames[w(3)]!.minX - before[w(3)]!.minX) < 0.001)
+        // Pushed past it, the line beyond gives way as far as it has to.
+        tree.setRatio(at: [], to: 0.9, in: area, gap: gap)
+        frames = tree.frames(in: area, gap: gap)
+        #expect(abs(frames[w(2)]!.width - (frames[w(2)]!.width + frames[w(3)]!.width) * 0.1) < 0.001)
+        #expect(frames[w(3)]!.minX > before[w(3)]!.minX)
+    }
+
+    @Test func treesOfTheSameShapeDifferOnlyInTheirLines() {
+        var tree = threeWindowTree()
+        tree.adjustRatio(of: w(1), by: 0.2)
+        #expect(tree.hasSameShape(as: threeWindowTree()))
+        tree.swap(w(1), w(2))
+        #expect(!tree.hasSameShape(as: threeWindowTree()))
     }
 
     @Test func rotatingTurnsTheSubtreeClockwise() {

@@ -120,6 +120,19 @@ public struct BSPTree: Equatable, Sendable, Codable {
         self.root = Self.replacing(root, at: path[...], with: split)
     }
 
+    /// Puts the window along a whole side of the area, as when it is dropped on that edge: a new
+    /// outermost split gives it half the area there. Does nothing when it is already in the tree.
+    public mutating func insert(_ id: WindowID, along side: Direction) {
+        guard !contains(id) else { return }
+        guard let root else {
+            self.root = .leaf(id)
+            return
+        }
+        let axis: SplitAxis = side == .left || side == .right ? .horizontal : .vertical
+        let first = side == .left || side == .up
+        self.root = .split(axis, ratio: 0.5, first ? .leaf(id) : root, first ? root : .leaf(id))
+    }
+
     /// Every split line, outermost first.
     public func splits(in area: CGRect, gap: CGFloat) -> [BSPSplit] {
         var result: [BSPSplit] = []
@@ -127,15 +140,23 @@ public struct BSPTree: Equatable, Sendable, Codable {
         return result
     }
 
-    /// Sets the ratio of the split at `path`, kept inside the allowed range.
+    /// Sets the ratio of the split at `path`, kept inside the allowed range. Lines beyond it stay
+    /// where they are on screen, as when a window edge on it is dragged.
     @discardableResult
-    public mutating func setRatio(at path: [Bool], to ratio: Double) -> Bool {
-        guard let root, case .split(let axis, let current, let first, let second) = Self.node(root, at: path[...]),
-              Self.isSplit(root, at: path[...]) else { return false }
+    public mutating func setRatio(at path: [Bool], to ratio: Double, in area: CGRect, gap: CGFloat) -> Bool {
+        guard let root, Self.isSplit(root, at: path[...]),
+              case .split(_, let current, _, _) = Self.node(root, at: path[...]) else { return false }
         let updated = Self.clampRatio(ratio)
         guard abs(updated - current) > 1e-9 else { return false }
-        self.root = Self.replacing(root, at: path[...], with: .split(axis, ratio: updated, first, second))
+        let cell = Self.rect(at: path[...], in: root, area: area, gap: gap)
+        self.root = Self.replacing(root, at: path[...], with: Self.moving(Self.node(root, at: path[...]), to: updated,
+                                                                          in: cell, gap: gap))
         return true
+    }
+
+    /// Same windows in the same places, whatever the split lines' positions.
+    public func hasSameShape(as other: BSPTree) -> Bool {
+        root.map(Self.balanced) == other.root.map(Self.balanced)
     }
 
     /// Removes a window; its sibling takes over the parent's cell.
@@ -169,12 +190,15 @@ public struct BSPTree: Equatable, Sendable, Codable {
 
     /// Moves split lines so each window's cell is at least its minimum size, taking the room from
     /// its neighbours down to their own minimums and the smallest share of a split. Where the
-    /// minimums on both sides do not fit, each side falls short in proportion to its minimum.
+    /// minimums on both sides do not fit, each side falls short in proportion to its minimum, or
+    /// with `sharingShortfall` off the line stays where it is, as one the user is dragging does.
     @discardableResult
-    public mutating func fit(minimums: [WindowID: CGSize], in area: CGRect, gap: CGFloat) -> Bool {
+    public mutating func fit(minimums: [WindowID: CGSize], in area: CGRect, gap: CGFloat,
+                             sharingShortfall: Bool = true) -> Bool {
         guard let root, !minimums.isEmpty else { return false }
         var changed = false
-        self.root = Self.fitted(root, in: area, gap: gap, minimums: minimums, changed: &changed)
+        self.root = Self.fitted(root, in: area, gap: gap, minimums: minimums, sharingShortfall: sharingShortfall,
+                                changed: &changed)
         return changed
     }
 
@@ -188,7 +212,8 @@ public struct BSPTree: Equatable, Sendable, Codable {
 
     /// Moves the nearest split line beside each of the given edges (named by the side they face)
     /// to where that edge is in `frame`. Other edges keep their split lines, even where the window
-    /// does not quite fill its cell (character grids, size increments).
+    /// does not quite fill its cell (character grids, size increments), and so do the lines beyond
+    /// a moved one: only the windows along it change size.
     @discardableResult
     public mutating func resize(_ id: WindowID, edges moved: Set<Direction>, to frame: CGRect, in area: CGRect,
                                 gap: CGFloat) -> Bool {
@@ -204,7 +229,7 @@ public struct BSPTree: Equatable, Sendable, Codable {
         for (side, axis, inSecond, edge) in edges where moved.contains(side) {
             for depth in stride(from: path.count - 1, through: 0, by: -1) where path[depth] == inSecond {
                 let prefix = path[..<depth]
-                guard let root, case .split(let nodeAxis, let ratio, let first, let second) = Self.node(root, at: prefix),
+                guard let root, case .split(let nodeAxis, let ratio, _, _) = Self.node(root, at: prefix),
                       nodeAxis == axis else { continue }
                 let cell = Self.rect(at: prefix, in: root, area: area, gap: gap)
                 let length = (axis == .horizontal ? cell.width : cell.height) - gap
@@ -212,7 +237,8 @@ public struct BSPTree: Equatable, Sendable, Codable {
                 let origin = axis == .horizontal ? cell.minX : cell.minY
                 let updated = Self.clampRatio(Double((inSecond ? edge - gap - origin : edge - origin) / length))
                 if updated != ratio {
-                    self.root = Self.replacing(root, at: prefix, with: .split(axis, ratio: updated, first, second))
+                    self.root = Self.replacing(root, at: prefix, with: Self.moving(Self.node(root, at: prefix), to: updated,
+                                                                                   in: cell, gap: gap))
                     changed = true
                 }
                 break
@@ -297,8 +323,33 @@ public struct BSPTree: Equatable, Sendable, Codable {
         }
     }
 
+    /// The split laid out in `r` with its line moved to `ratio`. Lines inside it that run the same
+    /// way keep their place on screen as far as their cells allow, instead of moving along.
+    private static func moving(_ node: BSPNode, to ratio: Double, in r: CGRect, gap: CGFloat) -> BSPNode {
+        guard case .split(let axis, let current, let first, let second) = node else { return node }
+        let (oldA, oldB) = divide(r, axis, current, gap)
+        let (a, b) = divide(r, axis, ratio, gap)
+        return .split(axis, ratio: ratio, pinned(first, along: axis, from: oldA, to: a, gap: gap),
+                      pinned(second, along: axis, from: oldB, to: b, gap: gap))
+    }
+
+    /// The subtree laid out in `new` instead of `old`, its lines across `axis` where they were.
+    private static func pinned(_ node: BSPNode, along axis: SplitAxis, from old: CGRect, to new: CGRect,
+                               gap: CGFloat) -> BSPNode {
+        guard case .split(let nodeAxis, var ratio, let first, let second) = node else { return node }
+        let (oldA, oldB) = divide(old, nodeAxis, ratio, gap)
+        if nodeAxis == axis {
+            let length = (axis == .horizontal ? new.width : new.height) - gap
+            let line = axis == .horizontal ? oldA.maxX - new.minX : oldA.maxY - new.minY
+            if length > 0 { ratio = clampRatio(Double(line / length)) }
+        }
+        let (a, b) = divide(new, nodeAxis, ratio, gap)
+        return .split(nodeAxis, ratio: ratio, pinned(first, along: axis, from: oldA, to: a, gap: gap),
+                      pinned(second, along: axis, from: oldB, to: b, gap: gap))
+    }
+
     private static func fitted(_ node: BSPNode, in r: CGRect, gap: CGFloat, minimums: [WindowID: CGSize],
-                               changed: inout Bool) -> BSPNode {
+                               sharingShortfall: Bool, changed: inout Bool) -> BSPNode {
         guard case .split(let axis, var ratio, let first, let second) = node else { return node }
         let length = (axis == .horizontal ? r.width : r.height) - gap
         if length > 0 {
@@ -307,7 +358,7 @@ public struct BSPTree: Equatable, Sendable, Codable {
             let current = length * CGFloat(ratio)
             let wanted = needFirst + needSecond <= length
                 ? min(max(current, needFirst), length - needSecond)
-                : length * needFirst / (needFirst + needSecond)
+                : sharingShortfall ? length * needFirst / (needFirst + needSecond) : current
             // Half a point keeps rounding from counting as a change.
             if abs(wanted - current) > 0.5 {
                 let updated = clampRatio(Double(wanted / length))
@@ -318,8 +369,9 @@ public struct BSPTree: Equatable, Sendable, Codable {
             }
         }
         let (a, b) = divide(r, axis, ratio, gap)
-        return .split(axis, ratio: ratio, fitted(first, in: a, gap: gap, minimums: minimums, changed: &changed),
-                      fitted(second, in: b, gap: gap, minimums: minimums, changed: &changed))
+        return .split(axis, ratio: ratio,
+                      fitted(first, in: a, gap: gap, minimums: minimums, sharingShortfall: sharingShortfall, changed: &changed),
+                      fitted(second, in: b, gap: gap, minimums: minimums, sharingShortfall: sharingShortfall, changed: &changed))
     }
 
     /// The smallest length along the axis that holds the minimums of all windows in the subtree.
