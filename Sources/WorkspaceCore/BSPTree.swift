@@ -86,9 +86,9 @@ public struct BSPTree: Equatable, Sendable, Codable {
         return frames
     }
 
-    /// Splits `target`'s cell in half, new window second. Splits alternate: the new one runs across
-    /// the split the target sits in, and the first one follows the longer side of the area.
-    /// Without a usable target the largest cell is split. Returns the window whose cell was split.
+    /// Splits `target`'s cell in half, new window second, along the cell's longer side (side by
+    /// side when square), as yabai's automatic split does. Without a usable target the largest cell
+    /// is split. Returns the window whose cell was split.
     @discardableResult
     public mutating func insert(_ id: WindowID, splitting target: WindowID?, in area: CGRect, gap: CGFloat) -> WindowID? {
         guard let root else {
@@ -100,12 +100,8 @@ public struct BSPTree: Equatable, Sendable, Codable {
         let surface = { (id: WindowID) -> CGFloat in frames[id].map { $0.width * $0.height } ?? 0 }
         guard let chosen = target.flatMap({ contains($0) ? $0 : nil }) ?? windows.max(by: { surface($0) < surface($1) }),
               let path = path(to: chosen) else { return nil }
-        let axis: SplitAxis
-        if !path.isEmpty, case .split(let parentAxis, _, _, _) = Self.node(root, at: path.dropLast()) {
-            axis = parentAxis == .horizontal ? .vertical : .horizontal
-        } else {
-            axis = area.height > area.width ? .vertical : .horizontal
-        }
+        let cell = frames[chosen] ?? area
+        let axis: SplitAxis = cell.width >= cell.height ? .horizontal : .vertical
         self.root = Self.replacing(root, at: path[...], with: .split(axis, ratio: 0.5, .leaf(chosen), .leaf(id)))
         return chosen
     }

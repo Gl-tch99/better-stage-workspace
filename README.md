@@ -14,7 +14,7 @@ Recorded from the built-in demo tour with `./scripts/make-promo.sh`; the [MP4](d
 - **Overview**: hold ⌥ for live previews of every workspace with their app icons. ← → ↑ ↓ choose, releasing ⌥ switches, esc cancels.
 - **Shelf**: point at the dots and previews drop down below the menu bar. Drag a window to the top of the screen and drop it on a preview to move it there.
 - **Three layouts** per workspace:
-  - **Tiles** (default): drop a window on another one's side to split it, in the middle to swap. Drag the gap between windows to move the split, double-click to even it out.
+  - **Tiles** (default): a new window splits the focused one along its longer side, as in yabai. Drop a window on another one's side to split it, in the middle to swap. Drag the gap between windows to move the split, double-click to even it out.
   - **Deck**: windows stack like cards, the top edge of each one behind peeking out with its title; click an edge to bring it to the front, or fan the deck out from the menu bar panel (or by holding ⌃⌥, once turned on) and pick a card with ↑ ↓.
   - **Free**: windows stay where you put them.
 - **Main display only**: windows on other displays are left alone; dragging one back adds it to the current workspace. Hidden (⌘H) and full-screen windows rejoin when restored.

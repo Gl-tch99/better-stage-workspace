@@ -80,17 +80,25 @@ struct BSPTreeTests {
         #expect(frames[w(3)] == CGRect(x: 505, y: 305, width: 495, height: 295))
     }
 
-    @Test func splitsAlternateWhateverTheCellShape() {
-        // Wide enough that every cell stays wider than tall.
+    @Test func splitsFollowTheLongerSideOfTheTargetCell() {
+        // Cells stay wider than tall until the fourth split, which then stacks.
         let wide = CGRect(x: 0, y: 0, width: 3000, height: 500)
         var tree = BSPTree()
         for n: UInt32 in 1...5 { tree.insert(w(n), splitting: n > 1 ? w(n - 1) : nil, in: wide, gap: gap) }
         let frames = tree.frames(in: wide, gap: gap)
         #expect(frames[w(1)] == CGRect(x: 0, y: 0, width: 1495, height: 500))
-        #expect(frames[w(2)] == CGRect(x: 1505, y: 0, width: 1495, height: 245))
-        #expect(frames[w(3)] == CGRect(x: 1505, y: 255, width: 742.5, height: 245))
-        #expect(frames[w(4)] == CGRect(x: 2257.5, y: 255, width: 742.5, height: 117.5))
-        #expect(frames[w(5)] == CGRect(x: 2257.5, y: 382.5, width: 742.5, height: 117.5))
+        #expect(frames[w(2)] == CGRect(x: 1505, y: 0, width: 742.5, height: 500))
+        #expect(frames[w(3)] == CGRect(x: 2257.5, y: 0, width: 366.25, height: 500))
+        #expect(frames[w(4)] == CGRect(x: 2633.75, y: 0, width: 366.25, height: 245))
+        #expect(frames[w(5)] == CGRect(x: 2633.75, y: 255, width: 366.25, height: 245))
+    }
+
+    @Test func aSquareCellIsSplitSideBySide() {
+        let square = CGRect(x: 0, y: 0, width: 800, height: 800)
+        var tree = BSPTree()
+        tree.insert(w(1), splitting: nil, in: square, gap: gap)
+        tree.insert(w(2), splitting: w(1), in: square, gap: gap)
+        #expect(tree.frames(in: square, gap: gap)[w(2)] == CGRect(x: 405, y: 0, width: 395, height: 800))
     }
 
     @Test func theFirstSplitFollowsTheLongerSideOfTheArea() {
