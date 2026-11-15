@@ -75,6 +75,7 @@ public struct StoredSettings: Codable, Sendable {
     public var layout: Layout?
     public var workspaces: [WorkspaceEntry]?
     public var appRules: [AppRule]?
+    /// nil uses the default system apps; an empty array disables all float rules.
     public var floatRules: [FloatRuleEntry]?
     public var gaps: Gaps?
     public var shelf: Shelf?
@@ -423,7 +424,12 @@ public enum ConfigLoader {
                                   "应用规则 \(rule.bundleId)：工作区“\(rule.workspace)”不存在，已忽略"))
             }
         }
-        let floatRules = (file.floatRules ?? []).map {
+        let floatRules = (file.floatRules ?? [
+            .init(bundleId: "com.apple.systempreferences"),
+            .init(bundleId: "com.apple.finder"),
+            .init(bundleId: "com.apple.calculator"),
+            .init(bundleId: "com.apple.ActivityMonitor"),
+        ]).map {
             FloatRule(bundleID: $0.bundleId, titleContains: $0.title.flatMap { $0.isEmpty ? nil : $0 })
         }
 

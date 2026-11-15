@@ -60,6 +60,19 @@ struct TilingTests {
         #expect(state.workspace(state.id("代码"))?.tree.windows.sorted() == [w(1), w(2), w(5)])
     }
 
+    @Test(arguments: ["com.apple.systempreferences", "com.apple.finder", "com.apple.calculator", "com.apple.ActivityMonitor"])
+    func defaultSystemAppsFloatUntilTheirRulesAreRemoved(bundleID: String) throws {
+        var state = try tiledPair()
+        _ = state.assignNewWindow(window(3, bundle: bundleID), now: Fixtures.t0)
+        #expect(state.windows[w(3)]?.isFloating == true)
+        #expect(state.workspace(state.id("代码"))?.tree.windows.sorted() == [w(1), w(2)])
+
+        var withoutRules = try tiledPair(extra: #""floatRules": [],"#)
+        _ = withoutRules.assignNewWindow(window(3, bundle: bundleID), now: Fixtures.t0)
+        #expect(withoutRules.windows[w(3)]?.isFloating == false)
+        #expect(withoutRules.workspace(withoutRules.id("代码"))?.tree.windows.sorted() == [w(1), w(2), w(3)])
+    }
+
     @Test func workspacesCanStartInFreeLayout() throws {
         let config = try Fixtures.config(#"{ "workspaces": [ { "name": "代码" }, { "name": "设计", "layout": "free" } ]}"#)
         var state = WorkspaceState(config: config, displays: [Fixtures.laptop])

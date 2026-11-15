@@ -21,6 +21,34 @@ private let ctrlAlt: Set<KeyModifier> = [.control, .option]
 
 @Suite("Stored settings")
 struct StoredSettingsTests {
+    @Test func systemAppsFloatByDefault() throws {
+        let expected = ["com.apple.systempreferences", "com.apple.finder", "com.apple.calculator", "com.apple.ActivityMonitor"]
+        for settings in [StoredSettings(), try JSONDecoder().decode(StoredSettings.self, from: Data("{}".utf8))] {
+            let rules = resolve(settings).config.floatRules
+            #expect(rules.map(\.bundleID) == expected)
+            #expect(rules.allSatisfy { $0.titleContains == nil })
+        }
+    }
+
+    @Test func removingADefaultFloatRuleSurvivesEncoding() throws {
+        var settings = StoredSettings()
+        settings.floatRules = resolve(settings).config.floatRules
+            .filter { $0.bundleID != "com.apple.finder" }
+            .map { .init(bundleId: $0.bundleID, title: $0.titleContains) }
+
+        let decoded = try JSONDecoder().decode(StoredSettings.self, from: JSONEncoder().encode(settings))
+        #expect(resolve(decoded).config.floatRules.map(\.bundleID)
+            == ["com.apple.systempreferences", "com.apple.calculator", "com.apple.ActivityMonitor"])
+    }
+
+    @Test func removingAllFloatRulesSurvivesEncoding() throws {
+        var settings = StoredSettings()
+        settings.floatRules = []
+
+        let decoded = try JSONDecoder().decode(StoredSettings.self, from: JSONEncoder().encode(settings))
+        #expect(resolve(decoded).config.floatRules.isEmpty)
+    }
+
     @Test func editsSurviveEncoding() throws {
         var settings = StoredSettings()
         settings.shelf[orNew: .init()].pinned = true
