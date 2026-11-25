@@ -58,9 +58,6 @@ public struct StoredSettings: Codable, Sendable {
         /// Keep the shelf on screen below the menu bar instead of dropping it down on demand.
         public var pinned: Bool?
         public var height: Double?
-        public var showWallpaper: Bool?
-        /// Continuously update previews of other workspaces (default), or keep the last still.
-        public var livePreview: Bool?
         public init() {}
     }
 
@@ -87,7 +84,6 @@ public struct StoredSettings: Codable, Sendable {
     public var holdDelay: Double?
     /// Combo → command, e.g. `"alt+1": "workspace 1"`. Nothing is bound unless set here.
     public var hotkeys: [String: String]?
-    public var previewFPS: Double?
 
     public init() {}
 }
@@ -115,7 +111,6 @@ extension StoredSettings {
         fanDeckOnHold = c.lenient("fanDeckOnHold")
         holdDelay = c.lenient("holdDelay")
         hotkeys = c.lenientStrings("hotkeys")
-        previewFPS = c.lenient("previewFPS")
     }
 }
 
@@ -166,8 +161,6 @@ extension StoredSettings.Shelf {
         self.init()
         pinned = c.lenient("pinned")
         height = c.lenient("height")
-        showWallpaper = c.lenient("showWallpaper")
-        livePreview = c.lenient("livePreview")
     }
 }
 
@@ -315,7 +308,6 @@ public struct ResolvedConfig: Equatable, Sendable {
     public var theme: Theme
     public var language: Language
     public var dim: DimSettings
-    public var previewFramesPerSecond: Double
 }
 
 public struct ConfigLoadResult: Sendable {
@@ -331,10 +323,9 @@ public struct ConfigLoadResult: Sendable {
 
 public enum ConfigLoader {
     public static let defaultWorkspaceCount = 5
-    public static let previewRateRange = 1.0...15.0
     public static let gapRange = 0.0...64.0
     public static let dimRange = 0.05...0.8
-    public static let shelfHeightRange = 96.0...320.0
+    public static let shelfHeightRange = 76.0...220.0
     public static let holdDelayRange = 0.1...2.0
 
     public static func resolve(data: Data) throws -> ConfigLoadResult {
@@ -438,8 +429,6 @@ public enum ConfigLoader {
         var stage = StageSettings()
         if let pinned = file.shelf?.pinned { stage.shelfPinned = pinned }
         if let height = file.shelf?.height { stage.shelfHeight = min(max(height, shelfHeightRange.lowerBound), shelfHeightRange.upperBound) }
-        if let wallpaper = file.shelf?.showWallpaper { stage.showsWallpaper = wallpaper }
-        if let live = file.shelf?.livePreview { stage.livePreview = live }
         if let text = file.overviewKey {
             if let key = OverviewKey(rawValue: text.trimmingCharacters(in: .whitespaces).lowercased()) {
                 stage.overviewKey = key
@@ -453,15 +442,13 @@ public enum ConfigLoader {
         if let outer = file.gaps?.outer { stage.gap = min(max(outer, gapRange.lowerBound), gapRange.upperBound) }
         if let inner = file.gaps?.inner { layout.innerGap = min(max(inner, gapRange.lowerBound), gapRange.upperBound) }
 
-        let fps = min(max(file.previewFPS ?? 8, previewRateRange.lowerBound), previewRateRange.upperBound)
-
         var dim = DimSettings()
         if let enabled = file.dimInactiveWindows { dim.enabled = enabled }
         if let amount = file.dimAmount { dim.amount = min(max(amount, dimRange.lowerBound), dimRange.upperBound) }
 
         return ConfigLoadResult(
             config: ResolvedConfig(workspaces: definitions, appRules: rules, floatRules: floatRules, hotkeys: hotkeys,
-                                   stage: stage, layout: layout, theme: theme, language: language, dim: dim, previewFramesPerSecond: fps),
+                                   stage: stage, layout: layout, theme: theme, language: language, dim: dim),
             warnings: warnings)
     }
 

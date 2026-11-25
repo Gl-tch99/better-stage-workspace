@@ -6,11 +6,12 @@ import WorkspaceCore
 /// Card sizes of the shelf for a band and a number of workspaces. The view and the drop hit
 /// test both use it, so a card is where the pointer finds it.
 struct ShelfLayout: Equatable {
-    var cardWidth: CGFloat = 160
+    var cardWidth: CGFloat = 152
+    var cardHeight: CGFloat = 84
     var count = 0
-    var aspect: CGFloat = 1.6
-    static let padding: CGFloat = 12
-    static let spacing: CGFloat = 12
+    static let padding: CGFloat = 10
+    static let spacing: CGFloat = 10
+    static let cardPadding: CGFloat = 9
     static let labelHeight: CGFloat = 18
     static let labelSpacing: CGFloat = 6
     /// Room around the glass for lifted cards and their glow.
@@ -18,20 +19,20 @@ struct ShelfLayout: Equatable {
 
     init() {}
 
-    init(band: CGSize, count: Int, aspect: CGFloat) {
+    init(band: CGSize, count: Int) {
         self.count = max(count, 1)
-        self.aspect = max(aspect, 0.3)
-        let byHeight = (band.height - 2 * Self.padding - Self.labelHeight - Self.labelSpacing - 2 * Self.margin) * self.aspect
+        cardHeight = max(56, band.height - 2 * Self.padding - 2 * Self.margin).rounded(.down)
         let byWidth = (band.width - 2 * Self.padding - 2 * Self.margin - CGFloat(self.count - 1) * Self.spacing) / CGFloat(self.count)
-        cardWidth = max(48, min(byHeight, byWidth, 240)).rounded(.down)
+        let preferred = (cardHeight * 1.9).rounded(.down)
+        cardWidth = max(84, min(preferred, byWidth, 220)).rounded(.down)
     }
 
-    var thumbHeight: CGFloat { (cardWidth / aspect).rounded() }
+    var iconHeight: CGFloat { max(22, cardHeight - 2 * Self.cardPadding - Self.labelHeight - Self.labelSpacing) }
 
     /// The glass, without the margin.
     var glassSize: CGSize {
         CGSize(width: CGFloat(count) * cardWidth + CGFloat(count - 1) * Self.spacing + 2 * Self.padding,
-               height: thumbHeight + Self.labelSpacing + Self.labelHeight + 2 * Self.padding)
+               height: cardHeight + 2 * Self.padding)
     }
 
     var panelSize: CGSize {
@@ -41,7 +42,7 @@ struct ShelfLayout: Equatable {
     /// Card `i` in panel coordinates with a top-left origin.
     func cardRect(_ i: Int) -> CGRect {
         CGRect(x: Self.margin + Self.padding + CGFloat(i) * (cardWidth + Self.spacing), y: Self.margin + Self.padding,
-               width: cardWidth, height: thumbHeight + Self.labelSpacing + Self.labelHeight)
+               width: cardWidth, height: cardHeight)
     }
 }
 
@@ -73,7 +74,7 @@ struct ShelfView: View {
         let shown = shelf.visible || shelf.pinned
         HStack(spacing: ShelfLayout.spacing) {
             ForEach(Array(model.cards.enumerated()), id: \.element.id) { offset, card in
-                ShelfCard(card: card, model: model, shelf: shelf, width: shelf.layout.cardWidth)
+                ShelfCard(card: card, model: model, shelf: shelf, layout: shelf.layout)
                     .opacity(shown ? 1 : 0)
                     .offset(y: shown || reduceMotion ? 0 : -8)
                     .animation(Motion.animation(Motion.drop.delay(shown ? Double(offset) * 0.025 : 0)), value: shown)
@@ -97,7 +98,7 @@ private struct ShelfCard: View {
     let card: WorkspaceCard
     let model: StageModel
     let shelf: ShelfModel
-    let width: CGFloat
+    let layout: ShelfLayout
     @State private var hovering = false
     @State private var bounce = 0
 
@@ -106,28 +107,36 @@ private struct ShelfCard: View {
     private var lifted: Bool { isHot || hovering }
 
     var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 13, style: .continuous)
+        let innerWidth = max(0, layout.cardWidth - 2 * ShelfLayout.cardPadding)
         VStack(alignment: .leading, spacing: ShelfLayout.labelSpacing) {
-            WorkspaceThumb(card: card, model: model, width: width)
-                .overlay {
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .strokeBorder(isHot ? Color.white : isActive ? card.color.color : .white.opacity(0.14),
-                                      lineWidth: isHot ? 2.5 : isActive ? 2 : 0.5)
-                }
-                .shadow(color: isActive || isHot ? card.color.color.opacity(0.55) : .black.opacity(lifted ? 0.3 : 0.18),
-                        radius: isActive || isHot ? 10 : lifted ? 8 : 3, y: isActive || isHot ? 0 : 2)
+            WorkspaceIcons(card: card, model: model, width: innerWidth, height: layout.iconHeight)
             HStack(spacing: 5) {
                 KeyCap(text: model.hotkeys[card.id] ?? "\(card.index)", tint: isActive ? card.color.color : nil, size: 9.5)
                 Text(card.label)
                     .font(.system(size: 11.5, weight: isActive ? .semibold : .medium))
-                    .foregroundStyle(Color.primary.opacity(card.isNamed || isActive ? 0.92 : 0.6))
+                    .foregroundStyle(Color.primary.opacity(card.isNamed || isActive ? 0.92 : 0.65))
                     .lineLimit(1)
                 Spacer(minLength: 2)
                 Image(systemName: card.layout.symbolName)
                     .font(.system(size: 9.5, weight: .semibold))
                     .foregroundStyle(.secondary)
             }
-            .frame(width: width, height: ShelfLayout.labelHeight)
+            .frame(width: innerWidth, height: ShelfLayout.labelHeight)
         }
+        .padding(ShelfLayout.cardPadding)
+        .frame(width: layout.cardWidth, height: layout.cardHeight)
+        .background {
+            shape.fill(.primary.opacity(isHot ? 0.14 : isActive ? 0.09 : hovering ? 0.07 : 0.04))
+            if isActive || isHot {
+                shape.fill(card.color.color.opacity(isHot ? 0.2 : 0.12))
+            }
+        }
+        .overlay {
+            shape.strokeBorder(isHot ? Color.white : isActive ? card.color.color : .primary.opacity(0.08),
+                               lineWidth: isHot ? 2 : isActive ? 1.5 : 0.5)
+        }
+        .shadow(color: isActive || isHot ? card.color.color.opacity(0.35) : .clear, radius: 8)
         .scaleEffect(lifted ? 1.05 : 1, anchor: .center)
         .offset(y: lifted ? -3 : 0)
         .keyframeAnimator(initialValue: 1.0, trigger: bounce) { content, scale in
@@ -173,7 +182,6 @@ final class ShelfController {
     private var cover: UInt32?
     private var coverTimer: Timer?
     var windowsOnScreen: () -> [ScreenWindow] = ScreenWindows.onScreen
-    var onVisibilityChange: () -> Void = {}
 
     init(model: StageModel) {
         let host = FirstMouseHostingView(rootView: ShelfView(model: model, shelf: shelf))
@@ -191,9 +199,9 @@ final class ShelfController {
     var windowNumber: Int { panel.windowNumber }
 
     /// Sizes the shelf for the band below the menu bar (AX coordinates).
-    func layout(band: CGRect, count: Int, aspect: CGFloat, pinned: Bool) {
+    func layout(band: CGRect, count: Int, pinned: Bool) {
         let layout = ShelfLayout(band: CGSize(width: band.width + 2 * ShelfLayout.margin, height: band.height + 2 * ShelfLayout.margin),
-                                 count: count, aspect: aspect)
+                                 count: count)
         if shelf.layout != layout { shelf.layout = layout }
         let size = layout.panelSize
         frame = CGRect(x: band.midX - size.width / 2, y: band.minY - ShelfLayout.margin, width: size.width, height: size.height)
@@ -202,7 +210,6 @@ final class ShelfController {
             shelf.pinned = pinned
             if pinned { orderFront() } else if !shelf.visible { scheduleOrderOut() }
             watchCovers()
-            onVisibilityChange()
         }
     }
 
@@ -213,7 +220,6 @@ final class ShelfController {
         guard !shelf.visible else { return }
         orderFront()
         shelf.visible = true
-        onVisibilityChange()
     }
 
     func hide(after delay: TimeInterval = 0) {
@@ -230,7 +236,6 @@ final class ShelfController {
                 self.scheduleOrderOut()
             }
             self.updateCover()
-            self.onVisibilityChange()
         }
         hideWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
@@ -279,7 +284,7 @@ final class ShelfController {
     func thumbFrame(of id: WorkspaceID, in cards: [WorkspaceCard]) -> CGRect? {
         guard let i = cards.firstIndex(where: { $0.id == id }) else { return nil }
         let r = shelf.layout.cardRect(i)
-        return CGRect(x: frame.minX + r.minX, y: frame.minY + r.minY, width: r.width, height: shelf.layout.thumbHeight)
+        return CGRect(x: frame.minX + r.minX, y: frame.minY + r.minY, width: r.width, height: r.height)
     }
 
     func setHot(_ id: WorkspaceID?) {

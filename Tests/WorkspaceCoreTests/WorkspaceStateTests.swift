@@ -351,7 +351,7 @@ struct ReservedAreaTests {
         let state = try Fixtures.threeWorkspaces(layout: "free")
         #expect(try #require(state.availableFrame(for: 1)) == main)
         let shelf = try #require(state.shelfFrame(for: 1))
-        #expect(shelf == CGRect(x: 236, y: 42, width: 1352, height: 150))
+        #expect(shelf == CGRect(x: 236, y: 42, width: 1352, height: 104))
         #expect(shelf.intersects(main))
     }
 
@@ -407,14 +407,14 @@ struct ReservedAreaTests {
         var state = try Fixtures.threeWorkspaces(layout: "free", extra: #""shelf": { "pinned": true },"#)
         _ = state.noteFocusedDisplay(1)
         _ = state.assignNewWindow(window(1), now: Fixtures.t0)
-        // The pinned shelf ends at y 192; window area starts at 204.
+        // The pinned shelf ends at y 146; window area starts at 158.
         _ = state.updateFrame(WindowID(1), to: CGRect(x: 400, y: 300, width: 300, height: 300))
         // Same size, moved up into the shelf: keep the size, push it back down.
         #expect(state.updateFrame(WindowID(1), to: CGRect(x: 400, y: 100, width: 300, height: 300))
-                == CGRect(x: 400, y: 204, width: 300, height: 300))
+                == CGRect(x: 400, y: 158, width: 300, height: 300))
         // Top edge dragged into the shelf: keep the bottom edge.
-        #expect(state.updateFrame(WindowID(1), to: CGRect(x: 400, y: 150, width: 300, height: 450))
-                == CGRect(x: 400, y: 204, width: 300, height: 396))
+        #expect(state.updateFrame(WindowID(1), to: CGRect(x: 400, y: 120, width: 300, height: 480))
+                == CGRect(x: 400, y: 158, width: 300, height: 442))
         // Off the left edge is the user's choice.
         #expect(state.updateFrame(WindowID(1), to: CGRect(x: 100, y: 300, width: 300, height: 300)) == nil)
     }

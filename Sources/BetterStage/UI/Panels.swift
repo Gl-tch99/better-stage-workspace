@@ -76,7 +76,7 @@ final class FirstMouseHostingView<Content: View>: NSHostingView<Content> {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 }
 
-/// Downsampled, cached desktop pictures used as the backdrop of previews and the demo desktop.
+/// Downsampled, cached desktop pictures used as the backdrop of the demo desktop.
 @MainActor
 enum WallpaperCache {
     private static var images: [String: CGImage] = [:]

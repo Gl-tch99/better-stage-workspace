@@ -33,16 +33,14 @@ final class StageSurfaces {
     /// Full-resolution desktop picture behind the demo desktop.
     var wallpaper: CGImage?
 
-    init(hub: PreviewHub) {
-        model = StageModel(hub: hub)
+    init() {
+        model = StageModel()
         menuBar = MenuBarController(model: model)
         shelf = ShelfController(model: model)
         overview = OverviewController(model: model)
-        fan = DeckFanController(hub: hub)
-        flyer = FlyController(hub: hub)
+        fan = DeckFanController()
+        flyer = FlyController()
     }
-
-    var showsPreviews: Bool { shelf.isVisible || overview.isOpen || menuBar.isPanelShown }
 }
 
 extension Coordinator {
@@ -56,7 +54,6 @@ extension Coordinator {
             self?.select(id)
         }
         ui.shelf.shelf.onMoveFocusedWindow = { [weak self] id in self?.perform(.moveWindow(id)) }
-        ui.shelf.onVisibilityChange = { [weak self] in self?.updateCaptureSet() }
         ui.shelf.stepsBehindCovers = demo == nil
         ui.menuBar.onHover = { [weak self] inside in
             guard let self, !self.stage.overview.isOpen, !self.stage.menuBar.isPanelShown else { return }
@@ -64,18 +61,15 @@ extension Coordinator {
         }
         ui.menuBar.onPanelVisibilityChange = { [weak self] in
             if self?.stage.menuBar.isPanelShown == true { self?.stage.shelf.hide() }
-            self?.updateCaptureSet()
         }
         ui.menuBar.actions = MenuBarActions(
             select: { [weak self] id in self?.select(id) },
             setLayout: { [weak self] mode in self?.perform(.setLayout(mode)) },
             setDim: { [weak self] on in self?.updateSettings { $0.dimInactiveWindows = on } },
-            setLivePreview: { [weak self] on in self?.updateSettings { $0.shelf[orNew: .init()].livePreview = on } },
             fanDeck: { [weak self] in self?.openFan() },
             notice: { action in
                 switch action {
                 case "accessibility": Permissions.askForAccessibility()
-                case "screen": Permissions.askForScreenRecording()
                 default: break
                 }
             },
@@ -130,15 +124,14 @@ extension Coordinator {
             MainActor.assumeIsolated { self?.pointerMoved() }
         }
 
-        if demo != nil {
-            ui.demoDesktop = DemoDesktop(hub: hub)
-        }
-        if let main = state.mainDisplay {
-            WallpaperCache.image(for: main, maxPixels: 2880) { [weak self] image in
-                guard let self else { return }
-                self.stage.wallpaper = image
-                self.stage.model.wallpaper = self.state.stage.showsWallpaper ? image : nil
-                self.refreshUI(animated: false)
+        if let demo {
+            ui.demoDesktop = DemoDesktop(demo: demo)
+            if let main = state.mainDisplay {
+                WallpaperCache.image(for: main, maxPixels: 2880) { [weak self] image in
+                    guard let self else { return }
+                    self.stage.wallpaper = image
+                    self.refreshUI(animated: false)
+                }
             }
         }
         refreshSettings()
@@ -164,15 +157,11 @@ extension Coordinator {
         for binding in config.hotkeys {
             if case .switchTo(let id) = binding.command, hotkeys[id] == nil { hotkeys[id] = binding.combo.description }
         }
-        ui.model.windowCorner = 14
-        if ui.model.wallpaper == nil, state.stage.showsWallpaper, let image = ui.wallpaper { ui.model.wallpaper = image }
-        if !state.stage.showsWallpaper, ui.model.wallpaper != nil { ui.model.wallpaper = nil }
         ui.model.update(cards: cards, activeID: state.activeWorkspace[main], previousID: state.previousWorkspace[main],
-                        aspect: area.width / max(area.height, 1), areaWidth: area.width, hotkeys: hotkeys,
-                        animation: animated ? Motion.select : nil)
+                        hotkeys: hotkeys, animation: animated ? Motion.select : nil)
 
         if let band = state.shelfFrame(for: main) {
-            ui.shelf.layout(band: band, count: cards.count, aspect: area.width / max(area.height, 1), pinned: state.stage.shelfPinned)
+            ui.shelf.layout(band: band, count: cards.count, pinned: state.stage.shelfPinned)
         }
 
         let active = state.activeWorkspace[main]
@@ -184,15 +173,13 @@ extension Coordinator {
         if panel.notices != notices { panel.notices = notices }
         if panel.currentLayout != layout { panel.currentLayout = layout }
         if panel.dimEnabled != config.dim.enabled { panel.dimEnabled = config.dim.enabled }
-        if panel.livePreview != state.stage.livePreview { panel.livePreview = state.stage.livePreview }
-        panel.isDemo = demo != nil
         if panel.warningCount != warnings.count { panel.warningCount = warnings.count }
         let canFan = active.map { state.deck(of: $0).count > 1 } ?? false
         if panel.canFan != canFan { panel.canFan = canFan }
 
         if let desktop = ui.demoDesktop, let active, let ws = state.workspace(active) {
             desktop.show(slots: slots(for: ws, in: area, onScreen: true), screen: display.frame, area: area, wallpaper: ui.wallpaper,
-                         icon: { [weak self] in self?.icon(for: $0) }, corner: 14, animated: animated)
+                         corner: 14, animated: animated)
         }
 
         // The edges of the cards behind a deck's front window, in the band above it.
@@ -242,8 +229,7 @@ extension Coordinator {
             guard let window = state.windows[id], let f = frames[id] else { return nil }
             let rect = CGRect(x: (f.minX - area.minX) / area.width, y: (f.minY - area.minY) / area.height,
                               width: f.width / area.width, height: f.height / area.height)
-            return SlotModel(id: id, rect: rect, pid: window.pid, status: window.isSuspended ? .minimized : hub.status(for: id),
-                             shade: shades[id] ?? 0)
+            return SlotModel(id: id, rect: rect, pid: window.pid, shade: shades[id] ?? 0)
         }
     }
 
@@ -253,10 +239,6 @@ extension Coordinator {
         if !Permissions.hasAccessibility {
             notices.append(.init(text: tr("Accessibility permission is needed to manage windows. Click to allow it",
                                           "需要“辅助功能”权限来管理窗口，点按授权"), symbol: "hand.raised.fill", action: "accessibility"))
-        }
-        if !Permissions.hasScreenRecordingRecently {
-            notices.append(.init(text: tr("Screen Recording permission is needed for previews. Click to allow it",
-                                          "需要“屏幕录制”权限来显示预览，点按授权"), symbol: "record.circle", action: "screen"))
         }
         if Permissions.systemStageManagerEnabled {
             notices.append(.init(text: tr("Stage Manager is on. Turn it off so it does not conflict with workspaces",
@@ -305,8 +287,6 @@ extension Coordinator {
         guard let main = state.mainDisplay, let screen = state.display(main)?.frame, !stage.overview.isOpen else { return }
         stage.shelf.hide()
         stage.splitHandle.hide()
-        // Previews of the workspace on screen are as old as the switch to it.
-        outdatedPreviews.formUnion(state.workspace(state.activeWorkspace[main] ?? WorkspaceID(0))?.windowOrder ?? [])
         stage.overview.open(on: screen, selecting: state.activeWorkspace[main])
         let step = { [weak self] (offset: Int) in self?.stepOverview(by: offset) }
         stage.transientKeys.register([
@@ -317,7 +297,6 @@ extension Coordinator {
             (KeyCombo(key: "escape", modifiers: [.option]), { [weak self] in self?.closeOverview() }),
             (KeyCombo(key: "return", modifiers: [.option]), { [weak self] in self?.commitOverview() }),
         ])
-        updateCaptureSet()
     }
 
     func stepOverview(by offset: Int) {
@@ -330,7 +309,6 @@ extension Coordinator {
         guard stage.overview.isOpen else { return }
         stage.overview.close()
         stage.transientKeys.unregisterAll()
-        updateCaptureSet()
     }
 
     func commitOverview() {
@@ -361,7 +339,6 @@ extension Coordinator {
             (KeyCombo(key: "up", modifiers: []), { [weak self] in self?.stage.fan.step(-1) }),
             (KeyCombo(key: "down", modifiers: []), { [weak self] in self?.stage.fan.step(1) }),
         ])
-        updateCaptureSet()
     }
 
     func commitFan() {
@@ -375,7 +352,6 @@ extension Coordinator {
         } else {
             stage.fan.placed()
         }
-        updateCaptureSet()
     }
 
     func cancelFan() {
@@ -383,7 +359,6 @@ extension Coordinator {
         stage.fan.close(choosing: 0)
         stage.fan.placed()
         stage.transientKeys.unregisterAll()
-        updateCaptureSet()
     }
 
     /// Commands arriving while the overview or the fan is open move their selection instead.
@@ -445,9 +420,6 @@ extension Coordinator {
             if !ui.shelfDrop {
                 ui.shelfDrop = true
                 ui.shelf.show(.drop)
-                // A fresh picture of the window to fly into the card.
-                outdatedPreviews.insert(id)
-                updateCaptureSet(extraStill: id)
             }
             let hot = ui.shelf.workspace(at: point, in: ui.model.cards)
             ui.shelf.setHot(hot == state.windows[id]?.workspace ? nil : hot)
@@ -489,7 +461,7 @@ extension Coordinator {
         let label = stage.model.card(target)?.label ?? ""
         let app = appName(for: window.pid)
         commit(state.moveWindow(id, to: target, now: Date()))
-        stage.flyer.fly(id, icon: icon(for: window.pid), from: start, to: end, screen: screen) { [weak self] in
+        stage.flyer.fly(icon: icon(for: window.pid), from: start, to: end, screen: screen) { [weak self] in
             guard let self else { return }
             self.stage.shelf.bump(target)
             self.toast(tr("Moved \(app) to \(label)", "已把「\(app)」移到 \(label)"), symbol: "arrow.up.forward.app")

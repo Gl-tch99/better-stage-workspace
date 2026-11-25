@@ -19,7 +19,7 @@ struct LayoutConfigTests {
           "layout": { "default": "free" },
           "workspaces": [ { "name": "代码", "layout": "tiles" }, { "name": "设计", "layout": "deck" }, { "name": "自由", "layout": "free" } ],
           "gaps": { "outer": 20, "inner": 4 },
-          "shelf": { "pinned": true, "height": 9999, "showWallpaper": false, "livePreview": false },
+          "shelf": { "pinned": true, "height": 9999 },
           "overviewKey": "off",
           "fanDeckOnHold": true,
           "holdDelay": 0.5
@@ -28,8 +28,8 @@ struct LayoutConfigTests {
         #expect(result.warnings.isEmpty)
         #expect(result.config.layout == LayoutSettings(defaultMode: .float, innerGap: 4))
         #expect(result.config.workspaces.map(\.layout) == [.bsp, .stack, .float])
-        #expect(result.config.stage == StageSettings(gap: 20, shelfPinned: true, shelfHeight: 320, showsWallpaper: false,
-                                                     livePreview: false, overviewKey: .off, fanDeckOnHold: true, holdDelay: 0.5))
+        #expect(result.config.stage == StageSettings(gap: 20, shelfPinned: true, shelfHeight: 220,
+                                                     overviewKey: .off, fanDeckOnHold: true, holdDelay: 0.5))
     }
 
     @Test func theShelfIsADropDownAndTheOverviewKeyIsOptionByDefault() throws {

@@ -527,7 +527,7 @@ struct SuspendedWindowTests {
         #expect(state.workspace(state.id("代码"))?.tree.windows.count == 3)
     }
 
-    @Test func hiddenWindowsAreNotDimmedFocusedOrCaptured() throws {
+    @Test func hiddenWindowsAreNotDimmedOrFocused() throws {
         var state = try threeWindows()
         _ = state.noteFocus(w(3), now: Fixtures.t0)
         _ = state.noteFocus(w(2), now: Fixtures.t0)
@@ -540,8 +540,6 @@ struct SuspendedWindowTests {
         #expect(transition.focusWindow == w(2))
         #expect(state.windowsToDim().isEmpty)
         #expect(state.previewOrder(of: state.id("代码")).first == w(3))
-        let plan = PreviewPlan.make(for: state, showing: [state.id("代码")], current: [], captured: [])
-        #expect(!plan.still.contains(w(3)) && !plan.live.contains(w(3)))
     }
 
     @Test func fullScreenWindowsGiveTheirCellBackUntilTheyReturn() throws {

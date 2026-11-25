@@ -28,7 +28,7 @@ struct OverviewView: View {
     var body: some View {
         GeometryReader { geometry in
             let size = geometry.size
-            let metrics = Metrics(size: size, count: model.cards.count, aspect: model.aspect)
+            let metrics = Metrics(size: size, count: model.cards.count)
             let selectedIndex = model.cards.firstIndex { $0.id == overview.selected } ?? 0
             let selected = model.cards.indices.contains(selectedIndex) ? model.cards[selectedIndex] : nil
             ZStack(alignment: .topLeading) {
@@ -38,7 +38,7 @@ struct OverviewView: View {
                 title(selected, metrics: metrics)
                 ForEach(Array(model.cards.enumerated()), id: \.element.id) { offset, card in
                     OverviewCard(card: card, model: model, overview: overview, width: metrics.cardWidth,
-                                 isSelected: card.id == overview.selected, keySize: metrics.keySize, iconSize: metrics.iconSize)
+                                 height: metrics.cardHeight, isSelected: card.id == overview.selected, keySize: metrics.keySize)
                         .position(x: metrics.centerX(offset), y: metrics.rowTop + metrics.cardHeight / 2)
                         .opacity(overview.entered ? 1 : 0)
                         .offset(y: overview.entered || reduceMotion ? 0 : metrics.cardWidth * 0.16)
@@ -64,7 +64,7 @@ struct OverviewView: View {
 
     private func beam(metrics: Metrics, x: CGFloat, tint: Color) -> some View {
         let width = metrics.cardWidth * 1.7
-        let height = metrics.rowTop + metrics.thumbHeight * 0.55
+        let height = metrics.rowTop + metrics.cardHeight * 0.55
         return ZStack {
             Trapezoid(topInset: 0.42)
                 .fill(LinearGradient(colors: [Color(white: 1, opacity: 0), Color(red: 1, green: 0.96, blue: 0.88, opacity: 0.1),
@@ -78,7 +78,7 @@ struct OverviewView: View {
                 .frame(width: width * 0.95, height: metrics.cardWidth * 0.3)
                 .blur(radius: 8)
                 .onGPU(margin: 24)
-                .offset(y: height / 2 + metrics.thumbHeight * 0.45)
+                .offset(y: height / 2 + metrics.cardHeight * 0.45)
         }
         .frame(width: width, height: height)
         .position(x: x, y: height / 2)
@@ -135,25 +135,20 @@ struct OverviewView: View {
         let size: CGSize
         let count: Int
         let cardWidth: CGFloat
+        let cardHeight: CGFloat
         let gap: CGFloat
-        let thumbHeight: CGFloat
         let rowTop: CGFloat
         let keySize: CGFloat
-        let iconSize: CGFloat
 
-        init(size: CGSize, count: Int, aspect: CGFloat) {
+        init(size: CGSize, count: Int) {
             self.size = size
             self.count = max(count, 1)
             gap = size.width * 0.02
-            cardWidth = min(size.width * 0.164, (size.width * 0.9 - gap * CGFloat(self.count - 1)) / CGFloat(self.count))
-            thumbHeight = cardWidth / max(aspect, 0.3)
-            rowTop = size.height * 0.37
+            cardWidth = min(size.width * 0.168, (size.width * 0.9 - gap * CGFloat(self.count - 1)) / CGFloat(self.count))
             keySize = max(10, size.width * 0.0075)
-            iconSize = (keySize * 1.9).rounded()
+            cardHeight = (cardWidth * 0.56).rounded()
+            rowTop = (size.height - cardHeight) * 0.48
         }
-
-        /// Preview, name and the row of app icons.
-        var cardHeight: CGFloat { thumbHeight + 10 + keySize * 2.2 + 10 + iconSize }
 
         func centerX(_ i: Int) -> CGFloat {
             let total = CGFloat(count) * cardWidth + CGFloat(count - 1) * gap
@@ -167,19 +162,18 @@ private struct OverviewCard: View {
     let model: StageModel
     let overview: OverviewModel
     let width: CGFloat
+    let height: CGFloat
     let isSelected: Bool
     let keySize: CGFloat
-    let iconSize: CGFloat
 
     var body: some View {
+        let pad = max(10, (width * 0.065).rounded())
+        let corner = max(14, (width * 0.08).rounded())
+        let shape = RoundedRectangle(cornerRadius: corner, style: .continuous)
+        let labelHeight = (keySize * 2.1).rounded()
+        let iconHeight = max(24, height - pad * 2 - labelHeight - 10)
         VStack(alignment: .leading, spacing: 10) {
-            WorkspaceThumb(card: card, model: model, width: width, corner: width * 0.06)
-                .overlay {
-                    RoundedRectangle(cornerRadius: width * 0.06, style: .continuous)
-                        .strokeBorder(isSelected ? card.color.color : .white.opacity(0.12), lineWidth: isSelected ? 2.5 : 0.5)
-                }
-                .shadow(color: isSelected ? card.color.color.opacity(0.6) : .black.opacity(0.55), radius: isSelected ? 26 : 18,
-                        y: isSelected ? 0 : 10)
+            WorkspaceIcons(card: card, model: model, width: max(0, width - pad * 2), height: iconHeight)
             HStack(spacing: 7) {
                 KeyCap(text: model.hotkeys[card.id] ?? "\(card.index)", tint: isSelected ? card.color.color : nil, size: keySize)
                 Text(card.label)
@@ -200,11 +194,24 @@ private struct OverviewCard: View {
                 }
             }
             .foregroundStyle(.white)
-            .frame(width: width)
-            AppIconRow(pids: card.appPIDs, icon: model.icon, size: iconSize, width: width)
+            .frame(height: labelHeight)
         }
-        .scaleEffect(isSelected ? 1.12 : 1)
-        .offset(y: isSelected ? -width * 0.08 : 0)
+        .padding(pad)
+        .frame(width: width, height: height)
+        .background {
+            shape.fill(.white.opacity(isSelected ? 0.12 : 0.055))
+            if isSelected {
+                shape.fill(LinearGradient(colors: [card.color.color.opacity(0.22), card.color.color.opacity(0.06)],
+                                          startPoint: .top, endPoint: .bottom))
+            }
+        }
+        .overlay {
+            shape.strokeBorder(isSelected ? card.color.color : .white.opacity(0.14), lineWidth: isSelected ? 2 : 0.5)
+        }
+        .shadow(color: isSelected ? card.color.color.opacity(0.5) : .black.opacity(0.45), radius: isSelected ? 26 : 16,
+                y: isSelected ? 0 : 8)
+        .scaleEffect(isSelected ? 1.09 : 1)
+        .offset(y: isSelected ? -width * 0.06 : 0)
         .opacity(isSelected ? 1 : 0.62)
         .contentShape(Rectangle())
         .onHover { inside in
@@ -232,38 +239,6 @@ private extension View {
     }
 }
 
-/// The apps with windows in a workspace, front first; those that do not fit are counted.
-private struct AppIconRow: View {
-    let pids: [pid_t]
-    let icon: (pid_t) -> CGImage?
-    let size: CGFloat
-    let width: CGFloat
-
-    var body: some View {
-        let spacing = (size * 0.2).rounded()
-        let fits = max(1, Int((width + spacing) / (size + spacing)))
-        let shown = pids.count > fits ? Array(pids.prefix(fits - 1)) : pids
-        HStack(spacing: spacing) {
-            ForEach(shown, id: \.self) { pid in
-                if let image = icon(pid) {
-                    Image(decorative: image, scale: 2)
-                        .resizable()
-                        .interpolation(.high)
-                        .frame(width: size, height: size)
-                }
-            }
-            if shown.count < pids.count {
-                Text("+\(pids.count - shown.count)")
-                    .font(.system(size: size * 0.42, weight: .semibold, design: .rounded))
-                    .foregroundStyle(.white.opacity(0.7))
-                    .frame(minWidth: size, minHeight: size)
-                    .background(.white.opacity(0.14), in: RoundedRectangle(cornerRadius: size * 0.24, style: .continuous))
-            }
-        }
-        // The row keeps its height when empty, so every preview stays on the same line.
-        .frame(width: width, height: size, alignment: .leading)
-    }
-}
 
 /// A beam of light: narrow at the top, wide where it lands.
 struct Trapezoid: Shape {

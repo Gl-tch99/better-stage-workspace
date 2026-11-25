@@ -49,10 +49,7 @@ final class SettingsModel {
     var fanOnHold = false
     var holdDelay = 1.0
     var shelfPinned = false
-    var shelfHeight = 150.0
-    var showsWallpaper = true
-    var livePreview = true
-    var previewFPS = 8.0
+    var shelfHeight = 104.0
     var dimEnabled = true
     var dimAmount = 0.18
     var outerGap = 12.0
@@ -73,9 +70,6 @@ final class SettingsModel {
         holdDelay = config.stage.holdDelay
         shelfPinned = config.stage.shelfPinned
         shelfHeight = config.stage.shelfHeight
-        showsWallpaper = config.stage.showsWallpaper
-        livePreview = config.stage.livePreview
-        previewFPS = config.previewFramesPerSecond
         dimEnabled = config.dim.enabled
         dimAmount = config.dim.amount
         outerGap = config.stage.gap
@@ -121,12 +115,12 @@ struct SettingsActions {
 
 /// The tabs of the settings window, in toolbar order.
 enum SettingsPane: Int, CaseIterable {
-    case general, previews, workspaces, windows, shortcuts, about
+    case general, shelf, workspaces, windows, shortcuts, about
 
     var title: String {
         switch self {
         case .general: tr("General", "通用")
-        case .previews: tr("Previews", "预览")
+        case .shelf: tr("Shelf", "预览架")
         case .workspaces: tr("Workspaces", "工作区")
         case .windows: tr("Windows", "窗口")
         case .shortcuts: tr("Shortcuts", "快捷键")
@@ -139,7 +133,7 @@ enum SettingsPane: Int, CaseIterable {
     var symbol: String {
         switch self {
         case .general: "gearshape"
-        case .previews: "rectangle.on.rectangle"
+        case .shelf: "rectangle.on.rectangle"
         case .workspaces: "square.grid.2x2"
         case .windows: "macwindow"
         case .shortcuts: "command"
@@ -159,7 +153,7 @@ private struct SettingsPaneView: View {
         Group {
             switch pane {
             case .general: GeneralPane(model: model, actions: actions)
-            case .previews: PreviewsPane(model: model, actions: actions)
+            case .shelf: ShelfPane(model: model, actions: actions)
             case .workspaces: WorkspacesPane(model: model, actions: actions)
             case .windows: WindowsPane(model: model, actions: actions)
             case .shortcuts: ShortcutsPane(model: model, actions: actions, recorder: recorder)
@@ -208,8 +202,8 @@ private struct GeneralPane: View {
     }
 }
 
-/// The shelf and what previews show.
-private struct PreviewsPane: View {
+/// The shelf and workspace cards.
+private struct ShelfPane: View {
     let model: SettingsModel
     let actions: SettingsActions
 
@@ -226,19 +220,6 @@ private struct PreviewsPane: View {
                         actions.update { $0.shelf[orNew: .init()].height = height }
                     }
                 }
-            }
-            Section(tr("Pictures", "画面")) {
-                Toggle(tr("Show the desktop picture in previews", "预览里显示桌面壁纸"),
-                       isOn: binding(model.showsWallpaper) { on in actions.update { $0.shelf[orNew: .init()].showWallpaper = on } })
-                Toggle(tr("Live previews of other workspaces", "实时预览其他工作区"),
-                       isOn: binding(model.livePreview) { on in actions.update { $0.shelf[orNew: .init()].livePreview = on } })
-                LabeledContent(tr("Frame rate", "帧率")) {
-                    CommitSlider(value: model.previewFPS, range: ConfigLoader.previewRateRange, step: 1,
-                                 format: { "\(Int($0)) fps" }) { fps in
-                        actions.update { $0.previewFPS = fps }
-                    }
-                }
-                .disabled(!model.livePreview)
             }
         }
         .formStyle(.grouped)
@@ -1039,9 +1020,8 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
 @Observable
 final class OnboardingModel {
     var accessibility = false
-    var screenRecording = false
     var stageManagerOff = true
-    var allDone: Bool { accessibility && screenRecording && stageManagerOff }
+    var allDone: Bool { accessibility && stageManagerOff }
 }
 
 private struct OnboardingView: View {
@@ -1052,7 +1032,7 @@ private struct OnboardingView: View {
         VStack(alignment: .leading, spacing: 18) {
             VStack(alignment: .leading, spacing: 6) {
                 Text(tr("Welcome to Better Stage", "欢迎使用 Better Stage")).font(.title2.bold())
-                Text(tr("Three things, and your screen belongs to your windows.", "完成三件事，屏幕就交给你的窗口。"))
+                Text(tr("Two things, and your screen belongs to your windows.", "完成两件事，屏幕就交给你的窗口。"))
                     .foregroundStyle(.secondary)
             }
             VStack(spacing: 0) {
@@ -1060,12 +1040,7 @@ private struct OnboardingView: View {
                      detail: tr("To move and arrange windows", "用来移动和排列窗口"),
                      action: tr("Allow…", "授权…")) { Permissions.askForAccessibility() }
                 Divider()
-                step(2, done: model.screenRecording, title: tr("Screen Recording", "屏幕录制"),
-                     detail: tr("For live previews. Reopen Better Stage after allowing it",
-                                "用于实时预览，授权后需重新打开 Better Stage"),
-                     action: tr("Allow…", "授权…")) { Permissions.askForScreenRecording() }
-                Divider()
-                step(3, done: model.stageManagerOff, title: tr("Turn off Stage Manager", "关闭系统的台前调度"),
+                step(2, done: model.stageManagerOff, title: tr("Turn off Stage Manager", "关闭系统的台前调度"),
                      detail: tr("Both at once get in each other's way", "两者同时开启会互相干扰"),
                      action: tr("Open Desktop & Dock", "打开桌面与程序坞")) {
                     if let url = URL(string: "x-apple.systempreferences:com.apple.Desktop-Settings.extension") { NSWorkspace.shared.open(url) }
@@ -1075,7 +1050,7 @@ private struct OnboardingView: View {
             .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             HStack {
                 Text(model.allDone ? tr("All set. This window closes by itself.", "全部完成，这个窗口会自动关闭。")
-                     : tr("This window closes by itself once all three are done.", "三步都完成后，这个窗口会自动关闭。"))
+                     : tr("This window closes by itself once both are done.", "两步都完成后，这个窗口会自动关闭。"))
                     .font(.callout)
                     .foregroundStyle(.secondary)
                 Spacer()
@@ -1162,7 +1137,6 @@ final class OnboardingController: NSObject, NSWindowDelegate {
 
     private func check() {
         model.accessibility = Permissions.hasAccessibility
-        model.screenRecording = Permissions.hasScreenRecording
         model.stageManagerOff = !Permissions.systemStageManagerEnabled
     }
 

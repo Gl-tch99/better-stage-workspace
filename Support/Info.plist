@@ -31,7 +31,5 @@
     <true/>
     <key>NSHighResolutionCapable</key>
     <true/>
-    <key>NSScreenCaptureUsageDescription</key>
-    <string>Better Stage needs Screen Recording permission to show live previews of each workspace in the overview, the shelf and the menu bar panel.</string>
 </dict>
 </plist>
