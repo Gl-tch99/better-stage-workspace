@@ -43,16 +43,10 @@ struct ConfigTests {
         #expect(!result.config.stage.fanDeckOnHold)
         #expect(result.config.stage.gap == 12)
         #expect(result.config.layout == LayoutSettings(defaultMode: .bsp, innerGap: 8))
-        #expect(result.config.previewFramesPerSecond == 8)
     }
 
     @Test func malformedJSONThrows() {
         #expect(throws: (any Error).self) { try ConfigLoader.resolve(data: Data("{ nope".utf8)) }
-    }
-
-    @Test func previewRateIsClampedToTheSupportedRange() throws {
-        let result = try ConfigLoader.resolve(data: Data(#"{ "previewFPS": 60 }"#.utf8))
-        #expect(result.config.previewFramesPerSecond == 15)
     }
 }
 
@@ -86,7 +80,7 @@ struct GeometryTests {
     @Test func theWindowAreaIsTheVisibleFrameInsideTheGap() {
         let settings = StageSettings(gap: 8)
         #expect(StageGeometry.availableFrame(visibleFrame: visible, settings: settings) == CGRect(x: 8, y: 38, width: 1584, height: 954))
-        #expect(StageGeometry.shelfFrame(visibleFrame: visible, settings: settings) == CGRect(x: 8, y: 38, width: 1584, height: 150))
+        #expect(StageGeometry.shelfFrame(visibleFrame: visible, settings: settings) == CGRect(x: 8, y: 38, width: 1584, height: 104))
     }
 
     @Test func aPinnedShelfReservesItsBand() {

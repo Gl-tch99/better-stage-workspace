@@ -58,7 +58,6 @@ struct StoredSettingsTests {
         settings.workspaces = [.init(name: "Code", layout: "free", color: "#FF0000"), .init()]
         settings.appRules = [.init(bundleId: "com.apple.Safari", workspace: "2", follow: true)]
         settings.floatRules = [.init(bundleId: "com.tinyspeck.slackmacgap", title: "Huddle")]
-        settings.previewFPS = 4
 
         let decoded = try JSONDecoder().decode(StoredSettings.self, from: JSONEncoder().encode(settings))
         let result = resolve(decoded)
@@ -70,7 +69,6 @@ struct StoredSettingsTests {
         #expect(config.workspaces[0].layout == .float && config.workspaces[0].color == StageColor(hex: "#FF0000"))
         #expect(config.appRules["com.apple.Safari"] == AppRoute(workspace: WorkspaceID(2), follow: true))
         #expect(config.floatRules == [FloatRule(bundleID: "com.tinyspeck.slackmacgap", titleContains: "Huddle")])
-        #expect(config.previewFramesPerSecond == 4)
     }
 }
 
@@ -92,7 +90,6 @@ struct SettingsAcrossVersionsTests {
         """#
         let settings = try JSONDecoder().decode(StoredSettings.self, from: Data(stored.utf8))
         #expect(settings.theme == "dark")
-        #expect(settings.previewFPS == nil)
         #expect(settings.shelf?.pinned == true && settings.shelf?.height == nil)
         #expect(settings.workspaces?.map(\.name) == ["Code", "Web"])
         #expect(settings.workspaces?[0].color == nil && settings.workspaces?[1].layout == "deck")

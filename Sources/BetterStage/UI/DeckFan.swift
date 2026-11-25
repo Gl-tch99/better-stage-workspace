@@ -124,13 +124,11 @@ final class DeckFanController {
     private let panel = OverlayPanel(level: StageLevel.overlay)
     private let blur = NSVisualEffectView()
     private let cardsView = FanCardsView()
-    private let hub: PreviewHub
     private var area: CGRect = .zero
     private var orderOutWork: DispatchWorkItem?
     var onPick: (Int) -> Void = { _ in }
 
-    init(hub: PreviewHub) {
-        self.hub = hub
+    init() {
         let container = NSView()
         blur.material = .fullScreenUI
         blur.blendingMode = .behindWindow
@@ -183,19 +181,17 @@ final class DeckFanController {
             content.cornerRadius = 16
             content.cornerCurve = .continuous
             content.masksToBounds = true
-            content.contentsGravity = .resizeAspectFill
             content.contentsScale = scale
-            content.actions = ["contents": NSNull()]
             content.backgroundColor = NSColor(calibratedWhite: 0.94, alpha: 1).cgColor
             content.borderColor = DeckFanController.ring.cgColor
             layer.addSublayer(content)
-            hub.attach(content, to: card.id)
-            if !hub.hasFrame(card.id), let image = icon(card.pid) {
+            if let image = icon(card.pid) {
                 let iconLayer = CALayer()
                 let side = min(layer.bounds.width, layer.bounds.height) * 0.22
                 iconLayer.frame = CGRect(x: (layer.bounds.width - side) / 2, y: (layer.bounds.height - side) / 2, width: side, height: side)
                 iconLayer.contents = image
                 iconLayer.contentsGravity = .resizeAspect
+                iconLayer.contentsScale = scale
                 layer.addSublayer(iconLayer)
             }
             // Behind cards start hidden behind the front one, where the real windows are.
@@ -297,10 +293,7 @@ final class DeckFanController {
     }
 
     private func clearCards() {
-        for (layer, card) in zip(cardsView.cardLayers, fan.cards) {
-            if let content = layer.sublayers?.first { hub.detach(content, from: card.id) }
-            layer.removeFromSuperlayer()
-        }
+        for layer in cardsView.cardLayers { layer.removeFromSuperlayer() }
         cardsView.cardLayers.removeAll()
     }
 }

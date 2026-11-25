@@ -95,7 +95,7 @@ extension AXUIElement {
     }
 }
 
-/// Maps AX window elements to CGWindowIDs, which ScreenCaptureKit and CGWindowList use.
+/// Maps AX window elements to CGWindowIDs, which CGWindowList uses.
 ///
 /// The only unambiguous mapping is the private `_AXUIElementGetWindow`, resolved at runtime and
 /// isolated here. Without it we fall back to matching the

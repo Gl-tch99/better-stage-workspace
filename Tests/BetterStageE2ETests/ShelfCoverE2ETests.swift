@@ -21,7 +21,7 @@ struct ShelfCoverE2ETests {
     init() throws {
         try #require(AXIsProcessTrusted(), "the process running the tests needs Accessibility permission")
         host = try WindowHost()
-        shelf = ShelfController(model: StageModel(hub: PreviewHub()))
+        shelf = ShelfController(model: StageModel())
         shelf.stepsBehindCovers = true
         shelf.windowsOnScreen = { [ours] in ScreenWindows.onScreen().filter { ours.value.contains($0.id) } }
         let visible = ScreenSpace.toAX(try #require(NSScreen.screens.first).visibleFrame)
@@ -50,7 +50,7 @@ struct ShelfCoverE2ETests {
 
     @Test func theShelfStepsBehindAWindowOverItAndComesBack() async throws {
         defer { shelf.close() }
-        shelf.layout(band: band, count: 3, aspect: 1.6, pinned: true)
+        shelf.layout(band: band, count: 3, pinned: true)
 
         let below = CGRect(x: band.minX + 40, y: band.maxY + 40, width: 500, height: 300)
         let window = try await host.open("dialog", below)

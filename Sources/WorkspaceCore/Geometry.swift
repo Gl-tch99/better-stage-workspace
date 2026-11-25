@@ -41,8 +41,8 @@ public enum OverviewKey: String, Codable, Sendable, CaseIterable {
     case off
 }
 
-/// Everything about the screen that is not a window: the outer gap, the shelf of workspace
-/// previews and how previews are captured.
+/// Everything about the screen that is not a window: the outer gap and the shelf of workspace
+/// cards.
 public struct StageSettings: Equatable, Sendable {
     /// Spacing between the visible frame's edges and the window area.
     public var gap: Double
@@ -51,10 +51,6 @@ public struct StageSettings: Equatable, Sendable {
     public var shelfPinned: Bool
     /// Height of the shelf, pinned or dropped down.
     public var shelfHeight: Double
-    public var showsWallpaper: Bool
-    /// Previews of other workspaces update continuously while they are on screen; when off they
-    /// show the last still.
-    public var livePreview: Bool
     public var overviewKey: OverviewKey
     /// Holding ⌃⌥ on a deck fans it out; otherwise the fan opens only from the menu bar panel.
     public var fanDeckOnHold: Bool
@@ -62,14 +58,12 @@ public struct StageSettings: Equatable, Sendable {
     /// of other apps that start with those keys do not set them off.
     public var holdDelay: Double
 
-    public init(gap: Double = 12, shelfPinned: Bool = false, shelfHeight: Double = 150, showsWallpaper: Bool = true,
-                livePreview: Bool = true, overviewKey: OverviewKey = .option, fanDeckOnHold: Bool = false,
+    public init(gap: Double = 12, shelfPinned: Bool = false, shelfHeight: Double = 104,
+                overviewKey: OverviewKey = .option, fanDeckOnHold: Bool = false,
                 holdDelay: Double = 1) {
         self.gap = gap
         self.shelfPinned = shelfPinned
         self.shelfHeight = shelfHeight
-        self.showsWallpaper = showsWallpaper
-        self.livePreview = livePreview
         self.overviewKey = overviewKey
         self.fanDeckOnHold = fanDeckOnHold
         self.holdDelay = holdDelay
@@ -297,7 +291,7 @@ public enum FrameMath {
 }
 
 /// Inactive windows are parked in a bottom corner of their display with a single pixel left
-/// on screen, so ScreenCaptureKit keeps capturing them and macOS does not snap them back.
+/// on screen, so macOS does not snap them back.
 public enum ParkingGeometry {
     public static func parkedOrigin(windowSize: CGSize, display: CGRect, allDisplays: [CGRect]) -> CGPoint {
         let others = allDisplays.filter { $0 != display }

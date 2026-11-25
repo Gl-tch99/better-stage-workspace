@@ -1,18 +1,8 @@
 import AppKit
 import WorkspaceCore
 
-@MainActor
-protocol FrameSource: AnyObject {
-    var framesPerSecond: Double { get set }
-    /// Windows to capture continuously, and windows that need one still frame, with pixel sizes.
-    func setDesired(live: [WindowID: CGSize], still: [WindowID: CGSize])
-    func stopAll()
-}
-
-extension WindowCaptureService: FrameSource {}
-
 /// Glue between the pure workspace model and the system: window events in, window placement,
-/// focus, previews and the stage out. Tiled windows are placed by their workspace's BSP tree or
+/// focus and the stage out. Tiled windows are placed by their workspace's BSP tree or
 /// stack and kept there by the placement supervisor; the user's drags and edge resizes on them
 /// are translated back into tree operations.
 ///
@@ -27,15 +17,13 @@ final class Coordinator: WindowTrackerDelegate {
     var warnings: [String] = []
     let demo: DemoContent?
 
-    let hub = PreviewHub()
-    let frames: FrameSource
     let tracker = WindowTracker()
     let supervisor = PlacementSupervisor(placer: WindowPlacer())
     let hotkeys = HotkeyCenter()
     let dimmer = Dimmer()
     let recovery = RecoveryStore.standard
     /// The menu bar marks, the shelf, the overview and everything else on screen.
-    lazy var stage = StageSurfaces(hub: hub)
+    lazy var stage = StageSurfaces()
     /// Titles of deck cards, read once while they are known.
     var cardTitles: [WindowID: String] = [:]
     var pendingFrames: [WindowID: DispatchWorkItem] = [:]
@@ -87,9 +75,6 @@ final class Coordinator: WindowTrackerDelegate {
     var reflowInFlight = false
     var reflowPending = false
     var recoverySnapshot = RecoveryStore.Snapshot()
-    /// Windows whose preview predates their last time on screen; they need a new frame.
-    var outdatedPreviews: Set<WindowID> = []
-    var lastActiveWorkspaces: Set<WorkspaceID> = []
     /// Global hotkeys are off while the settings record a shortcut.
     var shortcutsPaused = false
     var saveScheduled = false
@@ -111,15 +96,12 @@ final class Coordinator: WindowTrackerDelegate {
         screens = Displays.current()
         state = WorkspaceState(config: loaded.config, displays: Self.managed(screens))
         if demo {
-            let content = DemoContent(hub: hub)
+            let content = DemoContent()
             self.demo = content
-            frames = content
             content.populate(&state)
         } else {
             self.demo = nil
-            frames = WindowCaptureService(hub: hub)
         }
-        frames.framesPerSecond = config.previewFramesPerSecond
     }
 
     // MARK: Lifecycle
@@ -133,8 +115,6 @@ final class Coordinator: WindowTrackerDelegate {
         // Free windows: see what the app made of the frame, as after the user moved them.
         supervisor.onPlaced = { [weak self] ids in ids.forEach { self?.scheduleSettle($0, after: 0.12) } }
         supervisor.onSettled = { [weak self] in self?.updateDimming() }
-        hub.onStatusChange = { [weak self] _, _ in self?.scheduleUIRefresh() }
-        hub.onFrame = { [weak self] id in self?.outdatedPreviews.remove(id) }
         NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification,
                                                object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.displaysChanged() }
@@ -232,7 +212,7 @@ final class Coordinator: WindowTrackerDelegate {
         dimmer.removeAll()
         tearDownStage()
         restoreAllWindows()
-        frames.stopAll()
+        demo?.stop()
         tracker.stop()
         hotkeys.unregisterAll()
     }
@@ -270,7 +250,6 @@ final class Coordinator: WindowTrackerDelegate {
         }
         state = fresh
         applyTheme()
-        frames.framesPerSecond = config.previewFramesPerSecond
         registerHotkeys()
         refreshSettings()
         // SwiftUI views follow the language on their own (see `L10n`); the settings window's
@@ -419,7 +398,6 @@ final class Coordinator: WindowTrackerDelegate {
             state.adoptExistingWindow(descriptor, workspaceHint: hint, floating: saved?.floating)
             state.setMinimized(window.id, window.isMinimized)
             if window.isAppHidden { state.setAppHidden(pid: window.pid, true) }
-            if window.isMinimized { hub.setStatus(.minimized, for: window.id) }
         }
         for saved in recoverySnapshot.layouts {
             guard let ws = state.workspaces.first(where: { $0.index == saved.workspaceIndex }) else { continue }
@@ -462,9 +440,7 @@ final class Coordinator: WindowTrackerDelegate {
             interaction = nil
         }
         pendingFrames.removeValue(forKey: id)?.cancel()
-        hub.forget(id)
         cardTitles[id] = nil
-        outdatedPreviews.remove(id)
     }
 
     func dropIcon(ifUnusedBy pid: pid_t?) {
@@ -787,7 +763,6 @@ final class Coordinator: WindowTrackerDelegate {
         }
         supervisor.invalidate(id)
         state.setMinimized(id, minimized)
-        hub.setStatus(minimized ? .minimized : .live, for: id)
         commit(.none)
     }
 
@@ -831,7 +806,6 @@ final class Coordinator: WindowTrackerDelegate {
 
     func refreshUI(animated: Bool) {
         refreshStage(animated: animated)
-        updateCaptureSet()
         updateDimming()
         onChange?()
     }
@@ -859,51 +833,6 @@ final class Coordinator: WindowTrackerDelegate {
         return title
     }
 
-    /// Captures follow `PreviewPlan`: the workspace on screen is not captured; while previews are
-    /// on screen the others stream (or get a still when live previews are off); otherwise windows
-    /// off screen only get a still once outdated, so a switch or the overview starts from a recent
-    /// frame. Frames are taken at half the window's pixel size, enough for the overview and the deck fan.
-    func updateCaptureSet(extraStill: WindowID? = nil) {
-        // Windows of a workspace that just left the screen changed while it was active.
-        let active = Set(state.activeWorkspace.values)
-        for id in lastActiveWorkspaces.subtracting(active) {
-            outdatedPreviews.formUnion(state.workspace(id)?.windowOrder ?? [])
-        }
-        lastActiveWorkspaces = active
-
-        guard let main = state.mainDisplay else { return }
-        let backing = NSScreen.screen(for: main)?.backingScaleFactor ?? 2
-        /// Scaled as a whole, so a capped size keeps the window's proportions: a frame squeezed
-        /// into a buffer of another shape would come out distorted wherever it is drawn.
-        func size(_ frame: CGRect, _ scale: CGFloat) -> CGSize {
-            let longest = max(frame.width, frame.height) * scale
-            let factor = scale * min(1, 1600 / max(longest, 1))
-            return CGSize(width: max(frame.width * factor, 48), height: max(frame.height * factor, 48))
-        }
-        var sizes: [WindowID: CGSize] = [:]
-        for ws in state.workspaces {
-            let frames = state.placedFrames(in: ws.id)
-            for id in ws.windowOrder {
-                guard let window = state.windows[id], !window.isSuspended, let frame = frames[id] else { continue }
-                sizes[id] = size(frame, backing * 0.5)
-            }
-        }
-        let showing: Set<WorkspaceID> = stage.showsPreviews ? Set(state.workspaces.map(\.id)) : []
-        let captured = Set(sizes.keys.filter { hub.hasFrame($0) })
-        let current = captured.subtracting(outdatedPreviews)
-        var plan = PreviewPlan.make(for: state, showing: showing, current: current, captured: captured)
-        if stage.fan.isOpen { plan.live.formUnion(stage.fan.fan.cards.map(\.id)) }
-        if let extraStill { plan.still.insert(extraStill) }
-        var live = sizes.filter { plan.live.contains($0.key) }
-        if demo != nil, let shown = state.activeWorkspace[main], let ws = state.workspace(shown) {
-            // The demo desktop draws the workspace on screen from its frames, at full size.
-            let frames = state.placedFrames(in: shown)
-            for id in ws.windowOrder where state.isVisible(id) {
-                if let frame = frames[id] { live[id] = size(frame, backing) }
-            }
-        }
-        frames.setDesired(live: live, still: sizes.filter { plan.still.contains($0.key) && live[$0.key] == nil })
-    }
 
     /// Reflows every window of a workspace live, while a split line is dragged.
     func reflowWorkspace(_ id: WorkspaceID) {
@@ -926,9 +855,9 @@ final class Coordinator: WindowTrackerDelegate {
     func icon(for pid: pid_t) -> CGImage? {
         if let cached = iconCache[pid] { return cached }
         let image = demo?.icon(for: pid) ?? NSRunningApplication(processIdentifier: pid)?.icon
-        // Rendered once at the largest size an icon row in the overview shows (about 48 pt at 2x),
+        // Rendered once at the largest size a workspace card shows (96 pt at 2x),
         // instead of keeping the full multi-resolution icon and converting it on every use.
-        let small = image.flatMap { Self.render($0, pixels: 96) }
+        let small = image.flatMap { Self.render($0, pixels: 192) }
         iconCache[pid] = small
         return small
     }

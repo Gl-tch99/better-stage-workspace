@@ -184,8 +184,6 @@ final class PanelState {
     var notices: [Notice] = []
     var currentLayout: LayoutMode?
     var dimEnabled = true
-    var livePreview = true
-    var isDemo = false
     var warningCount = 0
     /// The current workspace is a deck with cards behind the front one.
     var canFan = false
@@ -195,7 +193,6 @@ struct MenuBarActions {
     var select: (WorkspaceID) -> Void = { _ in }
     var setLayout: (LayoutMode) -> Void = { _ in }
     var setDim: (Bool) -> Void = { _ in }
-    var setLivePreview: (Bool) -> Void = { _ in }
     var fanDeck: () -> Void = {}
     var notice: (String) -> Void = { _ in }
     var openSettings: () -> Void = {}
@@ -260,9 +257,6 @@ struct PanelView: View {
             VStack(spacing: 8) {
                 switchRow(tr("Dim other apps' windows", "调暗其他 App 的窗口"),
                           Binding(get: { panel.dimEnabled }, set: { actions.setDim($0) }))
-                switchRow(tr("Live previews of other workspaces", "实时预览其他工作区"),
-                          Binding(get: { panel.livePreview }, set: { actions.setLivePreview($0) }))
-                    .disabled(panel.isDemo)
             }
             Divider()
             HStack {
@@ -285,7 +279,7 @@ struct PanelView: View {
             .font(.system(size: 12))
         }
         .padding(16)
-        .frame(width: max(340, CGFloat(model.cards.count) * 74 + 32))
+        .frame(width: max(340, CGFloat(model.cards.count) * 84 + 32))
     }
 
     private func switchRow(_ title: String, _ isOn: Binding<Bool>) -> some View {
@@ -309,21 +303,26 @@ private struct PanelCard: View {
 
     var body: some View {
         let isActive = card.id == model.activeID
+        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
         Button(action: action) {
-            VStack(spacing: 5) {
-                WorkspaceThumb(card: card, model: model, width: 66, corner: 6)
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .strokeBorder(isActive ? card.color.color : .primary.opacity(0.1), lineWidth: isActive ? 2 : 0.5)
-                    }
-                    .shadow(color: isActive ? card.color.color.opacity(0.45) : .clear, radius: 6)
+            VStack(spacing: 4) {
+                WorkspaceIcons(card: card, model: model, width: 64, height: 34)
                 Text(card.label)
                     .font(.system(size: 10.5, weight: isActive ? .semibold : .medium))
-                    .foregroundStyle(Color.primary.opacity(card.isNamed || isActive ? 0.92 : 0.6))
+                    .foregroundStyle(Color.primary.opacity(card.isNamed || isActive ? 0.92 : 0.65))
                     .lineLimit(1)
-                    .frame(width: 66)
+                    .frame(width: 64)
             }
-            .scaleEffect(hovering ? 1.05 : 1)
+            .padding(6)
+            .background {
+                shape.fill(.primary.opacity(isActive ? 0.1 : hovering ? 0.06 : 0.04))
+                if isActive { shape.fill(card.color.color.opacity(0.12)) }
+            }
+            .overlay {
+                shape.strokeBorder(isActive ? card.color.color : .primary.opacity(0.08), lineWidth: isActive ? 1.5 : 0.5)
+            }
+            .shadow(color: isActive ? card.color.color.opacity(0.32) : .clear, radius: 6)
+            .scaleEffect(hovering ? 1.04 : 1)
         }
         .buttonStyle(PressableStyle(scale: 0.96))
         .onHover { hovering = $0 }

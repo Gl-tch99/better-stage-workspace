@@ -331,10 +331,8 @@ private final class SplitHandleView: NSView {
 final class FlyController {
     private let panel = OverlayPanel(level: StageLevel.overlay, interactive: false)
     private let root = CALayer()
-    private let hub: PreviewHub
 
-    init(hub: PreviewHub) {
-        self.hub = hub
+    init() {
         let view = FlippedLayerView(root: root)
         panel.contentView = view
     }
@@ -342,7 +340,7 @@ final class FlyController {
     var windowNumber: Int { panel.windowNumber }
 
     /// All rectangles in AX coordinates.
-    func fly(_ id: WindowID, icon: CGImage?, from start: CGRect, to end: CGRect, screen: CGRect, completion: @escaping () -> Void) {
+    func fly(icon: CGImage?, from start: CGRect, to end: CGRect, screen: CGRect, completion: @escaping () -> Void) {
         panel.place(screen)
         panel.alphaValue = 1
         panel.orderFrontRegardless()
@@ -356,11 +354,8 @@ final class FlyController {
         layer.cornerRadius = 14
         layer.cornerCurve = .continuous
         layer.masksToBounds = true
-        layer.contentsGravity = .resizeAspectFill
         layer.backgroundColor = NSColor(calibratedWhite: 0.94, alpha: 1).cgColor
-        if hub.hasFrame(id) {
-            hub.attach(layer, to: id)
-        } else if let icon {
+        if let icon {
             let iconLayer = CALayer()
             iconLayer.contents = icon
             iconLayer.contentsGravity = .resizeAspect
@@ -377,7 +372,6 @@ final class FlyController {
         CATransaction.setAnimationTimingFunction(Motion.glideTiming)
         CATransaction.setCompletionBlock { [weak self] in
             MainActor.assumeIsolated {
-                self?.hub.detach(layer, from: id)
                 layer.removeFromSuperlayer()
                 if self?.root.sublayers?.isEmpty ?? true { self?.panel.orderOut(nil) }
                 completion()

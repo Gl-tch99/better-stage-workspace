@@ -1,13 +1,11 @@
 import AppKit
 import CoreText
-import CoreVideo
 import WorkspaceCore
 
 /// `--demo`: synthetic windows with continuously changing content on a simulated desktop.
-/// Exercises the overview, the shelf, the deck and the frame pipeline without
-/// Accessibility or Screen Recording permission.
+/// Exercises the overview, the shelf and the deck without Accessibility permission.
 @MainActor
-final class DemoContent: FrameSource {
+final class DemoContent {
     enum Style: CaseIterable { case editor, terminal, browser, notes, music, chat }
 
     private struct FakeWindow {
@@ -39,20 +37,12 @@ final class DemoContent: FrameSource {
          (.terminal, CGRect(x: 0.6, y: 0.5, width: 0.36, height: 0.42), "htop")],
     ]
 
-    private let hub: PreviewHub
     private var windows: [WindowID: FakeWindow] = [:]
-    private var desired: [WindowID: CGSize] = [:]
-    private var pools: [WindowID: (size: CGSize, pool: CVPixelBufferPool)] = [:]
+    /// Layers showing a window's content; each is redrawn at its own pixel size on every tick.
+    private var sinks: [WindowID: NSHashTable<CALayer>] = [:]
     private var timer: Timer?
     private let start = Date()
-
-    var framesPerSecond: Double = 8 {
-        didSet { restartTimer() }
-    }
-
-    init(hub: PreviewHub) {
-        self.hub = hub
-    }
+    private static let framesPerSecond = 8.0
 
     /// Built-in settings: "Code" tiles, "Design" is free, "Research" is a deck. The tour shows
     /// ⌃⌥ fanning a deck and ⌥1 switching, so both are on. The settings window changes them in
@@ -112,72 +102,50 @@ final class DemoContent: FrameSource {
         return NSWorkspace.shared.icon(forFile: url.path)
     }
 
-    func setDesired(live: [WindowID: CGSize], still: [WindowID: CGSize]) {
-        desired = live.filter { windows[$0.key] != nil }
-        let time = Date().timeIntervalSince(start)
-        for (id, size) in still where windows[id] != nil { render(id, size: size, time: time) }
-        for id in pools.keys where desired[id] == nil { pools[id] = nil }
-        if timer == nil { restartTimer() }
-        tick()
+    func attach(_ layer: CALayer, to id: WindowID) {
+        let table = sinks[id] ?? .weakObjects()
+        table.add(layer)
+        sinks[id] = table
+        if timer == nil {
+            let t = Timer(timeInterval: 1 / Self.framesPerSecond, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated { self?.tick() }
+            }
+            t.tolerance = 0.2 / Self.framesPerSecond
+            RunLoop.main.add(t, forMode: .common)
+            timer = t
+        }
     }
 
-    func stopAll() {
+    func detach(_ layer: CALayer, from id: WindowID) {
+        sinks[id]?.remove(layer)
+    }
+
+    func stop() {
         timer?.invalidate()
         timer = nil
     }
 
-    private func restartTimer() {
-        timer?.invalidate()
-        let t = Timer(timeInterval: 1 / framesPerSecond, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.tick() }
-        }
-        t.tolerance = 0.2 / framesPerSecond
-        RunLoop.main.add(t, forMode: .common)
-        timer = t
-    }
-
     private func tick() {
         let time = Date().timeIntervalSince(start)
-        for (id, size) in desired { render(id, size: size, time: time) }
-    }
-
-    private func render(_ id: WindowID, size: CGSize, time: TimeInterval) {
-        guard let window = windows[id], let buffer = makeBuffer(for: id, size: size) else { return }
-        DemoRenderer.render(window.style, title: window.title, time: time + Double(id.rawValue) * 1.7, into: buffer)
-        hub.publish(buffer, for: id)
-    }
-
-    private func makeBuffer(for id: WindowID, size: CGSize) -> CVPixelBuffer? {
-        let pixelSize = CGSize(width: Int(size.width) & ~1, height: Int(size.height) & ~1)
-        if pools[id]?.size != pixelSize {
-            let attributes: [CFString: Any] = [
-                kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_32BGRA,
-                kCVPixelBufferWidthKey: pixelSize.width,
-                kCVPixelBufferHeightKey: pixelSize.height,
-                kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary,
-            ]
-            var pool: CVPixelBufferPool?
-            CVPixelBufferPoolCreate(nil, nil, attributes as CFDictionary, &pool)
-            guard let pool else { return nil }
-            pools[id] = (pixelSize, pool)
+        for (id, layers) in sinks {
+            guard let window = windows[id] else { continue }
+            for layer in layers.allObjects {
+                let size = CGSize(width: layer.bounds.width * layer.contentsScale, height: layer.bounds.height * layer.contentsScale)
+                layer.contents = DemoRenderer.image(window.style, title: window.title, time: time + Double(id.rawValue) * 1.7, size: size)
+            }
         }
-        var buffer: CVPixelBuffer?
-        guard let pool = pools[id]?.pool else { return nil }
-        CVPixelBufferPoolCreatePixelBuffer(nil, pool, &buffer)
-        return buffer
     }
 }
 
 /// Draws fake app content. Everything moves a little each frame so liveness is obvious.
 enum DemoRenderer {
-    static func render(_ style: DemoContent.Style, title: String, time: Double, into buffer: CVPixelBuffer) {
-        CVPixelBufferLockBaseAddress(buffer, [])
-        defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
-        let w = CVPixelBufferGetWidth(buffer), h = CVPixelBufferGetHeight(buffer)
-        guard let ctx = CGContext(data: CVPixelBufferGetBaseAddress(buffer), width: w, height: h, bitsPerComponent: 8,
-                                  bytesPerRow: CVPixelBufferGetBytesPerRow(buffer), space: CGColorSpace(name: CGColorSpace.sRGB)!,
+    static func image(_ style: DemoContent.Style, title: String, time: Double, size: CGSize) -> CGImage? {
+        let w = Int(size.width), h = Int(size.height)
+        guard w > 1, h > 1,
+              let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: CGColorSpace(name: CGColorSpace.sRGB)!,
                                   bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
-        else { return }
+        else { return nil }
         // Top-left origin to match window coordinates.
         ctx.translateBy(x: 0, y: CGFloat(h))
         ctx.scaleBy(x: 1, y: -1)
@@ -278,6 +246,7 @@ enum DemoRenderer {
         }
         text(ctx, clock(time), at: CGPoint(x: W - bar * 4.2, y: bar * 0.22), size: bar * 0.5,
              color: dark ? rgb(1, 1, 1, 0.6) : rgb(0, 0, 0, 0.5))
+        return ctx.makeImage()
     }
 
     private static func clock(_ time: Double) -> String {

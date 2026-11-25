@@ -2,19 +2,19 @@ import AppKit
 import QuartzCore
 import WorkspaceCore
 
-/// A whole desktop drawn from previews: the wallpaper across the screen and each window's latest
-/// frame at its place: the `--demo` desktop.
+/// A whole desktop drawn from the demo's synthetic windows: the wallpaper across the screen and
+/// each window's content at its place: the `--demo` desktop.
 final class DesktopComposite: CALayer {
     private let wallpaperLayer = CALayer()
     private let windowsLayer = CALayer()
     private var windowLayers: [WindowID: CALayer] = [:]
-    private weak var hub: PreviewHub?
+    private weak var demo: DemoContent?
     private var wallpaper: CGImage?
 
     /// Lives in a flipped root layer, so its coordinates have a top-left origin like AX.
     @MainActor
-    init(hub: PreviewHub) {
-        self.hub = hub
+    init(demo: DemoContent) {
+        self.demo = demo
         super.init()
         masksToBounds = true
         backgroundColor = NSColor(calibratedWhite: 0.12, alpha: 1).cgColor
@@ -32,8 +32,7 @@ final class DesktopComposite: CALayer {
     /// `area` is where the window area lies within the layer, top-left origin; slot rects are
     /// normalized to it. `corner` is the window corner radius in points.
     @MainActor
-    func update(slots: [SlotModel], area: CGRect, wallpaper: CGImage?, icon: (pid_t) -> CGImage?, corner: CGFloat,
-                scale: CGFloat, animated: Bool) {
+    func update(slots: [SlotModel], area: CGRect, wallpaper: CGImage?, corner: CGFloat, scale: CGFloat, animated: Bool) {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         wallpaperLayer.frame = bounds
@@ -48,7 +47,7 @@ final class DesktopComposite: CALayer {
         CATransaction.setDisableActions(!animated)
         let ids = Set(slots.map(\.id))
         for (id, layer) in windowLayers where !ids.contains(id) {
-            if let content = layer.sublayers?.first { hub?.detach(content, from: id) }
+            if let content = layer.sublayers?.first { demo?.detach(content, from: id) }
             layer.removeFromSuperlayer()
             windowLayers[id] = nil
         }
@@ -77,26 +76,10 @@ final class DesktopComposite: CALayer {
             if let content = layer.sublayers?.first {
                 content.frame = layer.bounds
                 content.cornerRadius = corner
-                let hasFrame = hub?.hasFrame(slot.id) ?? false
-                content.backgroundColor = hasFrame ? nil : NSColor(calibratedWhite: 0.94, alpha: 1).cgColor
-                if let iconLayer = layer.sublayers?.last, iconLayer !== content {
-                    let side = min(min(frame.width, frame.height) * 0.3, 96)
-                    iconLayer.frame = CGRect(x: (frame.width - side) / 2, y: (frame.height - side) / 2, width: side, height: side)
-                    iconLayer.contents = hasFrame ? nil : icon(slot.pid)
-                }
             }
             if fresh { CATransaction.commit() }
         }
         CATransaction.commit()
-    }
-
-    @MainActor
-    func detachAll() {
-        for (id, layer) in windowLayers {
-            if let content = layer.sublayers?.first { hub?.detach(content, from: id) }
-            layer.removeFromSuperlayer()
-        }
-        windowLayers.removeAll()
     }
 
     @MainActor
@@ -111,7 +94,8 @@ final class DesktopComposite: CALayer {
         content.actions = SpringAction.frameActions.merging(["contents": NSNull()]) { $1 }
         content.masksToBounds = true
         content.cornerCurve = .continuous
-        // A frame captured at another size than the window has now is cropped, never stretched.
+        // Until its first frame is drawn.
+        content.backgroundColor = NSColor(calibratedWhite: 0.94, alpha: 1).cgColor
         content.contentsGravity = .resizeAspectFill
         content.contentsScale = scale
         layer.addSublayer(content)
@@ -122,12 +106,7 @@ final class DesktopComposite: CALayer {
         shade.masksToBounds = true
         shade.actions = SpringAction.frameActions
         layer.addSublayer(shade)
-        let icon = CALayer()
-        icon.contentsGravity = .resizeAspect
-        icon.contentsScale = scale
-        icon.actions = SpringAction.frameActions
-        layer.addSublayer(icon)
-        hub?.attach(content, to: id)
+        demo?.attach(content, to: id)
         return layer
     }
 }
@@ -139,8 +118,8 @@ final class DemoDesktop {
     private let window: NSWindow
     private let composite: DesktopComposite
 
-    init(hub: PreviewHub) {
-        composite = DesktopComposite(hub: hub)
+    init(demo: DemoContent) {
+        composite = DesktopComposite(demo: demo)
         window = NSWindow(contentRect: .zero, styleMask: .borderless, backing: .buffered, defer: false)
         window.level = StageLevel.demoDesktop
         window.isOpaque = true
@@ -155,8 +134,7 @@ final class DemoDesktop {
         window.contentView = view
     }
 
-    func show(slots: [SlotModel], screen: CGRect, area: CGRect, wallpaper: CGImage?, icon: (pid_t) -> CGImage?,
-              corner: CGFloat, animated: Bool) {
+    func show(slots: [SlotModel], screen: CGRect, area: CGRect, wallpaper: CGImage?, corner: CGFloat, animated: Bool) {
         let target = ScreenSpace.toCocoa(screen)
         if window.frame != target { window.setFrame(target, display: false) }
         CATransaction.begin()
@@ -164,7 +142,7 @@ final class DemoDesktop {
         composite.frame = CGRect(origin: .zero, size: screen.size)
         CATransaction.commit()
         composite.update(slots: slots, area: area.offsetBy(dx: -screen.minX, dy: -screen.minY), wallpaper: wallpaper,
-                         icon: icon, corner: corner, scale: window.screen?.backingScaleFactor ?? 2, animated: animated)
+                         corner: corner, scale: window.screen?.backingScaleFactor ?? 2, animated: animated)
         if !window.isVisible { window.orderFrontRegardless() }
     }
 
