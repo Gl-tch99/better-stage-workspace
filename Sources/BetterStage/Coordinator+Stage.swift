@@ -78,7 +78,7 @@ extension Coordinator {
             warnings: { [weak self] in self?.warnings ?? [] },
             quit: { NSApp.terminate(nil) })
 
-        ui.overview.overview.onHover = { [weak self] id in self?.stage.overview.select(id) }
+        ui.overview.overview.onSelect = { [weak self] id in self?.stage.overview.select(id) }
         ui.overview.overview.onCommit = { [weak self] id in
             self?.stage.overview.select(id)
             self?.commitOverview()

@@ -14,7 +14,7 @@ final class OverviewModel {
     /// False for the first frame after opening, so the cards rise in.
     var entered = false
 
-    @ObservationIgnored var onHover: (WorkspaceID) -> Void = { _ in }
+    @ObservationIgnored var onSelect: (WorkspaceID) -> Void = { _ in }
     @ObservationIgnored var onCommit: (WorkspaceID) -> Void = { _ in }
     @ObservationIgnored var onCancel: () -> Void = {}
 }
@@ -28,22 +28,25 @@ struct OverviewView: View {
     var body: some View {
         GeometryReader { geometry in
             let size = geometry.size
-            let metrics = Metrics(size: size, count: model.cards.count)
             let selectedIndex = model.cards.firstIndex { $0.id == overview.selected } ?? 0
+            let metrics = Metrics(size: size, count: model.cards.count, selected: selectedIndex)
             let selected = model.cards.indices.contains(selectedIndex) ? model.cards[selectedIndex] : nil
             ZStack(alignment: .topLeading) {
                 backdrop
                     .onTapGesture { overview.onCancel() }
                 beam(metrics: metrics, x: metrics.centerX(selectedIndex), tint: selected?.color.color ?? .white)
                 title(selected, metrics: metrics)
-                ForEach(Array(model.cards.enumerated()), id: \.element.id) { offset, card in
+                ForEach(Array(model.cards[metrics.page].enumerated()), id: \.element.id) { offset, card in
                     OverviewCard(card: card, model: model, overview: overview, width: metrics.cardWidth,
                                  height: metrics.cardHeight, isSelected: card.id == overview.selected, keySize: metrics.keySize)
-                        .position(x: metrics.centerX(offset), y: metrics.rowTop + metrics.cardHeight / 2)
+                        .position(x: metrics.centerX(metrics.page.lowerBound + offset), y: metrics.rowTop + metrics.cardHeight / 2)
                         .opacity(overview.entered ? 1 : 0)
                         .offset(y: overview.entered || reduceMotion ? 0 : metrics.cardWidth * 0.16)
                         .scaleEffect(overview.entered || reduceMotion ? 1 : 0.92)
                         .animation(Motion.animation(Motion.select.delay(Double(offset) * Motion.stagger)), value: overview.entered)
+                }
+                if metrics.page.count < model.cards.count {
+                    paging(metrics: metrics)
                 }
                 hints(metrics: metrics)
             }
@@ -88,27 +91,37 @@ struct OverviewView: View {
     private func title(_ card: WorkspaceCard?, metrics: Metrics) -> some View {
         VStack(spacing: metrics.size.width * 0.004) {
             Text(card?.label ?? "")
-                .font(.system(size: metrics.size.width * 0.036, weight: .bold))
+                .font(.system(size: min(56, max(30, metrics.size.width * 0.036)), weight: .bold))
                 .tracking(-0.5)
+                .lineLimit(1)
+                .truncationMode(.middle)
                 .contentTransition(.opacity)
-            Text(card.map(subtitle) ?? "")
-                .font(.system(size: metrics.size.width * 0.0115, weight: .medium))
+            Text(card.map { $0.summary(current: $0.id == model.activeID) } ?? "")
+                .font(.system(size: min(18, max(13, metrics.size.width * 0.0115)), weight: .medium))
                 .foregroundStyle(.white.opacity(0.62))
                 .contentTransition(.opacity)
         }
         .foregroundStyle(.white)
-        .frame(width: metrics.size.width)
+        .frame(width: metrics.size.width * 0.9)
         // The cross-fade between names is otherwise drawn by the CPU, on every frame.
         .onGPU(margin: 0)
         .position(x: metrics.size.width / 2, y: metrics.size.height * 0.15)
         .allowsHitTesting(false)
     }
 
-    private func subtitle(_ card: WorkspaceCard) -> String {
-        let windows = card.isEmpty ? tr("Empty", "空工作区")
-            : tr(card.windowCount == 1 ? "1 window · \(card.layout.title)" : "\(card.windowCount) windows · \(card.layout.title)",
-                 "\(card.windowCount) 个窗口 · \(card.layout.title)")
-        return windows + (card.id == model.activeID ? tr(" · current", " · 当前") : "")
+    private func paging(metrics: Metrics) -> some View {
+        let previous = metrics.page.lowerBound - 1
+        let next = metrics.page.upperBound
+        return HStack(spacing: 12) {
+            Button(tr("Previous page", "上一页"), systemImage: "chevron.left") { overview.onSelect(model.cards[previous].id) }
+                .disabled(previous < 0)
+            Text("\(metrics.page.lowerBound + 1)–\(next) / \(model.cards.count)")
+                .font(.callout.monospacedDigit())
+            Button(tr("Next page", "下一页"), systemImage: "chevron.right") { overview.onSelect(model.cards[next].id) }
+                .disabled(next == model.cards.count)
+        }
+        .labelStyle(.iconOnly)
+        .position(x: metrics.size.width / 2, y: metrics.rowTop + metrics.cardHeight + 42)
     }
 
     private func hints(metrics: Metrics) -> some View {
@@ -133,26 +146,30 @@ struct OverviewView: View {
 
     struct Metrics {
         let size: CGSize
-        let count: Int
+        let page: Range<Int>
         let cardWidth: CGFloat
         let cardHeight: CGFloat
         let gap: CGFloat
         let rowTop: CGFloat
         let keySize: CGFloat
 
-        init(size: CGSize, count: Int) {
+        init(size: CGSize, count: Int, selected: Int) {
             self.size = size
-            self.count = max(count, 1)
-            gap = size.width * 0.02
-            cardWidth = min(size.width * 0.168, (size.width * 0.9 - gap * CGFloat(self.count - 1)) / CGFloat(self.count))
-            keySize = max(10, size.width * 0.0075)
-            cardHeight = (cardWidth * 0.56).rounded()
+            let available = size.width * 0.89
+            gap = min(28, max(12, size.width * 0.015))
+            let capacity = max(1, Int((available + gap) / (146 + gap)))
+            let columns = max(1, min(count, capacity))
+            let start = selected / columns * columns
+            page = start..<min(start + columns, count)
+            cardWidth = min(250, (available - gap * CGFloat(columns - 1)) / CGFloat(columns))
+            keySize = min(13, max(11, size.width * 0.0075))
+            cardHeight = (cardWidth * 0.61).rounded()
             rowTop = (size.height - cardHeight) * 0.48
         }
 
-        func centerX(_ i: Int) -> CGFloat {
-            let total = CGFloat(count) * cardWidth + CGFloat(count - 1) * gap
-            return (size.width - total) / 2 + CGFloat(i) * (cardWidth + gap) + cardWidth / 2
+        func centerX(_ index: Int) -> CGFloat {
+            let total = CGFloat(page.count) * (cardWidth + gap) - gap
+            return (size.width - total) / 2 + CGFloat(index - page.lowerBound) * (cardWidth + gap) + cardWidth / 2
         }
     }
 }
@@ -174,18 +191,18 @@ private struct OverviewCard: View {
         let iconHeight = max(24, height - pad * 2 - labelHeight - 10)
         VStack(alignment: .leading, spacing: 10) {
             WorkspaceIcons(card: card, model: model, width: max(0, width - pad * 2), height: iconHeight)
+                .overlay(alignment: .topLeading) {
+                    if let shortcut = model.hotkeys[card.id] { KeyCap(text: shortcut, size: keySize) }
+                }
+                .overlay(alignment: .topTrailing) {
+                    if card.id == model.activeID {
+                        Image(systemName: "checkmark.circle.fill").font(.callout).foregroundStyle(.white)
+                    }
+                }
             HStack(spacing: 7) {
-                KeyCap(text: model.hotkeys[card.id] ?? "\(card.index)", tint: isSelected ? card.color.color : nil, size: keySize)
                 Text(card.label)
                     .font(.system(size: keySize * 1.2, weight: .semibold))
                     .lineLimit(1)
-                if card.id == model.activeID {
-                    Text(tr("current", "当前"))
-                        .font(.system(size: keySize * 0.9, weight: .semibold))
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 1)
-                        .background(.white.opacity(0.16), in: Capsule())
-                }
                 Spacer(minLength: 0)
                 if !card.isEmpty {
                     Text(card.windowCount, format: .number)
@@ -212,7 +229,7 @@ private struct OverviewCard: View {
                 y: isSelected ? 0 : 8)
         .scaleEffect(isSelected ? 1.09 : 1)
         .offset(y: isSelected ? -width * 0.06 : 0)
-        .opacity(isSelected ? 1 : 0.62)
+        .opacity(isSelected ? 1 : 0.86)
         .contentShape(Rectangle())
         .onHover { inside in
             guard inside else { return }
@@ -221,11 +238,13 @@ private struct OverviewCard: View {
                 guard hypot(now.x - origin.x, now.y - origin.y) > 4 else { return }
                 overview.pointerAtOpen = nil
             }
-            overview.onHover(card.id)
+            overview.onSelect(card.id)
         }
         .onTapGesture { overview.onCommit(card.id) }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(card.label)
+        .accessibilityValue(card.summary(current: card.id == model.activeID))
+        .accessibilityAction { overview.onCommit(card.id) }
         .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
     }
 }
@@ -305,6 +324,7 @@ final class OverviewController {
 
     func select(_ id: WorkspaceID?) {
         guard overview.isOpen, overview.selected != id else { return }
+        overview.pointerAtOpen = NSEvent.mouseLocation
         overview.selected = id
     }
 

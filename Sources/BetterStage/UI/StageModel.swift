@@ -28,6 +28,11 @@ struct WorkspaceCard: Identifiable, Equatable {
 
     var windowCount: Int { slots.count }
     var isEmpty: Bool { slots.isEmpty }
+    func summary(current: Bool) -> String {
+        let windows = isEmpty ? tr("Empty", "空工作区") : tr(windowCount == 1 ? "1 window" : "\(windowCount) windows", "\(windowCount) 个窗口")
+        return windows + " · " + layout.title + (current ? tr(" · current", " · 当前") : "")
+    }
+
     /// Apps with windows here, the one in front first, each once.
     var appPIDs: [pid_t] {
         var seen: Set<pid_t> = []

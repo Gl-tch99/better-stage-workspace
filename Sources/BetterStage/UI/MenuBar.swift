@@ -208,17 +208,14 @@ struct PanelView: View {
     let actions: MenuBarActions
     let dismiss: () -> Void
     let resize: (CGSize) -> Void
+    @State private var visibleCard: WorkspaceID?
 
     var body: some View {
+        let dimTitle = tr("Dim other apps' windows", "调暗其他 App 的窗口")
         VStack(alignment: .leading, spacing: 14) {
-            header(tr("Workspaces", "工作区"))
-            HStack(alignment: .top, spacing: 8) {
-                ForEach(model.cards) { card in
-                    PanelCard(card: card, model: model) {
-                        dismiss()
-                        actions.select(card.id)
-                    }
-                }
+            VStack(alignment: .leading, spacing: 8) {
+                Text(tr("Workspaces", "工作区")).font(.headline)
+                workspaceGrid
             }
             if !panel.notices.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
@@ -238,14 +235,21 @@ struct PanelView: View {
                 }
             }
             if let layout = panel.currentLayout, let current = model.card(model.activeID) {
-                header(tr("Current: \(current.label)", "当前：\(current.label)"))
-                Picker("", selection: Binding(get: { layout }, set: { actions.setLayout($0) })) {
-                    ForEach(LayoutMode.allCases, id: \.self) { mode in
-                        Label(mode.title, systemImage: mode.symbolName).tag(mode)
+                Divider()
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(tr("Layout", "布局")).font(.body)
+                        Text(current.label).font(.callout).foregroundStyle(.secondary).lineLimit(1)
                     }
+                    Spacer(minLength: 0)
+                    Picker(tr("Workspace layout", "工作区布局"), selection: Binding(get: { layout }, set: { actions.setLayout($0) })) {
+                        ForEach(LayoutMode.allCases, id: \.self) { mode in
+                            Text(mode.title).tag(mode)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
                 }
-                .pickerStyle(.segmented)
-                .labelsHidden()
                 if panel.canFan {
                     Button(tr("Look Through the Deck…", "翻看牌组…")) {
                         dismiss()
@@ -255,10 +259,12 @@ struct PanelView: View {
                     .font(.system(size: 12))
                 }
             }
-            VStack(spacing: 8) {
-                switchRow(tr("Dim other apps' windows", "调暗其他 App 的窗口"),
-                          Binding(get: { panel.dimEnabled }, set: { actions.setDim($0) }))
+            Toggle(isOn: Binding(get: { panel.dimEnabled }, set: { actions.setDim($0) })) {
+                Text(dimTitle).frame(maxWidth: .infinity, alignment: .leading)
             }
+            .toggleStyle(.switch)
+            .controlSize(.small)
+            .accessibilityLabel(dimTitle)
             Divider()
             HStack {
                 Button(tr("Settings…", "设置…")) {
@@ -280,21 +286,32 @@ struct PanelView: View {
             .font(.system(size: 12))
         }
         .padding(16)
-        .frame(width: max(340, CGFloat(model.cards.count) * 84 + 32))
+        .frame(width: 384)
         .fixedSize(horizontal: false, vertical: true)
         .onGeometryChange(for: CGSize.self, of: \.size, action: resize)
     }
 
-    private func switchRow(_ title: String, _ isOn: Binding<Bool>) -> some View {
-        HStack {
-            Text(title).font(.system(size: 12.5))
-            Spacer(minLength: 12)
-            Toggle("", isOn: isOn).labelsHidden().toggleStyle(.switch).controlSize(.small)
+    private var workspaceGrid: some View {
+        let columns = Array(repeating: GridItem(.flexible(), spacing: 8), count: 3)
+        let rows = min(3, (model.cards.count + 2) / 3)
+        return ScrollView {
+            LazyVGrid(columns: columns, spacing: 8) {
+                ForEach(model.cards) { card in
+                    PanelCard(card: card, model: model) {
+                        dismiss()
+                        actions.select(card.id)
+                    }
+                }
+            }
+            .scrollTargetLayout()
+            .padding(3)
         }
-    }
-
-    private func header(_ text: String) -> some View {
-        Text(text).font(.system(size: 11.5, weight: .semibold)).foregroundStyle(.secondary)
+        .scrollPosition(id: $visibleCard, anchor: .center)
+        .scrollBounceBehavior(.basedOnSize)
+        .scrollIndicatorsFlash(onAppear: model.cards.count > 9)
+        .frame(height: CGFloat(rows) * PanelCard.height + CGFloat(max(0, rows - 1)) * 8 + 6)
+        .onAppear { visibleCard = model.activeID }
+        .onChange(of: model.activeID) { _, id in visibleCard = id }
     }
 }
 
@@ -302,6 +319,7 @@ private struct PanelCard: View {
     let card: WorkspaceCard
     let model: StageModel
     let action: () -> Void
+    static let height: CGFloat = 66
     @State private var hovering = false
 
     var body: some View {
@@ -309,14 +327,14 @@ private struct PanelCard: View {
         let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
         Button(action: action) {
             VStack(spacing: 4) {
-                WorkspaceIcons(card: card, model: model, width: 64, height: 34)
+                WorkspaceIcons(card: card, model: model, width: 82, height: 32)
                 Text(card.label)
-                    .font(.system(size: 10.5, weight: isActive ? .semibold : .medium))
-                    .foregroundStyle(Color.primary.opacity(card.isNamed || isActive ? 0.92 : 0.65))
+                    .font(.callout.weight(isActive ? .semibold : .medium))
                     .lineLimit(1)
-                    .frame(width: 64)
             }
-            .padding(6)
+            .padding(.horizontal, 6)
+            .frame(maxWidth: .infinity)
+            .frame(height: Self.height)
             .background {
                 shape.fill(.primary.opacity(isActive ? 0.1 : hovering ? 0.06 : 0.04))
                 if isActive { shape.fill(card.color.color.opacity(0.12)) }
@@ -324,12 +342,20 @@ private struct PanelCard: View {
             .overlay {
                 shape.strokeBorder(isActive ? card.color.color : .primary.opacity(0.08), lineWidth: isActive ? 1.5 : 0.5)
             }
-            .shadow(color: isActive ? card.color.color.opacity(0.32) : .clear, radius: 6)
-            .scaleEffect(hovering ? 1.04 : 1)
+            .overlay(alignment: .topTrailing) {
+                if isActive {
+                    Image(systemName: "checkmark").font(.caption2.bold())
+                        .padding(6).accessibilityHidden(true)
+                }
+            }
+            .contentShape(shape)
         }
         .buttonStyle(PressableStyle(scale: 0.96))
         .onHover { hovering = $0 }
-        .animation(Motion.hover, value: hovering)
+        .animation(Motion.animation(Motion.hover), value: hovering)
+        .accessibilityLabel(card.label)
+        .accessibilityValue(card.summary(current: isActive))
+        .accessibilityAddTraits(isActive ? .isSelected : [])
         .help(model.hotkeys[card.id].map { "\(card.label)  \($0)" } ?? card.label)
     }
 }

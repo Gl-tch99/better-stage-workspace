@@ -9,6 +9,8 @@ struct ShelfLayout: Equatable {
     var cardWidth: CGFloat = 152
     var cardHeight: CGFloat = 84
     var count = 0
+    var capacity = 1
+    static let arrowWidth: CGFloat = 24
     static let padding: CGFloat = 10
     static let spacing: CGFloat = 10
     static let cardPadding: CGFloat = 9
@@ -22,16 +24,33 @@ struct ShelfLayout: Equatable {
     init(band: CGSize, count: Int) {
         self.count = max(count, 1)
         cardHeight = max(56, band.height - 2 * Self.padding - 2 * Self.margin).rounded(.down)
-        let byWidth = (band.width - 2 * Self.padding - 2 * Self.margin - CGFloat(self.count - 1) * Self.spacing) / CGFloat(self.count)
-        let preferred = (cardHeight * 1.9).rounded(.down)
-        cardWidth = max(84, min(preferred, byWidth, 220)).rounded(.down)
+        let usable = max(1, band.width - 2 * (Self.padding + Self.margin))
+        let minimum: CGFloat = 112
+        let step = minimum + Self.spacing
+        let fits = max(1, Int((usable + Self.spacing) / step))
+        let needsPages = self.count > fits
+        let reserved = needsPages ? 2 * (Self.arrowWidth + Self.spacing) : 0
+        capacity = needsPages ? max(1, Int((usable - reserved + Self.spacing) / step)) : self.count
+        let byWidth = (usable - reserved - CGFloat(capacity - 1) * Self.spacing) / CGFloat(capacity)
+        cardWidth = max(1, min(cardHeight * 1.9, byWidth, 220)).rounded(.down)
     }
 
+    var isPaged: Bool { count > capacity }
+    var pageInset: CGFloat { isPaged ? Self.arrowWidth + Self.spacing : 0 }
+    var rowWidth: CGFloat { CGFloat(capacity) * cardWidth + CGFloat(capacity - 1) * Self.spacing }
     var iconHeight: CGFloat { max(22, cardHeight - 2 * Self.cardPadding - Self.labelHeight - Self.labelSpacing) }
+
+    func pageDirection(at point: CGPoint) -> Int {
+        guard isPaged else { return 0 }
+        let arrow = CGRect(x: Self.margin + Self.padding, y: Self.margin + Self.padding, width: Self.arrowWidth, height: cardHeight)
+        if arrow.contains(point) { return -1 }
+        if arrow.offsetBy(dx: pageInset + rowWidth + Self.spacing, dy: 0).contains(point) { return 1 }
+        return 0
+    }
 
     /// The glass, without the margin.
     var glassSize: CGSize {
-        CGSize(width: CGFloat(count) * cardWidth + CGFloat(count - 1) * Self.spacing + 2 * Self.padding,
+        CGSize(width: rowWidth + 2 * pageInset + 2 * Self.padding,
                height: cardHeight + 2 * Self.padding)
     }
 
@@ -39,9 +58,9 @@ struct ShelfLayout: Equatable {
         CGSize(width: glassSize.width + 2 * Self.margin, height: glassSize.height + 2 * Self.margin)
     }
 
-    /// Card `i` in panel coordinates with a top-left origin.
-    func cardRect(_ i: Int) -> CGRect {
-        CGRect(x: Self.margin + Self.padding + CGFloat(i) * (cardWidth + Self.spacing), y: Self.margin + Self.padding,
+    /// A visible slot, in panel coordinates with a top-left origin.
+    func cardRect(_ slot: Int) -> CGRect {
+        CGRect(x: Self.margin + Self.padding + pageInset + CGFloat(slot) * (cardWidth + Self.spacing), y: Self.margin + Self.padding,
                width: cardWidth, height: cardHeight)
     }
 }
@@ -59,6 +78,12 @@ final class ShelfModel {
     /// Changes when a window lands in a card, to bounce it.
     var bump: (id: WorkspaceID, token: Int)?
     var layout = ShelfLayout()
+    var page = 0
+
+    func turnPage(by step: Int) {
+        page = min(max(0, page + step), max(0, layout.count - 1) / layout.capacity)
+        hot = nil
+    }
 
     @ObservationIgnored var onSelect: (WorkspaceID) -> Void = { _ in }
     @ObservationIgnored var onMoveFocusedWindow: (WorkspaceID) -> Void = { _ in }
@@ -72,13 +97,20 @@ struct ShelfView: View {
 
     var body: some View {
         let shown = shelf.visible || shelf.pinned
+        let layout = shelf.layout
+        let start = shelf.page * layout.capacity
         HStack(spacing: ShelfLayout.spacing) {
-            ForEach(Array(model.cards.enumerated()), id: \.element.id) { offset, card in
-                ShelfCard(card: card, model: model, shelf: shelf, layout: shelf.layout)
-                    .opacity(shown ? 1 : 0)
-                    .offset(y: shown || reduceMotion ? 0 : -8)
-                    .animation(Motion.animation(Motion.drop.delay(shown ? Double(offset) * 0.025 : 0)), value: shown)
+            if layout.isPaged { pageButton(-1) }
+            HStack(spacing: ShelfLayout.spacing) {
+                ForEach(Array(model.cards.dropFirst(start).prefix(layout.capacity).enumerated()), id: \.element.id) { offset, card in
+                    ShelfCard(card: card, model: model, shelf: shelf, layout: layout)
+                        .opacity(shown ? 1 : 0)
+                        .offset(y: shown || reduceMotion ? 0 : -8)
+                        .animation(Motion.animation(Motion.drop.delay(shown ? Double(offset) * 0.025 : 0)), value: shown)
+                }
             }
+            .frame(width: layout.rowWidth, alignment: .leading)
+            if layout.isPaged { pageButton(1) }
         }
         .padding(ShelfLayout.padding)
         .glassEffect(shelf.mode == .drop ? .regular.tint(.accentColor.opacity(0.22)) : .regular,
@@ -89,8 +121,24 @@ struct ShelfView: View {
         .animation(Motion.animation(Motion.drop), value: shown)
         .animation(Motion.animation(Motion.hover), value: shelf.mode)
         .onHover { shelf.onHover($0) }
+        .onChange(of: model.activeID, initial: true) { _, id in
+            if let index = model.cards.firstIndex(where: { $0.id == id }) { shelf.page = index / shelf.layout.capacity }
+        }
         .padding(ShelfLayout.margin)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+    }
+
+    private func pageButton(_ step: Int) -> some View {
+        let title = step < 0 ? tr("Previous page", "上一页") : tr("Next page", "下一页")
+        return Button { shelf.turnPage(by: step) } label: {
+            Image(systemName: step < 0 ? "chevron.left" : "chevron.right")
+                .frame(width: ShelfLayout.arrowWidth, height: shelf.layout.cardHeight)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(title)
+        .help(title)
+        .disabled(step < 0 ? shelf.page == 0 : (shelf.page + 1) * shelf.layout.capacity >= model.cards.count)
     }
 }
 
@@ -112,12 +160,12 @@ private struct ShelfCard: View {
         VStack(alignment: .leading, spacing: ShelfLayout.labelSpacing) {
             WorkspaceIcons(card: card, model: model, width: innerWidth, height: layout.iconHeight)
             HStack(spacing: 5) {
-                KeyCap(text: model.hotkeys[card.id] ?? "\(card.index)", tint: isActive ? card.color.color : nil, size: 9.5)
+                if let shortcut = model.hotkeys[card.id] { KeyCap(text: shortcut, size: 10) }
                 Text(card.label)
                     .font(.system(size: 11.5, weight: isActive ? .semibold : .medium))
                     .foregroundStyle(Color.primary.opacity(card.isNamed || isActive ? 0.92 : 0.65))
                     .lineLimit(1)
-                Spacer(minLength: 2)
+                Spacer(minLength: 0)
                 Image(systemName: card.layout.symbolName)
                     .font(.system(size: 9.5, weight: .semibold))
                     .foregroundStyle(.secondary)
@@ -156,9 +204,11 @@ private struct ShelfCard: View {
         .onChange(of: shelf.bump?.token) { _, _ in
             if shelf.bump?.id == card.id { bounce += 1 }
         }
+        .help(card.label)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(tr("\(card.label), \(card.layout.title), \(card.windowCount) windows\(isActive ? ", current" : "")",
-                               "\(card.label)，\(card.layout.title)，\(card.windowCount) 个窗口\(isActive ? "，当前" : "")"))
+        .accessibilityLabel(card.label)
+        .accessibilityValue(card.summary(current: isActive))
+        .accessibilityAction { shelf.onSelect(card.id) }
         .accessibilityAddTraits(isActive ? [.isButton, .isSelected] : .isButton)
     }
 }
@@ -174,6 +224,7 @@ final class ShelfController {
     private var orderOutWork: DispatchWorkItem?
     /// Panel frame in AX coordinates.
     private(set) var frame: CGRect = .zero
+    private var dragPageDirection = 0
     private var pointerOnShelf = false
     private var pointerOnMarks = false
     /// Off in the demo, whose windows are not real.
@@ -202,7 +253,11 @@ final class ShelfController {
     func layout(band: CGRect, count: Int, pinned: Bool) {
         let layout = ShelfLayout(band: CGSize(width: band.width + 2 * ShelfLayout.margin, height: band.height + 2 * ShelfLayout.margin),
                                  count: count)
-        if shelf.layout != layout { shelf.layout = layout }
+        if shelf.layout != layout {
+            let first = shelf.page * shelf.layout.capacity
+            shelf.layout = layout
+            shelf.page = min(first, layout.count - 1) / layout.capacity
+        }
         let size = layout.panelSize
         frame = CGRect(x: band.midX - size.width / 2, y: band.minY - ShelfLayout.margin, width: size.width, height: size.height)
         panel.place(frame)
@@ -216,6 +271,7 @@ final class ShelfController {
     func show(_ mode: ShelfModel.Mode) {
         hideWork?.cancel()
         showWork?.cancel()
+        dragPageDirection = 0
         if shelf.mode != mode { shelf.mode = mode }
         guard !shelf.visible else { return }
         orderFront()
@@ -269,7 +325,13 @@ final class ShelfController {
     func workspace(at point: CGPoint, in cards: [WorkspaceCard]) -> WorkspaceID? {
         guard isVisible else { return nil }
         let local = CGPoint(x: point.x - frame.minX, y: point.y - frame.minY)
-        for (i, card) in cards.enumerated() where shelf.layout.cardRect(i).insetBy(dx: -6, dy: -6).contains(local) {
+        let layout = shelf.layout
+        let direction = layout.pageDirection(at: local)
+        if shelf.mode == .drop, direction != 0, direction != dragPageDirection { shelf.turnPage(by: direction) }
+        dragPageDirection = direction
+        let start = shelf.page * layout.capacity
+        for (slot, card) in cards.dropFirst(start).prefix(layout.capacity).enumerated()
+            where layout.cardRect(slot).insetBy(dx: -5, dy: -5).contains(local) {
             return card.id
         }
         return nil
@@ -282,8 +344,8 @@ final class ShelfController {
 
     /// The preview of a card in AX coordinates, where a dropped window flies to.
     func thumbFrame(of id: WorkspaceID, in cards: [WorkspaceCard]) -> CGRect? {
-        guard let i = cards.firstIndex(where: { $0.id == id }) else { return nil }
-        let r = shelf.layout.cardRect(i)
+        guard let i = cards.firstIndex(where: { $0.id == id }), i / shelf.layout.capacity == shelf.page else { return nil }
+        let r = shelf.layout.cardRect(i % shelf.layout.capacity)
         return CGRect(x: frame.minX + r.minX, y: frame.minY + r.minY, width: r.width, height: r.height)
     }
 

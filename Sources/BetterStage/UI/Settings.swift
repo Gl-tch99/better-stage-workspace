@@ -22,6 +22,7 @@ final class SettingsModel {
         var layout: LayoutMode?
         var color: StageColor
         var apps: [AppRuleRow]
+        var shortcut: String?
     }
 
     struct FloatRow: Equatable, Identifiable {
@@ -75,14 +76,15 @@ final class SettingsModel {
         outerGap = config.stage.gap
         innerGap = config.layout.innerGap
         defaultLayout = config.layout.defaultMode
+        let combos = Dictionary(grouping: config.hotkeys, by: \.command).mapValues { $0.map(\.combo) }
         workspaces = config.workspaces.map { ws in
             let apps = config.appRules.filter { $0.value.workspace == ws.id }
                 .map { AppRuleRow(bundleID: $0.key, follow: $0.value.follow) }
                 .sorted { $0.bundleID < $1.bundleID }
-            return WorkspaceRow(index: ws.index, name: ws.name ?? "", layout: ws.layout, color: ws.color, apps: apps)
+            return WorkspaceRow(index: ws.index, name: ws.name ?? "", layout: ws.layout, color: ws.color, apps: apps,
+                                shortcut: combos[.switchTo(ws.id)]?.first?.description)
         }
         floatRules = config.floatRules.map { FloatRow(bundleID: $0.bundleID, title: $0.titleContains) }
-        let combos = Dictionary(grouping: config.hotkeys, by: \.command).mapValues { $0.map(\.combo) }
         func section(_ title: String, _ commands: [Command]) -> HotkeySection {
             HotkeySection(title: title, rows: commands.map { HotkeyRow(command: $0, action: hotkeyText($0), combos: combos[$0] ?? []) })
         }
@@ -241,14 +243,9 @@ private struct WorkspacesPane: View {
                     }
                 }
             } header: {
-                Text(tr("Drop apps from the Dock or Finder on a workspace, or click +: their new windows open there.",
-                        "把 Dock 或访达里的 App 拖到工作区上（或点 +），它的新窗口就会打开到那里。"))
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .textCase(nil)
-            } footer: {
                 HStack {
-                    Text(tr("Right-click an app to have it follow its new windows.", "右键点按 App，可以让它在新窗口打开时跟过去。"))
+                    Text(tr("Drop apps from the Dock or Finder to assign their new windows.",
+                            "从 Dock 或访达拖入 App，指定它的新窗口在哪个工作区打开。"))
                         .font(.callout)
                         .foregroundStyle(.secondary)
                     Spacer()
@@ -257,6 +254,7 @@ private struct WorkspacesPane: View {
                     } label: {
                         Image(systemName: "minus").frame(width: 14, height: 14)
                     }
+                    .accessibilityLabel(tr("Remove the last workspace", "移除最后一个工作区"))
                     .help(tr("Remove the last workspace", "移除最后一个工作区"))
                     .disabled(model.workspaces.count <= 1)
                     Button {
@@ -267,8 +265,15 @@ private struct WorkspacesPane: View {
                     } label: {
                         Image(systemName: "plus").frame(width: 14, height: 14)
                     }
+                    .accessibilityLabel(tr("Add a workspace", "添加工作区"))
                     .help(tr("Add a workspace", "添加工作区"))
                 }
+                .textCase(nil)
+            } footer: {
+                Text(tr("Click + in a row to choose an app. Right-click an assigned app to follow its new windows or remove it.",
+                        "点按行内的 + 可选择 App。右键点按已分配的 App，可设置跟随新窗口或移除分配。"))
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
             }
         }
         .formStyle(.grouped)
@@ -283,11 +288,10 @@ private struct WorkspaceRowView: View {
     @State private var targeted = false
     @FocusState private var editing: Bool
 
-    /// One line: color, name, the apps whose new windows open here, ⌥N and the layout. Apps
-    /// dropped anywhere on the line are added.
+    /// Dropping apps anywhere on the row assigns their new windows to this workspace.
     var body: some View {
         HStack(spacing: 10) {
-            ColorPicker("", selection: Binding(get: { row.color.color }, set: { color in
+            ColorPicker(tr("Color of workspace \(row.index)", "工作区 \(row.index) 的颜色"), selection: Binding(get: { row.color.color }, set: { color in
                 guard let rgb = NSColor(color).usingColorSpace(.sRGB) else { return }
                 var updated = row
                 updated.color = StageColor(red: rgb.redComponent, green: rgb.greenComponent, blue: rgb.blueComponent)
@@ -295,14 +299,25 @@ private struct WorkspaceRowView: View {
             }), supportsOpacity: false)
             .labelsHidden()
             .controlSize(.small)
-            TextField("", text: $name, prompt: Text(tr("Workspace \(row.index)", "工作区 \(row.index)")))
+            TextField(tr("Name of workspace \(row.index)", "工作区 \(row.index) 的名称"), text: $name, prompt: Text(tr("Workspace \(row.index)", "工作区 \(row.index)")))
                 .labelsHidden()
                 .textFieldStyle(.roundedBorder)
-                .frame(width: 130)
+                .frame(width: 146)
                 .focused($editing)
                 .onSubmit { save() }
                 .onChange(of: editing) { _, now in if !now { save() } }
                 .onChange(of: row.name) { _, value in name = value }
+            Button {
+                add(pickApps())
+            } label: {
+                Image(systemName: "plus.circle")
+                    .font(.system(size: 15))
+                    .frame(width: 22, height: 22)
+            }
+            .buttonStyle(.borderless)
+            .foregroundStyle(.secondary)
+            .accessibilityLabel(tr("Add app to workspace \(row.index)", "为工作区 \(row.index) 添加 App"))
+            .help(tr("Add an app whose new windows open here", "添加 App，它的新窗口会打开到这里"))
             ScrollView(.horizontal) {
                 HStack(spacing: 4) {
                     ForEach(row.apps) { app in
@@ -316,32 +331,24 @@ private struct WorkspaceRowView: View {
                             commit(updated)
                         }
                     }
-                    Button {
-                        pickApp()
-                    } label: {
-                        Image(systemName: "plus.circle")
-                            .font(.system(size: 15))
-                            .frame(width: 22, height: 22)
-                    }
-                    .buttonStyle(.borderless)
-                    .foregroundStyle(.secondary)
-                    .help(tr("Add an app whose new windows open here", "添加 App，它的新窗口会打开到这里"))
                 }
             }
-            .scrollIndicators(.never)
             .frame(maxWidth: .infinity, alignment: .leading)
-            Text("⌥\(row.index)")
-                .font(.system(.callout, design: .rounded).weight(.medium))
-                .foregroundStyle(.secondary)
-            Picker("", selection: Binding(get: { row.layout ?? defaultLayout }, set: { mode in
+            if let shortcut = row.shortcut {
+                KeyCap(text: shortcut)
+                    .fixedSize()
+            }
+            Picker(tr("Layout of workspace \(row.index)", "工作区 \(row.index) 的布局"), selection: Binding(get: { row.layout }, set: { mode in
                 var updated = row
                 updated.layout = mode
                 commit(updated)
             })) {
-                ForEach(LayoutMode.allCases, id: \.self) { Text($0.title).tag($0) }
+                Text(tr("Default · \(defaultLayout.title)", "默认 · \(defaultLayout.title)")).tag(nil as LayoutMode?)
+                Divider()
+                ForEach(LayoutMode.allCases, id: \.self) { Text($0.title).tag(Optional($0)) }
             }
             .labelsHidden()
-            .fixedSize()
+            .frame(width: 118, alignment: .trailing)
         }
         .padding(.vertical, 4)
         .padding(.horizontal, 6)
@@ -374,10 +381,6 @@ private struct WorkspaceRowView: View {
             updated.apps.append(.init(bundleID: id, follow: false))
         }
         if updated != row { commit(updated) }
-    }
-
-    private func pickApp() {
-        add(pickApps())
     }
 }
 
@@ -961,6 +964,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
             window.styleMask = [.titled, .closable, .miniaturizable]
             window.toolbar = tabs.toolbar
             window.toolbarStyle = .preference
+            window.autorecalculatesKeyViewLoop = true
             window.title = tabs.pane.title
             window.isReleasedWhenClosed = false
             window.delegate = self
