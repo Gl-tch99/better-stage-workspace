@@ -207,6 +207,7 @@ struct PanelView: View {
     let panel: PanelState
     let actions: MenuBarActions
     let dismiss: () -> Void
+    let resize: (CGSize) -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -280,6 +281,8 @@ struct PanelView: View {
         }
         .padding(16)
         .frame(width: max(340, CGFloat(model.cards.count) * 84 + 32))
+        .fixedSize(horizontal: false, vertical: true)
+        .onGeometryChange(for: CGSize.self, of: \.size, action: resize)
     }
 
     private func switchRow(_ title: String, _ isOn: Binding<Bool>) -> some View {
@@ -361,9 +364,8 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
         popover.behavior = .transient
         popover.animates = true
         popover.delegate = self
-        let host = NSHostingController(rootView: PanelView(model: model, panel: panel, actions: actions) { [weak self] in
-            self?.popover.performClose(nil)
-        })
+        let host = NSHostingController(rootView: panelView(model))
+        host.sizingOptions = [.preferredContentSize]
         popover.contentViewController = host
         self.host = host
         self.model = model
@@ -371,6 +373,16 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
 
     private var host: NSHostingController<PanelView>?
     private weak var model: StageModel?
+
+    private func panelView(_ model: StageModel) -> PanelView {
+        PanelView(model: model, panel: panel, actions: actions, dismiss: { [weak popover] in
+            popover?.performClose(nil)
+        }, resize: { [weak popover] size in
+            // AppKit reuses contentSize when a workspace switch moves the status item.
+            guard let popover, popover.contentSize != size else { return }
+            popover.contentSize = size
+        })
+    }
 
     var isPanelShown: Bool { popover.isShown }
 
@@ -402,8 +414,11 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
 
     func showPanel() {
         guard let button = item.button, !popover.isShown else { return }
-        if let model { host?.rootView = PanelView(model: model, panel: panel, actions: actions) { [weak self] in self?.popover.performClose(nil) } }
+        if let model { host?.rootView = panelView(model) }
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        guard popover.isShown, let window = button.window else { return }
+        NotificationCenter.default.addObserver(self, selector: #selector(statusItemMoved(_:)),
+                                               name: NSWindow.didMoveNotification, object: window)
         if outsideClickMonitor == nil {
             outsideClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] _ in
                 MainActor.assumeIsolated { self?.popover.performClose(nil) }
@@ -412,7 +427,12 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
         onPanelVisibilityChange()
     }
 
+    @objc private func statusItemMoved(_ notification: Notification) {
+        if let button = item.button { popover.positioningRect = button.bounds }
+    }
+
     func popoverDidClose(_ notification: Notification) {
+        NotificationCenter.default.removeObserver(self, name: NSWindow.didMoveNotification, object: nil)
         if let outsideClickMonitor { NSEvent.removeMonitor(outsideClickMonitor) }
         outsideClickMonitor = nil
         onPanelVisibilityChange()
