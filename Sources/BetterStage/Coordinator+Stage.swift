@@ -237,12 +237,12 @@ extension Coordinator {
         guard demo == nil else { return [] }
         var notices: [PanelState.Notice] = []
         if !Permissions.hasAccessibility {
-            notices.append(.init(text: tr("Accessibility permission is needed to manage windows. Click to allow it",
-                                          "需要“辅助功能”权限来管理窗口，点按授权"), symbol: "hand.raised.fill", action: "accessibility"))
+            notices.append(.init(text: tr("Accessibility permission is required to manage windows. Click to grant.",
+                                          "需要“辅助功能”权限才能管理窗口，点按授权。"), symbol: "hand.raised.fill", action: "accessibility"))
         }
         if Permissions.systemStageManagerEnabled {
-            notices.append(.init(text: tr("Stage Manager is on. Turn it off so it does not conflict with workspaces",
-                                          "系统“台前调度”已开启，请关闭以免与工作区冲突"), symbol: "exclamationmark.triangle.fill", action: ""))
+            notices.append(.init(text: tr("Stage Manager is on. Turn it off to avoid conflicts.",
+                                          "系统“台前调度”已开启，请关闭以免冲突。"), symbol: "exclamationmark.triangle.fill", action: ""))
         }
         return notices
     }
@@ -464,7 +464,7 @@ extension Coordinator {
         stage.flyer.fly(icon: icon(for: window.pid), from: start, to: end, screen: screen) { [weak self] in
             guard let self else { return }
             self.stage.shelf.bump(target)
-            self.toast(tr("Moved \(app) to \(label)", "已把「\(app)」移到 \(label)"), symbol: "arrow.up.forward.app")
+            self.toast(tr("Moved \(app) to \(label)", "已将「\(app)」移至 \(label)"), symbol: "arrow.up.forward.app")
             self.stage.shelf.hide(after: 0.9)
         }
     }
@@ -595,20 +595,20 @@ extension Coordinator {
     func describe(_ command: Command) -> String {
         let name = { (id: WorkspaceID) in self.state.workspace(id)?.name ?? tr("Workspace \(self.state.workspace(id)?.index ?? 0)", "工作区 \(self.state.workspace(id)?.index ?? 0)") }
         switch command {
-        case .switchTo(let id): return tr("Go to \(name(id))", "切换到 \(name(id))")
+        case .switchTo(let id): return tr("Switch to \(name(id))", "切换到 \(name(id))")
         case .switchNext: return tr("Next workspace", "下一个工作区")
         case .switchPrevious: return tr("Previous workspace", "上一个工作区")
-        case .backAndForth: return tr("Back to the previous workspace", "回到上一个工作区")
-        case .moveWindow(let id): return tr("Move window to \(name(id))", "把窗口移到 \(name(id))")
-        case .moveWindowAndFollow(let id): return tr("Move window to \(name(id)) and follow", "把窗口移到 \(name(id)) 并跟过去")
-        case .focus(let d): return tr("Focus \(d.rawValue)", "焦点移到\(d.title)")
+        case .backAndForth: return tr("Back to previous workspace", "返回上一个工作区")
+        case .moveWindow(let id): return tr("Move window to \(name(id))", "将窗口移至 \(name(id))")
+        case .moveWindowAndFollow(let id): return tr("Move window to \(name(id)) and follow", "将窗口移至 \(name(id)) 并跟随")
+        case .focus(let d): return tr("Focus \(d.rawValue)", "聚焦\(d.title)")
         case .swap(let d): return tr("Swap \(d.rawValue)", "与\(d.title)交换")
         case .resize(let step): return step == .grow ? tr("Grow split", "扩大分割") : tr("Shrink split", "缩小分割")
-        case .balance: return tr("Even out splits", "均分所有分割")
+        case .balance: return tr("Balance splits", "均分所有分割")
         case .rotate: return tr("Rotate", "旋转")
         case .toggleLayout: return tr("Next layout", "切换布局")
         case .setLayout(let mode): return tr("Layout: \(mode.title)", "布局：\(mode.title)")
-        case .toggleFloat: return tr("Float or tile window", "浮动或平铺窗口")
+        case .toggleFloat: return tr("Float or tile window", "切换窗口浮动")
         }
     }
 }
@@ -617,8 +617,8 @@ extension Direction {
     /// Chinese side name, used in the shortcuts list.
     var title: String {
         switch self {
-        case .left: "左边"
-        case .right: "右边"
+        case .left: "左侧"
+        case .right: "右侧"
         case .up: "上方"
         case .down: "下方"
         }
@@ -631,18 +631,18 @@ extension Coordinator {
         let ids = state.workspaces.sorted { $0.index < $1.index }.map(\.id)
         guard ids.count >= 4 else { return }
         let steps: [(TimeInterval, () -> Void)] = [
-            (0.0, { [weak self] in self?.toast(tr("Hold ⌥: every workspace in a row", "按住 ⌥：所有工作区排成一排")) }),
+            (0.0, { [weak self] in self?.toast(tr("Hold ⌥: view all workspaces", "按住 ⌥：一览所有工作区")) }),
             (0.6, { [weak self] in self?.openOverview() }),
             (1.4, { [weak self] in self?.stepOverview(by: 1) }),
             (0.7, { [weak self] in self?.stepOverview(by: 1) }),
             (1.0, { [weak self] in self?.commitOverview() }),
-            (2.2, { [weak self] in self?.toast(tr("Hold ⌃⌥: the deck fans out", "按住 ⌃⌥：牌组展开")) }),
+            (2.2, { [weak self] in self?.toast(tr("Hold ⌃⌥: fan out the deck", "按住 ⌃⌥：展开牌组")) }),
             (0.6, { [weak self] in self?.openFan() }),
             (1.3, { [weak self] in self?.stage.fan.step(1) }),
             (0.9, { [weak self] in self?.stage.fan.step(1) }),
             (1.1, { [weak self] in self?.commitFan() }),
-            (1.6, { [weak self] in self?.toast(tr("The tag on the title bar counts the cards", "标题栏上的小标签写着牌组有几张")) }),
-            (2.2, { [weak self] in self?.toast(tr("Point at the menu bar dots: the shelf drops down", "指向菜单栏的小点：预览架落下")) }),
+            (1.6, { [weak self] in self?.toast(tr("Deck: windows stack like cards, titles peeking out", "牌组：窗口叠放如卡牌，露出的标题点按即可置前")) }),
+            (2.2, { [weak self] in self?.toast(tr("Point at the menu bar dots: the shelf drops down", "指向菜单栏指示器：预览架落下")) }),
             (0.4, { [weak self] in self?.stage.shelf.show(.browse) }),
             (1.2, { [weak self] in self?.stage.shelf.setHot(ids[3]) }),
             (0.8, { [weak self] in
@@ -650,9 +650,9 @@ extension Coordinator {
                 self?.stage.shelf.hide()
                 self?.select(ids[3])
             }),
-            (2.0, { [weak self] in self?.toast(tr("A quick ⌥1 goes straight back", "快速按 ⌥1 直接回去")) }),
+            (2.0, { [weak self] in self?.toast(tr("Quick ⌥1 switches straight back", "快速按 ⌥1 直接返回")) }),
             (0.6, { [weak self] in self?.select(ids[0]) }),
-            (2.0, { [weak self] in self?.toast(tr("Layouts change in place", "布局原地切换")) }),
+            (2.0, { [weak self] in self?.toast(tr("Layouts switch in place", "布局原地切换")) }),
             (0.5, { [weak self] in self?.perform(.setLayout(.float)) }),
             (1.4, { [weak self] in self?.perform(.setLayout(.bsp)) }),
         ]

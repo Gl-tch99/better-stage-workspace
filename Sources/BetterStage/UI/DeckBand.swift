@@ -84,9 +84,9 @@ private struct DeckEdgeView: View {
         .buttonStyle(PressableStyle(scale: 0.985))
         .onHover { hovering = $0 }
         .animation(Motion.animation(Motion.hover), value: hovering)
-        .help(tr("Bring to the front", "放到最前"))
-        .accessibilityLabel(tr("\(card.app)\(card.title.map { ", \($0)" } ?? ""), card \(depth + 1) in the deck",
-                               "\(card.app)\(card.title.map { "，\($0)" } ?? "")，牌组中的第 \(depth + 1) 张"))
+        .help(tr("Bring to front", "放到最前"))
+        .accessibilityLabel(tr("\(card.app)\(card.title.map { ", \($0)" } ?? ""), card \(depth + 1) in deck",
+                               "\(card.app)\(card.title.map { "，\($0)" } ?? "")，牌组第 \(depth + 1) 张"))
         .accessibilityAddTraits(.isButton)
     }
 
@@ -109,7 +109,7 @@ private struct DeckEdgeView: View {
             }
             Spacer(minLength: 8)
             if isNearest, fanOnHold {
-                Text(tr("Hold ⌃⌥ to look through", "按住 ⌃⌥ 翻看"))
+                Text(tr("Hold ⌃⌥ to fan out", "按住 ⌃⌥ 展开"))
                     .font(.system(size: 10.5, weight: .medium, design: .rounded))
                     .foregroundStyle(.tertiary)
                     .lineLimit(1)

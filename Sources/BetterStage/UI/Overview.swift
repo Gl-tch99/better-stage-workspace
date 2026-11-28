@@ -127,7 +127,7 @@ struct OverviewView: View {
     private func hints(metrics: Metrics) -> some View {
         HStack(spacing: metrics.size.width * 0.024) {
             hint([" ← ", " → "], tr("Select", "选择"))
-            hint(["⌥"], tr("Release to go", "松开前往"))
+            hint(["⌥"], tr("Release to switch", "松开切换"))
             hint(["esc"], tr("Cancel", "取消"))
         }
         .font(.system(size: metrics.keySize * 1.1, weight: .medium))

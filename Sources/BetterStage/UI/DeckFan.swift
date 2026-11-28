@@ -40,15 +40,15 @@ private struct FanLabel: View {
                 HStack(spacing: 4) {
                     KeyCap(text: "↑", tint: .white.opacity(0.22), size: 10)
                     KeyCap(text: "↓", tint: .white.opacity(0.22), size: 10)
-                    Text(tr("Look through", "翻看"))
+                    Text(tr("Browse", "翻看"))
                 }
                 HStack(spacing: 4) {
                     if fan.heldByKeys {
                         KeyCap(text: "⌃⌥", tint: .white.opacity(0.22), size: 10)
-                        Text(tr("Release to bring it to the front", "松开放到最前"))
+                        Text(tr("Release to bring to front", "松开放到最前"))
                     } else {
                         KeyCap(text: "↩", tint: .white.opacity(0.22), size: 10)
-                        Text(tr("Bring it to the front", "放到最前"))
+                        Text(tr("Bring to front", "放到最前"))
                     }
                 }
             }

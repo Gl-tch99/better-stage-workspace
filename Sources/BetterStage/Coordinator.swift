@@ -277,7 +277,7 @@ final class Coordinator: WindowTrackerDelegate {
                 if LoginItem.needsApproval { LoginItem.openSettings() }
             }
         } catch {
-            warnings.append(tr("Cannot set launch at login: \(error.localizedDescription)", "无法设置登录时启动：\(error.localizedDescription)"))
+            warnings.append(tr("Failed to update launch at login: \(error.localizedDescription)", "无法设置登录时启动：\(error.localizedDescription)"))
         }
         onChange?()
     }

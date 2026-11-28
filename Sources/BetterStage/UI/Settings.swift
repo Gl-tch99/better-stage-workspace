@@ -175,7 +175,7 @@ private struct GeneralPane: View {
     var body: some View {
         Form {
             if !model.warnings.isEmpty {
-                Section(tr("Warnings", "提示")) {
+                Section(tr("Warnings", "警告")) {
                     ForEach(model.warnings, id: \.self) { warning in
                         Label(warning, systemImage: "exclamationmark.triangle.fill")
                             .foregroundStyle(.orange)
@@ -213,8 +213,8 @@ private struct ShelfPane: View {
         Form {
             Section(tr("Shelf", "预览架")) {
                 Toggle(isOn: binding(model.shelfPinned) { on in actions.update { $0.shelf[orNew: .init()].pinned = on } }) {
-                    Text(tr("Keep the shelf on screen", "固定显示预览架"))
-                    Text(tr("The shelf stays below the menu bar and windows start below it", "预览架常驻在菜单栏下方，窗口从它下面开始"))
+                    Text(tr("Pin shelf to screen", "固定显示预览架"))
+                    Text(tr("Stays below the menu bar; windows tile underneath it", "常驻菜单栏下方，窗口在其下方排布"))
                 }
                 LabeledContent(tr("Height", "高度")) {
                     CommitSlider(value: model.shelfHeight, range: ConfigLoader.shelfHeightRange, step: 1,
@@ -244,8 +244,8 @@ private struct WorkspacesPane: View {
                 }
             } header: {
                 HStack {
-                    Text(tr("Drop apps from the Dock or Finder to assign their new windows.",
-                            "从 Dock 或访达拖入 App，指定它的新窗口在哪个工作区打开。"))
+                    Text(tr("Drag apps onto a workspace to route their new windows.",
+                            "将 App 拖入工作区，即可指定其新窗口的打开位置。"))
                         .font(.callout)
                         .foregroundStyle(.secondary)
                     Spacer()
@@ -254,8 +254,8 @@ private struct WorkspacesPane: View {
                     } label: {
                         Image(systemName: "minus").frame(width: 14, height: 14)
                     }
-                    .accessibilityLabel(tr("Remove the last workspace", "移除最后一个工作区"))
-                    .help(tr("Remove the last workspace", "移除最后一个工作区"))
+                    .accessibilityLabel(tr("Remove last workspace", "移除末尾工作区"))
+                    .help(tr("Remove last workspace", "移除末尾工作区"))
                     .disabled(model.workspaces.count <= 1)
                     Button {
                         var rows = model.workspaces
@@ -265,13 +265,13 @@ private struct WorkspacesPane: View {
                     } label: {
                         Image(systemName: "plus").frame(width: 14, height: 14)
                     }
-                    .accessibilityLabel(tr("Add a workspace", "添加工作区"))
-                    .help(tr("Add a workspace", "添加工作区"))
+                    .accessibilityLabel(tr("Add workspace", "添加工作区"))
+                    .help(tr("Add workspace", "添加工作区"))
                 }
                 .textCase(nil)
             } footer: {
-                Text(tr("Click + in a row to choose an app. Right-click an assigned app to follow its new windows or remove it.",
-                        "点按行内的 + 可选择 App。右键点按已分配的 App，可设置跟随新窗口或移除分配。"))
+                Text(tr("Click + to pick an app. Right-click an assigned app to follow new windows or remove it.",
+                        "点按 + 选择 App；右键已分配的 App 可设置跟随切换或移除。"))
                     .font(.callout)
                     .foregroundStyle(.secondary)
             }
@@ -317,7 +317,7 @@ private struct WorkspaceRowView: View {
             .buttonStyle(.borderless)
             .foregroundStyle(.secondary)
             .accessibilityLabel(tr("Add app to workspace \(row.index)", "为工作区 \(row.index) 添加 App"))
-            .help(tr("Add an app whose new windows open here", "添加 App，它的新窗口会打开到这里"))
+            .help(tr("Assign apps whose new windows open here", "添加新窗口在此打开的 App"))
             ScrollView(.horizontal) {
                 HStack(spacing: 4) {
                     ForEach(row.apps) { app in
@@ -435,9 +435,9 @@ private struct AppChip: View {
             }
         }
         .help(AppInfo.name(app.bundleID)
-              + (app.follow ? tr(" — follows its new windows", "，新窗口打开时跟过去") : ""))
+              + (app.follow ? tr(" — follows new windows", " — 新窗口打开时跟随切换") : ""))
         .contextMenu {
-            Toggle(tr("Follow New Windows", "新窗口打开时跟过去"), isOn: Binding(get: { app.follow }, set: setFollow))
+            Toggle(tr("Follow New Windows", "新窗口打开时跟随切换"), isOn: Binding(get: { app.follow }, set: setFollow))
             Button(tr("Remove", "移除"), role: .destructive, action: remove)
         }
     }
@@ -450,23 +450,23 @@ private struct WindowsPane: View {
     var body: some View {
         Form {
             Section(tr("Layout", "布局")) {
-                Picker(tr("Layout of new workspaces", "工作区默认布局"),
+                Picker(tr("Default layout", "默认布局"),
                        selection: binding(model.defaultLayout) { mode in actions.update { $0.layout[orNew: .init()].defaultMode = mode.configName } }) {
                     ForEach(LayoutMode.allCases, id: \.self) { Text($0.title).tag($0) }
                 }
-                LabeledContent(tr("Margin around windows", "窗口外边距")) {
+                LabeledContent(tr("Outer margin", "窗口外边距")) {
                     CommitSlider(value: model.outerGap, range: ConfigLoader.gapRange, step: 1, format: { "\(Int($0)) pt" }) { gap in
                         actions.update { $0.gaps[orNew: .init()].outer = gap }
                     }
                 }
-                LabeledContent(tr("Gap between tiles", "平铺窗口间距")) {
+                LabeledContent(tr("Tile gap", "平铺窗口间距")) {
                     CommitSlider(value: model.innerGap, range: ConfigLoader.gapRange, step: 1, format: { "\(Int($0)) pt" }) { gap in
                         actions.update { $0.gaps[orNew: .init()].inner = gap }
                     }
                 }
             }
             Section(tr("Focus", "专注")) {
-                Toggle(tr("Dim other apps' windows", "调暗其他 App 的窗口"),
+                Toggle(tr("Dim other apps' windows", "调暗其他 App 窗口"),
                        isOn: binding(model.dimEnabled) { on in actions.update { $0.dimInactiveWindows = on } })
                 LabeledContent(tr("Dimming", "调暗程度")) {
                     CommitSlider(value: model.dimAmount, range: ConfigLoader.dimRange, step: 0.01,
@@ -478,7 +478,7 @@ private struct WindowsPane: View {
             }
             Section {
                 if model.floatRules.isEmpty {
-                    Text(tr("No apps float by rule", "没有按规则浮动的 App")).foregroundStyle(.secondary)
+                    Text(tr("No floating rules", "暂无浮动规则")).foregroundStyle(.secondary)
                 }
                 ForEach(Array(model.floatRules.enumerated()), id: \.offset) { offset, rule in
                     FloatRuleView(rule: rule) { updated in
@@ -495,7 +495,7 @@ private struct WindowsPane: View {
                 Text(tr("Always float", "始终浮动"))
             } footer: {
                 HStack {
-                    Text(tr("Windows that cannot be resized float on their own.", "无法调整大小的窗口会自动浮动。"))
+                    Text(tr("Non-resizable windows float automatically.", "不可调整大小的窗口会自动浮动。"))
                         .font(.callout)
                         .foregroundStyle(.secondary)
                     Spacer()
@@ -537,7 +537,7 @@ private struct FloatRuleView: View {
                 .labelsHidden()
                 .textFieldStyle(.roundedBorder)
                 .frame(width: 200)
-                .help(tr("Only windows whose title contains this text float", "只有标题包含这段文字的窗口才浮动"))
+                .help(tr("Float only windows whose title contains this text", "仅对标题包含此文本的窗口生效"))
                 .focused($editing)
                 .onSubmit { save() }
                 .onChange(of: editing) { _, now in if !now { save() } }
@@ -573,15 +573,15 @@ private struct ShortcutsPane: View {
 
     var body: some View {
         Form {
-            Section(tr("Held keys", "按住按键")) {
+            Section(tr("Hold keys", "长按按键")) {
                 Toggle(isOn: binding(model.overviewOn) { on in actions.update { $0.overviewKey = (on ? OverviewKey.option : .off).rawValue } }) {
-                    Text(tr("Hold ⌥ to see every workspace", "按住 ⌥ 显示所有工作区"))
-                    Text(tr("Shortcuts with ⌥ still act at once", "带 ⌥ 的快捷键仍然立即生效"))
+                    Text(tr("Hold ⌥ for Overview", "长按 ⌥ 打开总览"))
+                    Text(tr("Shortcuts using ⌥ still trigger immediately", "组合快捷键中的 ⌥ 仍立即生效"))
                 }
                 Toggle(isOn: binding(model.fanOnHold) { on in actions.update { $0.fanDeckOnHold = on } }) {
-                    Text(tr("Hold ⌃⌥ to fan out a deck", "按住 ⌃⌥ 展开牌组"))
-                    Text(tr("↑ ↓ look through it; letting go brings the card to the front. The menu bar panel fans it out too.",
-                            "↑ ↓ 翻看，松开把这张放到最前。菜单栏面板里也能展开。"))
+                    Text(tr("Hold ⌃⌥ to fan out Deck", "长按 ⌃⌥ 展开牌组"))
+                    Text(tr("Use ↑ ↓ to browse and release to focus. Also available from the menu bar panel.",
+                            "按 ↑ ↓ 翻看，松开即可置前；也可从菜单栏面板展开。"))
                 }
                 LabeledContent {
                     CommitSlider(value: model.holdDelay, range: ConfigLoader.holdDelayRange, step: 0.1,
@@ -589,21 +589,21 @@ private struct ShortcutsPane: View {
                         actions.update { $0.holdDelay = delay }
                     }
                 } label: {
-                    Text(tr("Hold delay", "按住延迟"))
-                    Text(tr("So shortcuts of other apps that start with these keys do not set them off",
-                            "避免其他 App 以这些键开头的快捷键误触"))
+                    Text(tr("Hold delay", "长按延迟"))
+                    Text(tr("Prevents accidental triggers from other apps' shortcuts",
+                            "避免误触其他 App 的快捷键"))
                 }
                 .disabled(!model.overviewOn && !model.fanOnHold)
             }
             Section {
                 HStack {
-                    Text(tr("No shortcuts are set at first. Click + to add one, or a shortcut to change it. Esc cancels.",
-                            "默认没有快捷键。点按 + 添加，点按快捷键修改，按 Esc 取消。"))
+                    Text(tr("No shortcuts are set by default. Click + to add, click a shortcut to replace, or Esc to cancel.",
+                            "默认无快捷键。点按 + 添加，点按已有快捷键修改，按 Esc 取消。"))
                         .foregroundStyle(.secondary)
                     Spacer()
                     Button(tr("Remove All", "全部移除")) { confirmingRemoval = true }
                         .disabled(!hasShortcuts)
-                        .confirmationDialog(tr("Remove every shortcut?", "移除所有快捷键？"), isPresented: $confirmingRemoval) {
+                        .confirmationDialog(tr("Remove all shortcuts?", "移除全部快捷键？"), isPresented: $confirmingRemoval) {
                             Button(tr("Remove All", "全部移除"), role: .destructive, action: actions.removeAllShortcuts)
                         }
                 }
@@ -646,7 +646,7 @@ private struct ShortcutField: View {
                         }
                         .buttonStyle(.plain)
                         .foregroundStyle(.tertiary)
-                        .help(tr("Remove this shortcut", "移除这个快捷键"))
+                        .help(tr("Remove shortcut", "移除此快捷键"))
                     }
                     .padding(.leading, 8)
                     .padding(.trailing, 5)
@@ -659,13 +659,13 @@ private struct ShortcutField: View {
             } else {
                 Button { record(replacing: nil) } label: { Image(systemName: "plus") }
                     .buttonStyle(.borderless)
-                    .help(tr("Add a shortcut", "添加快捷键"))
+                    .help(tr("Add shortcut", "添加快捷键"))
             }
         }
     }
 
     private var prompt: some View {
-        Text(tr("Type a shortcut…", "按下快捷键…"))
+        Text(tr("Press shortcut…", "按下快捷键…"))
             .foregroundStyle(Color.accentColor)
             .padding(.horizontal, 8)
             .padding(.vertical, 2)
@@ -811,8 +811,8 @@ private struct AboutPane: View {
                 hero
             }
             Section {
-                LabeledContent(tr("Found a bug or have an idea?", "遇到问题或有想法？")) {
-                    Link(tr("Open an issue", "提交 Issue"), destination: Self.repository.appending(path: "issues"))
+                LabeledContent(tr("Bugs or suggestions?", "遇到问题或有建议？")) {
+                    Link(tr("Open an Issue", "提交 Issue"), destination: Self.repository.appending(path: "issues"))
                 }
             }
         }
@@ -1036,16 +1036,16 @@ private struct OnboardingView: View {
         VStack(alignment: .leading, spacing: 18) {
             VStack(alignment: .leading, spacing: 6) {
                 Text(tr("Welcome to Better Stage", "欢迎使用 Better Stage")).font(.title2.bold())
-                Text(tr("Two things, and your screen belongs to your windows.", "完成两件事，屏幕就交给你的窗口。"))
+                Text(tr("Two steps to get started.", "完成以下两步即可开始。"))
                     .foregroundStyle(.secondary)
             }
             VStack(spacing: 0) {
                 step(1, done: model.accessibility, title: tr("Accessibility", "辅助功能"),
-                     detail: tr("To move and arrange windows", "用来移动和排列窗口"),
+                     detail: tr("Required to move and arrange windows", "用于移动和排列窗口"),
                      action: tr("Allow…", "授权…")) { Permissions.askForAccessibility() }
                 Divider()
-                step(2, done: model.stageManagerOff, title: tr("Turn off Stage Manager", "关闭系统的台前调度"),
-                     detail: tr("Both at once get in each other's way", "两者同时开启会互相干扰"),
+                step(2, done: model.stageManagerOff, title: tr("Turn off Stage Manager", "关闭台前调度"),
+                     detail: tr("Avoids conflicts with Better Stage", "避免与 Better Stage 冲突"),
                      action: tr("Open Desktop & Dock", "打开桌面与程序坞")) {
                     if let url = URL(string: "x-apple.systempreferences:com.apple.Desktop-Settings.extension") { NSWorkspace.shared.open(url) }
                 }
@@ -1053,8 +1053,8 @@ private struct OnboardingView: View {
             .padding(.horizontal, 14)
             .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             HStack {
-                Text(model.allDone ? tr("All set. This window closes by itself.", "全部完成，这个窗口会自动关闭。")
-                     : tr("This window closes by itself once both are done.", "两步都完成后，这个窗口会自动关闭。"))
+                Text(model.allDone ? tr("All set. Closing automatically…", "设置完成，窗口将自动关闭。")
+                     : tr("Closes automatically once both steps are done.", "两步完成后将自动关闭。"))
                     .font(.callout)
                     .foregroundStyle(.secondary)
                 Spacer()

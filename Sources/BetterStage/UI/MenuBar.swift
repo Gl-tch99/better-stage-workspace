@@ -211,7 +211,7 @@ struct PanelView: View {
     @State private var visibleCard: WorkspaceID?
 
     var body: some View {
-        let dimTitle = tr("Dim other apps' windows", "调暗其他 App 的窗口")
+        let dimTitle = tr("Dim other apps' windows", "调暗其他 App 窗口")
         VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 8) {
                 Text(tr("Workspaces", "工作区")).font(.headline)
@@ -251,7 +251,7 @@ struct PanelView: View {
                     .labelsHidden()
                 }
                 if panel.canFan {
-                    Button(tr("Look Through the Deck…", "翻看牌组…")) {
+                    Button(tr("Fan Out Deck…", "展开牌组…")) {
                         dismiss()
                         actions.fanDeck()
                     }
@@ -273,14 +273,15 @@ struct PanelView: View {
                 }
                 .keyboardShortcut(",", modifiers: .command)
                 if panel.warningCount > 0 {
-                    Button(tr("\(panel.warningCount) warnings", "\(panel.warningCount) 条提示")) {
+                    Button(panel.warningCount == 1 ? tr("1 warning", "1 条警告")
+                           : tr("\(panel.warningCount) warnings", "\(panel.warningCount) 条警告")) {
                         dismiss()
                         actions.openSettings()
                     }
                     .foregroundStyle(.orange)
                 }
                 Spacer()
-                Button(tr("Quit and Restore Windows", "退出并恢复所有窗口")) { actions.quit() }
+                Button(tr("Quit and Restore Windows", "退出并恢复窗口")) { actions.quit() }
             }
             .buttonStyle(.borderless)
             .font(.system(size: 12))
@@ -469,21 +470,21 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
         menu.addItem(ClosureMenuItem(title: tr("Settings…", "设置…"), key: ",") { [weak self] in self?.actions.openSettings() })
         let warnings = actions.warnings()
         if !warnings.isEmpty {
-            let entry = NSMenuItem(title: tr("Warnings (\(warnings.count))", "提示（\(warnings.count)）"), action: nil, keyEquivalent: "")
+            let entry = NSMenuItem(title: tr("Warnings (\(warnings.count))", "警告（\(warnings.count)）"), action: nil, keyEquivalent: "")
             let sub = NSMenu()
             warnings.forEach { sub.addItem(NSMenuItem(title: $0, action: nil, keyEquivalent: "")) }
             entry.submenu = sub
             menu.addItem(entry)
         }
         let login = ClosureMenuItem(title: LoginItem.isAvailable ? tr("Launch at Login", "登录时启动")
-                                    : tr("Launch at Login (requires the .app)", "登录时启动（需从 .app 运行）")) { [weak self] in
+                                    : tr("Launch at Login (requires .app)", "登录时启动（需运行 .app）")) { [weak self] in
             self?.actions.toggleLaunchAtLogin()
         }
         login.state = LoginItem.isEnabled ? .on : LoginItem.needsApproval ? .mixed : .off
         menu.addItem(login)
         menu.addItem(.separator())
         // Quitting always puts parked windows back (see AppDelegate); the title says so.
-        menu.addItem(NSMenuItem(title: tr("Quit and Restore All Windows", "退出并恢复所有窗口"),
+        menu.addItem(NSMenuItem(title: tr("Quit and Restore Windows", "退出并恢复窗口"),
                                 action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
         return menu
     }
