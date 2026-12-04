@@ -160,6 +160,27 @@ struct ThemeConfigTests {
     }
 }
 
+@Suite("Interface style configuration")
+struct InterfaceStyleConfigTests {
+    @Test func styleDefaultsToClassicAndIsRead() throws {
+        #expect(try resolve("{}").config.style == .classic)
+        #expect(try resolve(#"{ "style": "classic" }"#).config.style == .classic)
+        #expect(try resolve(#"{ "style": "glass" }"#).config.style == .glass)
+        #expect(try resolve(#"{ "style": " Glass " }"#).config.style == .glass)
+        #expect(try resolve(#"{ "style": "CLASSIC" }"#).config.style == .classic)
+    }
+
+    @Test func unknownStylesWarnInConfiguredLanguageAndFallBackToClassic() throws {
+        let english = try resolve(#"{ "style": "frosted" }"#)
+        #expect(english.config.style == .classic)
+        #expect(english.warnings == [#"Interface style "frosted" is invalid; expected classic or glass. Using classic"#])
+
+        let chinese = try resolve(#"{ "style": "frosted", "language": "zh" }"#)
+        #expect(chinese.config.style == .classic)
+        #expect(chinese.warnings == ["界面风格“frosted”无效，可选 classic、glass，已使用经典风格"])
+    }
+}
+
 @Suite("Language configuration")
 struct LanguageConfigTests {
     @Test func languageDefaultsToEnglishAndIsRead() throws {

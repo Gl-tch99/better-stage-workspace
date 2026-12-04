@@ -46,6 +46,7 @@ final class SettingsModel {
 
     var language = Language.en
     var theme = Theme.system
+    var style = InterfaceStyle.classic
     var overviewOn = true
     var fanOnHold = false
     var holdDelay = 1.0
@@ -66,6 +67,7 @@ final class SettingsModel {
     func load(_ config: ResolvedConfig, warnings: [String], hotkeyText: (Command) -> String) {
         language = config.language
         theme = config.theme
+        style = config.style
         overviewOn = config.stage.overviewKey == .option
         fanOnHold = config.stage.fanDeckOnHold
         holdDelay = config.stage.holdDelay
@@ -191,6 +193,10 @@ private struct GeneralPane: View {
                     Text(tr("System", "跟随系统")).tag(Theme.system)
                     Text(tr("Dark", "深色")).tag(Theme.dark)
                     Text(tr("Light", "浅色")).tag(Theme.light)
+                }
+                Picker(tr("Interface Style", "界面风格"), selection: binding(model.style) { style in actions.update { $0.style = style.rawValue } }) {
+                    Text(tr("Classic", "经典")).tag(InterfaceStyle.classic)
+                    Text(tr("Liquid Glass", "液态玻璃")).tag(InterfaceStyle.glass)
                 }
             }
             if !model.isDemo {

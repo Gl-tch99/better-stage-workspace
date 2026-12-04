@@ -113,8 +113,7 @@ struct ShelfView: View {
             if layout.isPaged { pageButton(1) }
         }
         .padding(ShelfLayout.padding)
-        .glassEffect(shelf.mode == .drop ? .regular.tint(.accentColor.opacity(0.22)) : .regular,
-                     in: .rect(cornerRadius: 22))
+        .stageSurface(.floatingDock(cornerRadius: 22, tint: shelf.mode == .drop ? .accentColor.opacity(0.22) : nil))
         .scaleEffect(shown || reduceMotion ? 1 : 0.96, anchor: .top)
         .offset(y: shown || reduceMotion ? 0 : -12)
         .opacity(shown ? 1 : 0)
@@ -147,6 +146,7 @@ private struct ShelfCard: View {
     let model: StageModel
     let shelf: ShelfModel
     let layout: ShelfLayout
+    @Environment(\.colorScheme) private var colorScheme
     @State private var hovering = false
     @State private var bounce = 0
 
@@ -163,7 +163,7 @@ private struct ShelfCard: View {
                 if let shortcut = model.hotkeys[card.id] { KeyCap(text: shortcut, size: 10) }
                 Text(card.label)
                     .font(.system(size: 11.5, weight: isActive ? .semibold : .medium))
-                    .foregroundStyle(Color.primary.opacity(card.isNamed || isActive ? 0.92 : 0.65))
+                    .foregroundStyle(Color.primary.opacity(card.isNamed || isActive ? 0.96 : 0.92))
                     .lineLimit(1)
                 Spacer(minLength: 0)
                 Image(systemName: card.layout.symbolName)
@@ -175,14 +175,15 @@ private struct ShelfCard: View {
         .padding(ShelfLayout.cardPadding)
         .frame(width: layout.cardWidth, height: layout.cardHeight)
         .background {
-            shape.fill(.primary.opacity(isHot ? 0.14 : isActive ? 0.09 : hovering ? 0.07 : 0.04))
+            shape.fill(.primary.opacity(isHot ? 0.15 : isActive ? 0.10 : hovering ? 0.08 : 0.045))
             if isActive || isHot {
-                shape.fill(card.color.color.opacity(isHot ? 0.2 : 0.12))
+                shape.fill(card.color.color.opacity(isHot ? 0.22 : 0.14))
             }
         }
         .overlay {
-            shape.strokeBorder(isHot ? Color.white : isActive ? card.color.color : .primary.opacity(0.08),
-                               lineWidth: isHot ? 2 : isActive ? 1.5 : 0.5)
+            let hotBorder = colorScheme == .dark ? Color.white : Color.accentColor
+            shape.strokeBorder(isHot ? hotBorder : isActive ? card.color.color : .primary.opacity(0.12),
+                               lineWidth: isHot ? 2 : isActive ? 1.5 : 0.75)
         }
         .shadow(color: isActive || isHot ? card.color.color.opacity(0.35) : .clear, radius: 8)
         .scaleEffect(lifted ? 1.05 : 1, anchor: .center)
@@ -234,8 +235,8 @@ final class ShelfController {
     private var coverTimer: Timer?
     var windowsOnScreen: () -> [ScreenWindow] = ScreenWindows.onScreen
 
-    init(model: StageModel) {
-        let host = FirstMouseHostingView(rootView: ShelfView(model: model, shelf: shelf))
+    init(model: StageModel, appearance: StageAppearance? = nil) {
+        let host = FirstMouseHostingView(rootView: ShelfView(model: model, shelf: shelf).environment(appearance ?? .shared))
         host.sizingOptions = []
         panel.contentView = host
         shelf.onHover = { [weak self] inside in

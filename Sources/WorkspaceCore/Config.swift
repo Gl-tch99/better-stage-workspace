@@ -65,6 +65,8 @@ public struct StoredSettings: Codable, Sendable {
     public var language: String?
     /// "system", "dark" or "light".
     public var theme: String?
+    /// "classic" or "glass".
+    public var style: String?
     /// Dim the windows of apps other than the focused one.
     public var dimInactiveWindows: Bool?
     /// Opacity of the dimming, 0.05–0.8.
@@ -99,6 +101,7 @@ extension StoredSettings {
         self.init()
         language = c.lenient("language")
         theme = c.lenient("theme")
+        style = c.lenient("style")
         dimInactiveWindows = c.lenient("dimInactiveWindows")
         dimAmount = c.lenient("dimAmount")
         layout = c.lenient("layout")
@@ -278,6 +281,11 @@ public enum Theme: String, Sendable, CaseIterable {
     case system, dark, light
 }
 
+/// Visual material style of the stage surfaces.
+public enum InterfaceStyle: String, Sendable, CaseIterable {
+    case classic, glass
+}
+
 public struct DimSettings: Equatable, Sendable {
     public var enabled: Bool
     public var amount: Double
@@ -306,6 +314,7 @@ public struct ResolvedConfig: Equatable, Sendable {
     public var stage: StageSettings
     public var layout: LayoutSettings
     public var theme: Theme
+    public var style: InterfaceStyle
     public var language: Language
     public var dim: DimSettings
 }
@@ -365,6 +374,16 @@ public enum ConfigLoader {
             } else {
                 warnings.append(t("Theme \"\(text)\" is invalid; expected system, dark or light. Following the system",
                                   "外观“\(text)”无效，可选 system、dark、light，已跟随系统"))
+            }
+        }
+
+        var style = InterfaceStyle.classic
+        if let text = file.style {
+            if let parsed = InterfaceStyle(rawValue: text.trimmingCharacters(in: .whitespaces).lowercased()) {
+                style = parsed
+            } else {
+                warnings.append(t("Interface style \"\(text)\" is invalid; expected classic or glass. Using classic",
+                                  "界面风格“\(text)”无效，可选 classic、glass，已使用经典风格"))
             }
         }
 
@@ -448,7 +467,7 @@ public enum ConfigLoader {
 
         return ConfigLoadResult(
             config: ResolvedConfig(workspaces: definitions, appRules: rules, floatRules: floatRules, hotkeys: hotkeys,
-                                   stage: stage, layout: layout, theme: theme, language: language, dim: dim),
+                                   stage: stage, layout: layout, theme: theme, style: style, language: language, dim: dim),
             warnings: warnings)
     }
 

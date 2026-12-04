@@ -51,6 +51,7 @@ struct StoredSettingsTests {
 
     @Test func editsSurviveEncoding() throws {
         var settings = StoredSettings()
+        settings.style = "glass"
         settings.shelf[orNew: .init()].pinned = true
         settings.shelf[orNew: .init()].height = 200
         settings.gaps[orNew: .init()].inner = 4
@@ -63,6 +64,7 @@ struct StoredSettingsTests {
         let result = resolve(decoded)
         #expect(result.warnings.isEmpty)
         let config = result.config
+        #expect(config.style == .glass)
         #expect(config.stage.shelfPinned && config.stage.shelfHeight == 200)
         #expect(config.layout.innerGap == 4 && config.layout.defaultMode == .stack)
         #expect(config.workspaces.map(\.label) == ["Code", "2"])
@@ -79,6 +81,7 @@ struct SettingsAcrossVersionsTests {
         let stored = #"""
         {
           "theme": "dark",
+          "style": 42,
           "previewFPS": "fast",
           "shelf": { "pinned": true, "height": "tall" },
           "workspaces": [ { "name": "Code", "color": 5 }, { "name": "Web", "layout": "deck" } ],
@@ -89,7 +92,7 @@ struct SettingsAcrossVersionsTests {
         }
         """#
         let settings = try JSONDecoder().decode(StoredSettings.self, from: Data(stored.utf8))
-        #expect(settings.theme == "dark")
+        #expect(settings.theme == "dark" && settings.style == nil)
         #expect(settings.shelf?.pinned == true && settings.shelf?.height == nil)
         #expect(settings.workspaces?.map(\.name) == ["Code", "Web"])
         #expect(settings.workspaces?[0].color == nil && settings.workspaces?[1].layout == "deck")

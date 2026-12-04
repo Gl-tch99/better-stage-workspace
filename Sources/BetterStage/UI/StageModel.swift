@@ -158,18 +158,26 @@ struct KeyCap: View {
     let text: String
     var tint: Color?
     var size: CGFloat = 10
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
+        let shape = RoundedRectangle(cornerRadius: size * 0.38, style: .continuous)
         Text(text)
             .font(.system(size: size, weight: .semibold, design: .rounded))
             .monospacedDigit()
-            .foregroundStyle(tint == nil ? AnyShapeStyle(.secondary) : AnyShapeStyle(.white))
+            .foregroundStyle(tint == nil ? AnyShapeStyle(.primary.opacity(0.84)) : AnyShapeStyle(.white))
             .padding(.horizontal, size * 0.45)
             .padding(.vertical, size * 0.12)
             .background {
-                RoundedRectangle(cornerRadius: size * 0.38, style: .continuous)
-                    .fill(tint.map { AnyShapeStyle($0.gradient) } ?? AnyShapeStyle(.primary.opacity(0.1)))
-                    .shadow(color: .black.opacity(0.18), radius: 0, y: 0.6)
+                shape
+                    .fill(tint.map { AnyShapeStyle($0.gradient) }
+                          ?? AnyShapeStyle(.primary.opacity(colorScheme == .dark ? 0.16 : 0.10)))
+                    .overlay {
+                        if tint == nil {
+                            shape.strokeBorder(.primary.opacity(colorScheme == .dark ? 0.14 : 0.12), lineWidth: 0.5)
+                        }
+                    }
+                    .shadow(color: .black.opacity(0.16), radius: 0, y: 0.6)
             }
     }
 }

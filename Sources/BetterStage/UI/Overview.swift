@@ -23,20 +23,25 @@ final class OverviewModel {
 struct OverviewView: View {
     let model: StageModel
     let overview: OverviewModel
+    @Environment(StageAppearance.self) private var appearance
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var envReduceTransparency
 
     var body: some View {
+        let isDark = colorScheme == .dark
+        let useGlass = appearance.style == .glass && !(appearance.reduceTransparency || envReduceTransparency)
         GeometryReader { geometry in
             let size = geometry.size
             let selectedIndex = model.cards.firstIndex { $0.id == overview.selected } ?? 0
             let metrics = Metrics(size: size, count: model.cards.count, selected: selectedIndex)
             let selected = model.cards.indices.contains(selectedIndex) ? model.cards[selectedIndex] : nil
             ZStack(alignment: .topLeading) {
-                backdrop
+                StageBackdropView()
                     .onTapGesture { overview.onCancel() }
-                beam(metrics: metrics, x: metrics.centerX(selectedIndex), tint: selected?.color.color ?? .white)
-                title(selected, metrics: metrics)
-                ForEach(Array(model.cards[metrics.page].enumerated()), id: \.element.id) { offset, card in
+                beam(metrics: metrics, x: metrics.centerX(selectedIndex), tint: selected?.color.color ?? .accentColor, isDark: isDark)
+                title(selected, metrics: metrics, isDark: isDark)
+                let cardsRow = ForEach(Array(model.cards[metrics.page].enumerated()), id: \.element.id) { offset, card in
                     OverviewCard(card: card, model: model, overview: overview, width: metrics.cardWidth,
                                  height: metrics.cardHeight, isSelected: card.id == overview.selected, keySize: metrics.keySize)
                         .position(x: metrics.centerX(metrics.page.lowerBound + offset), y: metrics.rowTop + metrics.cardHeight / 2)
@@ -45,39 +50,36 @@ struct OverviewView: View {
                         .scaleEffect(overview.entered || reduceMotion ? 1 : 0.92)
                         .animation(Motion.animation(Motion.select.delay(Double(offset) * Motion.stagger)), value: overview.entered)
                 }
+                if useGlass {
+                    GlassEffectContainer(spacing: metrics.gap) { cardsRow }
+                } else {
+                    cardsRow
+                }
                 if metrics.page.count < model.cards.count {
                     paging(metrics: metrics)
                 }
-                hints(metrics: metrics)
+                hints(metrics: metrics, isDark: isDark)
             }
             .frame(width: size.width, height: size.height)
         }
         .animation(Motion.animation(Motion.select), value: overview.selected)
-        .environment(\.colorScheme, .dark)
     }
 
-    private var backdrop: some View {
-        ZStack {
-            VisualEffectBackdrop()
-            RadialGradient(colors: [.black.opacity(0.42), .black.opacity(0.82)], center: UnitPoint(x: 0.5, y: 0.42),
-                           startRadius: 40, endRadius: 1100)
-        }
-        .ignoresSafeArea()
-    }
-
-    private func beam(metrics: Metrics, x: CGFloat, tint: Color) -> some View {
+    private func beam(metrics: Metrics, x: CGFloat, tint: Color, isDark: Bool) -> some View {
         let width = metrics.cardWidth * 1.7
         let height = metrics.rowTop + metrics.cardHeight * 0.55
+        let coneColors: [Color] = isDark
+            ? [Color(white: 1, opacity: 0), Color(red: 1, green: 0.96, blue: 0.88, opacity: 0.1),
+               Color(red: 1, green: 0.96, blue: 0.88, opacity: 0.32)]
+            : [tint.opacity(0), tint.opacity(0.08), tint.opacity(0.18)]
         return ZStack {
             Trapezoid(topInset: 0.42)
-                .fill(LinearGradient(colors: [Color(white: 1, opacity: 0), Color(red: 1, green: 0.96, blue: 0.88, opacity: 0.1),
-                                              Color(red: 1, green: 0.96, blue: 0.88, opacity: 0.32)],
-                                     startPoint: .top, endPoint: .bottom))
+                .fill(LinearGradient(colors: coneColors, startPoint: .top, endPoint: .bottom))
                 .blur(radius: 6)
                 .onGPU(margin: 18)
             // The floor where the light lands.
             Ellipse()
-                .fill(RadialGradient(colors: [tint.opacity(0.35), .clear], center: .center, startRadius: 0, endRadius: width * 0.42))
+                .fill(RadialGradient(colors: [tint.opacity(isDark ? 0.35 : 0.28), .clear], center: .center, startRadius: 0, endRadius: width * 0.42))
                 .frame(width: width * 0.95, height: metrics.cardWidth * 0.3)
                 .blur(radius: 8)
                 .onGPU(margin: 24)
@@ -88,7 +90,7 @@ struct OverviewView: View {
         .allowsHitTesting(false)
     }
 
-    private func title(_ card: WorkspaceCard?, metrics: Metrics) -> some View {
+    private func title(_ card: WorkspaceCard?, metrics: Metrics, isDark: Bool) -> some View {
         VStack(spacing: metrics.size.width * 0.004) {
             Text(card?.label ?? "")
                 .font(.system(size: min(56, max(30, metrics.size.width * 0.036)), weight: .bold))
@@ -98,10 +100,10 @@ struct OverviewView: View {
                 .contentTransition(.opacity)
             Text(card.map { $0.summary(current: $0.id == model.activeID) } ?? "")
                 .font(.system(size: min(18, max(13, metrics.size.width * 0.0115)), weight: .medium))
-                .foregroundStyle(.white.opacity(0.62))
+                .foregroundStyle(.primary.opacity(isDark ? 0.68 : 0.65))
                 .contentTransition(.opacity)
         }
-        .foregroundStyle(.white)
+        .foregroundStyle(.primary)
         .frame(width: metrics.size.width * 0.9)
         // The cross-fade between names is otherwise drawn by the CPU, on every frame.
         .onGPU(margin: 0)
@@ -124,14 +126,14 @@ struct OverviewView: View {
         .position(x: metrics.size.width / 2, y: metrics.rowTop + metrics.cardHeight + 42)
     }
 
-    private func hints(metrics: Metrics) -> some View {
+    private func hints(metrics: Metrics, isDark: Bool) -> some View {
         HStack(spacing: metrics.size.width * 0.024) {
             hint([" ← ", " → "], tr("Select", "选择"))
             hint(["⌥"], tr("Release to switch", "松开切换"))
             hint(["esc"], tr("Cancel", "取消"))
         }
         .font(.system(size: metrics.keySize * 1.1, weight: .medium))
-        .foregroundStyle(.white.opacity(0.62))
+        .foregroundStyle(.primary.opacity(isDark ? 0.68 : 0.68))
         .frame(width: metrics.size.width)
         .position(x: metrics.size.width / 2, y: metrics.size.height * 0.92)
         .allowsHitTesting(false)
@@ -139,7 +141,7 @@ struct OverviewView: View {
 
     private func hint(_ keys: [String], _ text: String) -> some View {
         HStack(spacing: 5) {
-            ForEach(keys, id: \.self) { KeyCap(text: $0, tint: .white.opacity(0.22), size: 10) }
+            ForEach(keys, id: \.self) { KeyCap(text: $0, size: 10) }
             Text(text)
         }
     }
@@ -182,11 +184,12 @@ private struct OverviewCard: View {
     let height: CGFloat
     let isSelected: Bool
     let keySize: CGFloat
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
+        let isDark = colorScheme == .dark
         let pad = max(10, (width * 0.065).rounded())
         let corner = max(14, (width * 0.08).rounded())
-        let shape = RoundedRectangle(cornerRadius: corner, style: .continuous)
         let labelHeight = (keySize * 2.1).rounded()
         let iconHeight = max(24, height - pad * 2 - labelHeight - 10)
         VStack(alignment: .leading, spacing: 10) {
@@ -196,7 +199,9 @@ private struct OverviewCard: View {
                 }
                 .overlay(alignment: .topTrailing) {
                     if card.id == model.activeID {
-                        Image(systemName: "checkmark.circle.fill").font(.callout).foregroundStyle(.white)
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.callout)
+                            .foregroundStyle(isDark ? Color.white : card.color.color)
                     }
                 }
             HStack(spacing: 7) {
@@ -207,29 +212,18 @@ private struct OverviewCard: View {
                 if !card.isEmpty {
                     Text(card.windowCount, format: .number)
                         .font(.system(size: keySize, weight: .semibold, design: .rounded))
-                        .foregroundStyle(.white.opacity(0.55))
+                        .foregroundStyle(.primary.opacity(isDark ? 0.65 : 0.62))
                 }
             }
-            .foregroundStyle(.white)
+            .foregroundStyle(.primary)
             .frame(height: labelHeight)
         }
         .padding(pad)
         .frame(width: width, height: height)
-        .background {
-            shape.fill(.white.opacity(isSelected ? 0.12 : 0.055))
-            if isSelected {
-                shape.fill(LinearGradient(colors: [card.color.color.opacity(0.22), card.color.color.opacity(0.06)],
-                                          startPoint: .top, endPoint: .bottom))
-            }
-        }
-        .overlay {
-            shape.strokeBorder(isSelected ? card.color.color : .white.opacity(0.14), lineWidth: isSelected ? 2 : 0.5)
-        }
-        .shadow(color: isSelected ? card.color.color.opacity(0.5) : .black.opacity(0.45), radius: isSelected ? 26 : 16,
-                y: isSelected ? 0 : 8)
+        .stageSurface(.overviewCard(cornerRadius: corner, selected: isSelected, accent: card.color.color))
         .scaleEffect(isSelected ? 1.09 : 1)
         .offset(y: isSelected ? -width * 0.06 : 0)
-        .opacity(isSelected ? 1 : 0.86)
+        .opacity(isSelected ? 1 : 0.90)
         .contentShape(Rectangle())
         .onHover { inside in
             guard inside else { return }
@@ -275,22 +269,6 @@ struct Trapezoid: Shape {
     }
 }
 
-/// The desktop behind, blurred.
-struct VisualEffectBackdrop: NSViewRepresentable {
-    var material: NSVisualEffectView.Material = .fullScreenUI
-
-    func makeNSView(context: Context) -> NSVisualEffectView {
-        let view = NSVisualEffectView()
-        view.material = material
-        view.blendingMode = .behindWindow
-        view.state = .active
-        view.appearance = NSAppearance(named: .darkAqua)
-        return view
-    }
-
-    func updateNSView(_ view: NSVisualEffectView, context: Context) {}
-}
-
 /// The overview panel, covering the main display below the menu bar's level.
 @MainActor
 final class OverviewController {
@@ -298,8 +276,8 @@ final class OverviewController {
     private let panel = OverlayPanel(level: StageLevel.overlay)
     private var orderOutWork: DispatchWorkItem?
 
-    init(model: StageModel) {
-        let host = FirstMouseHostingView(rootView: OverviewView(model: model, overview: overview))
+    init(model: StageModel, appearance: StageAppearance? = nil) {
+        let host = FirstMouseHostingView(rootView: OverviewView(model: model, overview: overview).environment(appearance ?? .shared))
         host.sizingOptions = []
         panel.contentView = host
     }

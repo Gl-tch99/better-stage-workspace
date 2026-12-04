@@ -337,11 +337,11 @@ private struct PanelCard: View {
             .frame(maxWidth: .infinity)
             .frame(height: Self.height)
             .background {
-                shape.fill(.primary.opacity(isActive ? 0.1 : hovering ? 0.06 : 0.04))
-                if isActive { shape.fill(card.color.color.opacity(0.12)) }
+                shape.fill(.primary.opacity(isActive ? 0.10 : hovering ? 0.08 : 0.045))
+                if isActive { shape.fill(card.color.color.opacity(0.14)) }
             }
             .overlay {
-                shape.strokeBorder(isActive ? card.color.color : .primary.opacity(0.08), lineWidth: isActive ? 1.5 : 0.5)
+                shape.strokeBorder(isActive ? card.color.color : .primary.opacity(0.12), lineWidth: isActive ? 1.5 : 0.75)
             }
             .overlay(alignment: .topTrailing) {
                 if isActive {
@@ -361,21 +361,28 @@ private struct PanelCard: View {
     }
 }
 
-/// The status item: marks in the menu bar, the glass panel on click, a classic menu on right-click.
+/// The status item: marks in the menu bar, the stage panel on click, a classic menu on right-click.
 @MainActor
-final class MenuBarController: NSObject, NSPopoverDelegate {
+final class MenuBarController: NSObject {
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let marks = MarksView(frame: .zero)
-    private let popover = NSPopover()
-    /// Closes the panel on a click in another app, which a transient popover misses while
-    /// Better Stage is not the active app.
+    private let panelWindow = OverlayPanel(level: StageLevel.overlay)
+    private let appearance: StageAppearance
+    private static let shadowMargin: CGFloat = 16
+    private var panelShown = false
+    /// Closes the panel on a click in another app, which a non-activating panel does not receive.
     private var outsideClickMonitor: Any?
+    private var localClickMonitor: Any?
+    private var keyMonitor: Any?
     let panel = PanelState()
     var actions = MenuBarActions()
     var onHover: (Bool) -> Void = { _ in }
     var onPanelVisibilityChange: () -> Void = {}
+    private(set) var panelContentSize: CGSize = .zero
+    var panelFrame: CGRect { panelWindow.frame }
 
-    init(model: StageModel) {
+    init(model: StageModel, appearance: StageAppearance? = nil) {
+        self.appearance = appearance ?? .shared
         super.init()
         guard let button = item.button else { return }
         button.image = nil
@@ -388,30 +395,32 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
         marks.autoresizingMask = [.width, .height]
         marks.onHover = { [weak self] in self?.onHover($0) }
         button.addSubview(marks)
-        popover.behavior = .transient
-        popover.animates = true
-        popover.delegate = self
-        let host = NSHostingController(rootView: panelView(model))
-        host.sizingOptions = [.preferredContentSize]
-        popover.contentViewController = host
+        let host = FirstMouseHostingView(rootView: hostedPanelView(model))
+        host.sizingOptions = []
+        panelWindow.contentView = host
         self.host = host
         self.model = model
     }
 
-    private var host: NSHostingController<PanelView>?
+    private var host: FirstMouseHostingView<AnyView>?
     private weak var model: StageModel?
 
-    private func panelView(_ model: StageModel) -> PanelView {
-        PanelView(model: model, panel: panel, actions: actions, dismiss: { [weak popover] in
-            popover?.performClose(nil)
-        }, resize: { [weak popover] size in
-            // AppKit reuses contentSize when a workspace switch moves the status item.
-            guard let popover, popover.contentSize != size else { return }
-            popover.contentSize = size
-        })
+    private func hostedPanelView(_ model: StageModel) -> AnyView {
+        AnyView(
+            PanelView(model: model, panel: panel, actions: actions, dismiss: { [weak self] in
+                self?.closePanel()
+            }, resize: { [weak self] size in
+                guard let self, self.panelContentSize != size else { return }
+                self.panelContentSize = size
+                if self.panelShown { self.repositionPanel() }
+            })
+            .stageSurface(.popoverPanel(cornerRadius: 16))
+            .padding(Self.shadowMargin)
+            .environment(appearance)
+        )
     }
 
-    var isPanelShown: Bool { popover.isShown }
+    var isPanelShown: Bool { panelShown }
 
     func update(_ marks: [MarksView.Mark], label: String, layout: LayoutMode?) {
         self.marks.update(marks, title: label, layout: layout)
@@ -420,6 +429,7 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
         if item.length != length { item.length = length }
         let accessibilityLabel = tr("Better Stage: \(label)", "Better Stage：\(label)")
         if item.button?.accessibilityLabel() != accessibilityLabel { item.button?.setAccessibilityLabel(accessibilityLabel) }
+        if panelShown { repositionPanel() }
     }
 
     /// The marks' frame in AX coordinates, where the shelf hangs from.
@@ -431,38 +441,100 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
     @objc private func clicked() {
         guard let button = item.button else { return }
         if NSApp.currentEvent?.type == .rightMouseUp || NSApp.currentEvent?.modifierFlags.contains(.control) == true {
+            closePanel()
             item.menu = makeMenu()
             button.performClick(nil)
             item.menu = nil
             return
         }
-        if popover.isShown { popover.performClose(nil) } else { showPanel() }
+        if panelShown { closePanel() } else { showPanel() }
     }
 
     func showPanel() {
-        guard let button = item.button, !popover.isShown else { return }
-        if let model { host?.rootView = panelView(model) }
-        popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
-        guard popover.isShown, let window = button.window else { return }
-        NotificationCenter.default.addObserver(self, selector: #selector(statusItemMoved(_:)),
-                                               name: NSWindow.didMoveNotification, object: window)
+        guard let button = item.button, !panelShown else { return }
+        if let model { host?.rootView = hostedPanelView(model) }
+        if panelContentSize == .zero, let host {
+            let fitting = host.fittingSize
+            let inner = CGSize(width: max(384, fitting.width - 2 * Self.shadowMargin),
+                               height: max(220, fitting.height - 2 * Self.shadowMargin))
+            panelContentSize = inner
+        }
+        panelShown = true
+        repositionPanel()
+        panelWindow.ignoresMouseEvents = false
+        panelWindow.alphaValue = 0
+        panelWindow.orderFrontRegardless()
+        panelWindow.fade(to: 1, duration: 0.16)
+        if let window = button.window {
+            NotificationCenter.default.addObserver(self, selector: #selector(statusItemMoved(_:)),
+                                                   name: NSWindow.didMoveNotification, object: window)
+        }
         if outsideClickMonitor == nil {
             outsideClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] _ in
-                MainActor.assumeIsolated { self?.popover.performClose(nil) }
+                MainActor.assumeIsolated { self?.handleClickOutside(at: NSEvent.mouseLocation) }
+            }
+        }
+        if localClickMonitor == nil {
+            localClickMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] event in
+                guard let self, self.panelShown else { return event }
+                if event.window !== self.panelWindow, event.window !== self.item.button?.window {
+                    self.closePanel()
+                }
+                return event
+            }
+        }
+        if keyMonitor == nil {
+            keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown]) { [weak self] event in
+                guard let self, self.panelShown, event.keyCode == 53 else { return event }
+                self.closePanel()
+                return nil
             }
         }
         onPanelVisibilityChange()
     }
 
-    @objc private func statusItemMoved(_ notification: Notification) {
-        if let button = item.button { popover.positioningRect = button.bounds }
-    }
-
-    func popoverDidClose(_ notification: Notification) {
+    func closePanel() {
+        guard panelShown else { return }
+        panelShown = false
         NotificationCenter.default.removeObserver(self, name: NSWindow.didMoveNotification, object: nil)
         if let outsideClickMonitor { NSEvent.removeMonitor(outsideClickMonitor) }
+        if let localClickMonitor { NSEvent.removeMonitor(localClickMonitor) }
+        if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
         outsideClickMonitor = nil
+        localClickMonitor = nil
+        keyMonitor = nil
+        panelWindow.ignoresMouseEvents = true
         onPanelVisibilityChange()
+        panelWindow.fade(to: 0, duration: 0.12) { [weak self] in
+            if self?.panelShown == false { self?.panelWindow.orderOut(nil) }
+        }
+    }
+
+    private func handleClickOutside(at point: CGPoint) {
+        guard panelShown else { return }
+        if panelWindow.frame.contains(point) { return }
+        if item.button?.window?.frame.contains(point) == true { return }
+        closePanel()
+    }
+
+    private func repositionPanel() {
+        let contentW = max(panelContentSize.width, 384)
+        let contentH = max(panelContentSize.height, 220)
+        let screen = item.button?.window?.screen ?? NSScreen.main ?? NSScreen.screens.first
+        let visibleAX = screen.map { ScreenSpace.toAX($0.visibleFrame) } ?? CGRect(x: 0, y: 30, width: 1440, height: 870)
+        let anchor = marksFrame
+        let minX = visibleAX.minX + 8
+        let maxX = max(minX, visibleAX.maxX - contentW - 8)
+        let desiredX = (anchor?.midX ?? visibleAX.midX) - contentW / 2
+        let x = min(max(desiredX, minX), maxX)
+        let y = max(visibleAX.minY + 4, (anchor?.maxY ?? visibleAX.minY) + 6)
+        let frame = CGRect(x: x - Self.shadowMargin, y: y - Self.shadowMargin,
+                           width: contentW + 2 * Self.shadowMargin, height: contentH + 2 * Self.shadowMargin)
+        panelWindow.place(frame)
+    }
+
+    @objc private func statusItemMoved(_ notification: Notification) {
+        if panelShown { repositionPanel() }
     }
 
     private func makeMenu() -> NSMenu {

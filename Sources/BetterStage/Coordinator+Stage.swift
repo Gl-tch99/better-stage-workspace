@@ -5,16 +5,17 @@ import WorkspaceCore
 /// overview, the deck fan, drag and drop feedback, settings and onboarding.
 @MainActor
 final class StageSurfaces {
+    let appearance = StageAppearance.shared
     let model: StageModel
     let menuBar: MenuBarController
     let shelf: ShelfController
     let overview: OverviewController
     let fan: DeckFanController
-    let toast = ToastController()
-    let dropZones = DropZonesController()
+    let toast: ToastController
+    let dropZones: DropZonesController
     let splitHandle = SplitHandleController()
     let flyer: FlyController
-    let deckBand = DeckBandController()
+    let deckBand: DeckBandController
     let settings = SettingsWindowController()
     let onboarding = OnboardingController()
     let modifiers = ModifierWatcher()
@@ -35,11 +36,14 @@ final class StageSurfaces {
 
     init() {
         model = StageModel()
-        menuBar = MenuBarController(model: model)
-        shelf = ShelfController(model: model)
-        overview = OverviewController(model: model)
-        fan = DeckFanController()
-        flyer = FlyController()
+        menuBar = MenuBarController(model: model, appearance: appearance)
+        shelf = ShelfController(model: model, appearance: appearance)
+        overview = OverviewController(model: model, appearance: appearance)
+        fan = DeckFanController(appearance: appearance)
+        toast = ToastController(appearance: appearance)
+        dropZones = DropZonesController(appearance: appearance)
+        flyer = FlyController(appearance: appearance)
+        deckBand = DeckBandController(appearance: appearance)
     }
 }
 
@@ -48,6 +52,10 @@ extension Coordinator {
 
     func setUpStage() {
         let ui = stage
+        ui.appearance.onChange = { [weak ui] in
+            ui?.fan.updateAppearance()
+            ui?.splitHandle.updateAppearance()
+        }
         ui.model.icon = { [weak self] pid in self?.icon(for: pid) }
         ui.shelf.shelf.onSelect = { [weak self] id in
             self?.stage.shelf.hide()

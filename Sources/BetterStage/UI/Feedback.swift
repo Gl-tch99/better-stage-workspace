@@ -26,7 +26,7 @@ private struct ToastView: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 9)
-        .glassEffect(.regular, in: .capsule)
+        .stageSurface(.toast)
         .opacity(toast.visible ? 1 : 0)
         .offset(y: toast.visible ? 0 : 10)
         .scaleEffect(toast.visible ? 1 : 0.96)
@@ -43,8 +43,8 @@ final class ToastController {
     private let panel = OverlayPanel(level: StageLevel.toast, interactive: false)
     private var hideWork: DispatchWorkItem?
 
-    init() {
-        let host = NSHostingView(rootView: ToastView(toast: toast))
+    init(appearance: StageAppearance? = nil) {
+        let host = NSHostingView(rootView: ToastView(toast: toast).environment(appearance ?? .shared))
         host.sizingOptions = []
         panel.contentView = host
     }
@@ -86,6 +86,9 @@ final class DropZonesModel {
 
 private struct DropZonesView: View {
     let model: DropZonesModel
+    @Environment(StageAppearance.self) private var appearance
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceTransparency) private var envReduceTransparency
 
     var body: some View {
         GeometryReader { geometry in
@@ -119,18 +122,37 @@ private struct DropZonesView: View {
 
     private func zone(_ zone: DropZone, _ title: String, _ rect: CGRect) -> some View {
         let on = model.zone == zone
-        return RoundedRectangle(cornerRadius: 14, style: .continuous)
-            .fill(Color.accentColor.opacity(on ? 0.5 : 0.14))
-            .overlay {
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .strokeBorder(.white.opacity(on ? 0.95 : 0.6), style: StrokeStyle(lineWidth: on ? 2 : 1.4, dash: on ? [] : [7, 5]))
+        let isDark = colorScheme == .dark
+        let reduceTransparency = appearance.reduceTransparency || envReduceTransparency
+        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+        return ZStack {
+            if !reduceTransparency && appearance.style == .glass {
+                shape
+                    .fill(.clear)
+                    .glassEffect(on ? .regular.tint(.accentColor.opacity(0.45)) : .regular.tint(.accentColor.opacity(0.14)),
+                                 in: .rect(cornerRadius: 14))
+            } else {
+                shape
+                    .fill(Color.accentColor.opacity(on ? 0.54 : (reduceTransparency ? 0.24 : 0.16)))
+                    .background {
+                        if !reduceTransparency {
+                            ClassicBackdropView(material: .popover, cornerRadius: 14, appearance: appearance.nsAppearance)
+                        }
+                    }
             }
-            .overlay {
-                Text(title).font(.system(size: 15, weight: .bold)).foregroundStyle(.white).opacity(on ? 1 : 0.7)
-            }
-            .shadow(color: .black.opacity(on ? 0.25 : 0), radius: 10)
-            .frame(width: rect.width - 8, height: rect.height - 8)
-            .offset(x: rect.minX + 4, y: rect.minY + 4)
+            shape
+                .strokeBorder(
+                    on ? Color.white.opacity(0.95) : (isDark ? Color.white.opacity(0.65) : Color.accentColor.opacity(0.85)),
+                    style: StrokeStyle(lineWidth: on ? 2 : 1.5, dash: on ? [] : [7, 5])
+                )
+            Text(title)
+                .font(.system(size: 15, weight: .bold))
+                .foregroundStyle(on ? AnyShapeStyle(.white) : AnyShapeStyle(.primary))
+                .opacity(on ? 1 : 0.88)
+        }
+        .shadow(color: .black.opacity(on ? 0.25 : 0), radius: 10)
+        .frame(width: rect.width - 8, height: rect.height - 8)
+        .offset(x: rect.minX + 4, y: rect.minY + 4)
     }
 }
 
@@ -142,8 +164,8 @@ final class DropZonesController {
     private let panel = OverlayPanel(level: .floating, interactive: false)
     private var shown: CGRect?
 
-    init() {
-        let host = NSHostingView(rootView: DropZonesView(model: model))
+    init(appearance: StageAppearance? = nil) {
+        let host = NSHostingView(rootView: DropZonesView(model: model).environment(appearance ?? .shared))
         host.sizingOptions = []
         panel.contentView = host
     }
@@ -203,6 +225,8 @@ final class SplitHandleController {
 
     var isDragging: Bool { view.dragging }
 
+    func updateAppearance() { view.updateAppearance() }
+
     /// Shows the handle on a split line (AX coordinates).
     func show(_ split: BSPSplit) {
         hideWork?.cancel()
@@ -258,13 +282,27 @@ private final class SplitHandleView: NSView {
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
-        pill.backgroundColor = NSColor.white.withAlphaComponent(0.92).cgColor
-        pill.shadowColor = NSColor.black.cgColor
-        pill.shadowOpacity = 0.35
-        pill.shadowRadius = 4
         pill.shadowOffset = .zero
         pill.actions = SpringAction.frameActions
+        updateAppearance()
         layer?.addSublayer(pill)
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateAppearance()
+    }
+
+    func updateAppearance() {
+        let isDark = StageAppearance.shared.effectiveIsDark
+        pill.backgroundColor = isDark
+            ? NSColor.white.withAlphaComponent(0.92).cgColor
+            : NSColor(white: 0.18, alpha: 0.84).cgColor
+        pill.borderColor = isDark ? nil : NSColor.white.withAlphaComponent(0.55).cgColor
+        pill.borderWidth = isDark ? 0 : 0.5
+        pill.shadowColor = NSColor.black.cgColor
+        pill.shadowOpacity = isDark ? 0.35 : 0.22
+        pill.shadowRadius = 4
     }
 
     @available(*, unavailable)
@@ -331,8 +369,10 @@ private final class SplitHandleView: NSView {
 final class FlyController {
     private let panel = OverlayPanel(level: StageLevel.overlay, interactive: false)
     private let root = CALayer()
+    private let appearance: StageAppearance
 
-    init() {
+    init(appearance: StageAppearance? = nil) {
+        self.appearance = appearance ?? .shared
         let view = FlippedLayerView(root: root)
         panel.contentView = view
     }
@@ -354,7 +394,9 @@ final class FlyController {
         layer.cornerRadius = 14
         layer.cornerCurve = .continuous
         layer.masksToBounds = true
-        layer.backgroundColor = NSColor(calibratedWhite: 0.94, alpha: 1).cgColor
+        layer.backgroundColor = (appearance.effectiveIsDark
+                                 ? NSColor(calibratedWhite: 0.18, alpha: 1)
+                                 : NSColor(calibratedWhite: 0.94, alpha: 1)).cgColor
         if let icon {
             let iconLayer = CALayer()
             iconLayer.contents = icon

@@ -48,18 +48,26 @@ final class DemoContent {
     /// ⌃⌥ fanning a deck and ⌥1 switching, so both are on. The settings window changes them in
     /// memory; nothing is saved.
     static func settings() -> StoredSettings {
+        let args = CommandLine.arguments
+        func arg(_ flag: String) -> String? {
+            guard let i = args.firstIndex(of: flag), args.indices.contains(i + 1) else { return nil }
+            return args[i + 1]
+        }
         let switching = (1...7).map { #""alt+\#($0)": "workspace \#($0)""# }.joined(separator: ", ")
         let json = """
         {
           "workspaces": [ { "name": "Code" }, { "name": "Design", "layout": "free" }, { "name": "Research", "layout": "deck" },
                           { "name": "Chat" }, {}, {}, {} ],
           "gaps": { "outer": 12, "inner": 8 },
-          "shelf": { "pinned": \(CommandLine.arguments.contains("--pinned")) },
+          "shelf": { "pinned": \(args.contains("--pinned")) },
           "fanDeckOnHold": true,
           "hotkeys": { \(switching) }
         }
         """
-        return (try? JSONDecoder().decode(StoredSettings.self, from: Data(json.utf8))) ?? StoredSettings()
+        var settings = (try? JSONDecoder().decode(StoredSettings.self, from: Data(json.utf8))) ?? StoredSettings()
+        if let style = arg("--style") { settings.style = style }
+        if let theme = arg("--theme") { settings.theme = theme }
+        return settings
     }
 
     func populate(_ state: inout WorkspaceState) {

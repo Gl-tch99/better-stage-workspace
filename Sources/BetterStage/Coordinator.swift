@@ -108,6 +108,7 @@ final class Coordinator: WindowTrackerDelegate {
 
     func start() {
         setUpStage()
+        stage.appearance.startObserving()
         applyTheme()
         registerHotkeys()
         supervisor.displays = { [weak self] in self?.screenFrames ?? [] }
@@ -143,6 +144,12 @@ final class Coordinator: WindowTrackerDelegate {
                 case "settings": self.openSettings()
                 case "overview": self.openOverview()
                 case "shelf": self.stage.shelf.show(.browse)
+                case "toast":
+                    if let main = self.state.mainDisplay, let frame = self.state.display(main)?.visibleFrame {
+                        let band = self.state.shelfFrame(for: main)
+                        self.stage.toast.show(tr("Switched to Code", "已切换到 Code"), symbol: "square.grid.2x2",
+                                              centeredOn: frame.midX, bottom: band?.maxY ?? (frame.minY + 116), duration: 60)
+                    }
                 case "deck":
                     if let deck = self.state.workspaces.first(where: { $0.layout == .stack }) { self.select(deck.id) }
                 case "fan":
@@ -258,13 +265,9 @@ final class Coordinator: WindowTrackerDelegate {
         commit(.init(layoutChanged: true))
     }
 
-    /// The shelf, the panel and the settings follow the app appearance; the overview is always dark.
+    /// The stage surfaces and settings follow the configured appearance and interface style.
     func applyTheme() {
-        switch config.theme {
-        case .system: NSApp.appearance = nil
-        case .dark: NSApp.appearance = NSAppearance(named: .darkAqua)
-        case .light: NSApp.appearance = NSAppearance(named: .aqua)
-        }
+        stage.appearance.apply(theme: config.theme, style: config.style)
     }
 
     func toggleLaunchAtLogin() {

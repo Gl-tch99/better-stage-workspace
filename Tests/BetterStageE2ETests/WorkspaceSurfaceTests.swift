@@ -22,14 +22,10 @@ struct WorkspaceSurfaceTests {
     }
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["BETTERSTAGE_E2E"] == "1"))
-    func popoverTracksContentWhenSwitchingWorkspaces() async throws {
+    func panelTracksContentWhenSwitchingWorkspaces() async throws {
         let model = StageModel()
         let menu = MenuBarController(model: model)
-        var shown: NSPopover?
-        let token = NotificationCenter.default.publisher(for: NSPopover.willShowNotification).sink { note in
-            if let popover = note.object as? NSPopover, popover.delegate === menu { shown = popover }
-        }
-        defer { token.cancel(); shown?.close() }
+        defer { menu.closePanel() }
         model.cards = ["coding", "browse"].enumerated().map { i, name in
             WorkspaceCard(id: WorkspaceID(i + 1), index: i + 1, label: name, isNamed: true,
                           color: .default(forIndex: i + 1), layout: .bsp, slots: [])
@@ -41,27 +37,23 @@ struct WorkspaceSurfaceTests {
         }
         menu.panel.currentLayout = .bsp
         select(model.cards[0])
-        let deadline = ContinuousClock.now + .seconds(3)
-        while shown == nil, ContinuousClock.now < deadline {
-            menu.showPanel()
-            try await Task.sleep(for: .milliseconds(20))
-        }
-        let popover = try #require(shown)
-        let host = try #require(popover.contentViewController)
-        func checkSize(tallerThan minimum: CGFloat) async throws {
+        menu.showPanel()
+        #expect(menu.isPanelShown)
+        func waitForHeight(tallerThan minimum: CGFloat) async throws -> CGFloat {
             let deadline = ContinuousClock.now + .seconds(3)
             while ContinuousClock.now < deadline {
-                let size = popover.contentSize
-                if size == host.preferredContentSize, size.height > minimum, host.view.bounds.size == size { return }
+                let size = menu.panelContentSize
+                if size.width >= 384, size.height > minimum { return size.height }
                 try await Task.sleep(for: .milliseconds(20))
             }
-            Issue.record("Popover size \(popover.contentSize) and host bounds \(host.view.bounds) must fit the panel")
+            Issue.record("Panel content size \(menu.panelContentSize) must grow taller than \(minimum)")
+            return menu.panelContentSize.height
         }
-        try await checkSize(tallerThan: 0)
-        let originalHeight = popover.contentSize.height
+        let originalHeight = try await waitForHeight(tallerThan: 0)
         select(model.cards[1])
         menu.panel.canFan = true
-        try await checkSize(tallerThan: originalHeight)
+        let tallerHeight = try await waitForHeight(tallerThan: originalHeight)
+        #expect(tallerHeight > originalHeight)
     }
 
     @Test func shelfDropsLandOnTheVisiblePage() throws {

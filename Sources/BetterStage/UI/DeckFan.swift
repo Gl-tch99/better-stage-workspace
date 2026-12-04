@@ -23,14 +23,16 @@ final class FanModel {
 
 private struct FanLabel: View {
     let fan: FanModel
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
+        let isDark = colorScheme == .dark
         let card = fan.cards.indices.contains(fan.selected) ? fan.cards[fan.selected] : nil
         VStack(spacing: 8) {
             HStack(spacing: 6) {
                 Text(card?.app ?? "").fontWeight(.bold)
                 if let title = card?.title, !title.isEmpty, title != card?.app {
-                    Text(title).foregroundStyle(.white.opacity(0.7)).lineLimit(1)
+                    Text(title).foregroundStyle(.primary.opacity(0.72)).lineLimit(1)
                 }
             }
             .font(.system(size: 17))
@@ -38,30 +40,32 @@ private struct FanLabel: View {
             HStack(spacing: 14) {
                 Text("\(fan.selected + 1) / \(fan.cards.count)").monospacedDigit()
                 HStack(spacing: 4) {
-                    KeyCap(text: "↑", tint: .white.opacity(0.22), size: 10)
-                    KeyCap(text: "↓", tint: .white.opacity(0.22), size: 10)
+                    KeyCap(text: "↑", size: 10)
+                    KeyCap(text: "↓", size: 10)
                     Text(tr("Browse", "翻看"))
                 }
                 HStack(spacing: 4) {
                     if fan.heldByKeys {
-                        KeyCap(text: "⌃⌥", tint: .white.opacity(0.22), size: 10)
+                        KeyCap(text: "⌃⌥", size: 10)
                         Text(tr("Release to bring to front", "松开放到最前"))
                     } else {
-                        KeyCap(text: "↩", tint: .white.opacity(0.22), size: 10)
+                        KeyCap(text: "↩", size: 10)
                         Text(tr("Bring to front", "放到最前"))
                     }
                 }
             }
             .font(.system(size: 12, weight: .medium))
-            .foregroundStyle(.white.opacity(0.62))
+            .foregroundStyle(.primary.opacity(isDark ? 0.68 : 0.68))
         }
-        .foregroundStyle(.white)
+        .foregroundStyle(.primary)
+        .padding(.horizontal, 18)
+        .padding(.vertical, 10)
+        .stageSurface(.fanLabel)
         .opacity(fan.isOpen ? 1 : 0)
         .animation(Motion.fade, value: fan.isOpen)
         .animation(Motion.fade, value: fan.selected)
         .containerRelativeFrame(.vertical, alignment: .bottom) { height, _ in height * 0.91 }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .environment(\.colorScheme, .dark)
     }
 }
 
@@ -123,30 +127,53 @@ final class DeckFanController {
     let fan = FanModel()
     private let panel = OverlayPanel(level: StageLevel.overlay)
     private let blur = NSVisualEffectView()
+    private let dim = NSView()
     private let cardsView = FanCardsView()
+    private let appearance: StageAppearance
     private var area: CGRect = .zero
     private var orderOutWork: DispatchWorkItem?
     var onPick: (Int) -> Void = { _ in }
 
-    init() {
+    init(appearance: StageAppearance? = nil) {
+        let resolved = appearance ?? .shared
+        self.appearance = resolved
         let container = NSView()
         blur.material = .fullScreenUI
         blur.blendingMode = .behindWindow
         blur.state = .active
-        blur.appearance = NSAppearance(named: .darkAqua)
         blur.alphaValue = 0
-        let dim = NSView()
         dim.wantsLayer = true
-        dim.layer?.backgroundColor = NSColor(srgbRed: 8 / 255, green: 10 / 255, blue: 18 / 255, alpha: 0.55).cgColor
         blur.addSubview(dim)
         dim.autoresizingMask = [.width, .height]
-        let label = NSHostingView(rootView: FanLabel(fan: fan))
+        let label = NSHostingView(rootView: FanLabel(fan: fan).environment(resolved))
         for view in [blur, cardsView, label] as [NSView] {
             view.autoresizingMask = [.width, .height]
             container.addSubview(view)
         }
         panel.contentView = container
         cardsView.onClick = { [weak self] index in self?.onPick(index) }
+        updateAppearance()
+    }
+
+    func updateAppearance() {
+        let isDark = appearance.effectiveIsDark
+        let reduceTransparency = appearance.reduceTransparency
+        blur.appearance = NSAppearance(named: isDark ? .darkAqua : .aqua)
+        blur.isHidden = reduceTransparency
+        dim.layer?.backgroundColor = (isDark
+            ? NSColor(srgbRed: 8 / 255, green: 10 / 255, blue: 18 / 255, alpha: reduceTransparency ? 0.94 : 0.55)
+            : NSColor(srgbRed: 0.84, green: 0.85, blue: 0.87, alpha: reduceTransparency ? 0.94 : 0.68)).cgColor
+        if reduceTransparency {
+            panel.backgroundColor = isDark
+                ? NSColor(srgbRed: 0.06, green: 0.07, blue: 0.10, alpha: 0.94)
+                : NSColor(white: 0.86, alpha: 0.94)
+        } else {
+            panel.backgroundColor = .clear
+        }
+        let cardBack = (isDark ? NSColor(calibratedWhite: 0.18, alpha: 1) : NSColor(calibratedWhite: 0.96, alpha: 1)).cgColor
+        for layer in cardsView.cardLayers {
+            layer.sublayers?.first?.backgroundColor = cardBack
+        }
     }
 
     var isOpen: Bool { fan.isOpen }
@@ -155,6 +182,7 @@ final class DeckFanController {
     /// `screen` and `area` are in AX coordinates; the first card is the front window.
     func open(_ cards: [FanModel.Card], heldByKeys: Bool, screen: CGRect, area: CGRect, icon: (pid_t) -> CGImage?) {
         orderOutWork?.cancel()
+        updateAppearance()
         fan.heldByKeys = heldByKeys
         clearCards()
         panel.place(screen)
@@ -182,7 +210,9 @@ final class DeckFanController {
             content.cornerCurve = .continuous
             content.masksToBounds = true
             content.contentsScale = scale
-            content.backgroundColor = NSColor(calibratedWhite: 0.94, alpha: 1).cgColor
+            content.backgroundColor = (appearance.effectiveIsDark
+                                       ? NSColor(calibratedWhite: 0.18, alpha: 1)
+                                       : NSColor(calibratedWhite: 0.96, alpha: 1)).cgColor
             content.borderColor = DeckFanController.ring.cgColor
             layer.addSublayer(content)
             if let image = icon(card.pid) {

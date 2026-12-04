@@ -32,10 +32,12 @@ final class DeckBandModel {
 /// A click brings that card to the front.
 private struct DeckBandView: View {
     let model: DeckBandModel
+    @Environment(StageAppearance.self) private var appearance
+    @Environment(\.accessibilityReduceTransparency) private var envReduceTransparency
 
     var body: some View {
         GeometryReader { geometry in
-            ZStack(alignment: .bottom) {
+            let stack = ZStack(alignment: .bottom) {
                 // Deepest first, so nearer cards cover the lower part of the ones behind.
                 ForEach(Array(model.cards.enumerated()).reversed(), id: \.element.id) { offset, card in
                     DeckEdgeView(card: card, depth: offset + 1, isNearest: offset == 0, fanOnHold: model.fanOnHold) { model.onSelect(card.id) }
@@ -45,6 +47,12 @@ private struct DeckBandView: View {
                 }
             }
             .frame(width: geometry.size.width, height: geometry.size.height, alignment: .bottom)
+
+            if appearance.style == .glass && !(appearance.reduceTransparency || envReduceTransparency) {
+                GlassEffectContainer(spacing: 4) { stack }
+            } else {
+                stack
+            }
         }
     }
 }
@@ -61,8 +69,9 @@ private struct DeckEdgeView: View {
     /// so a deep deck keeps room for its titles.
     static func inset(depth: Int) -> CGFloat { CGFloat(min(depth, 8)) * 14 }
 
+    private static let topRadius: CGFloat = 12
     private var shape: UnevenRoundedRectangle {
-        UnevenRoundedRectangle(topLeadingRadius: 12, topTrailingRadius: 12, style: .continuous)
+        UnevenRoundedRectangle(topLeadingRadius: Self.topRadius, topTrailingRadius: Self.topRadius, style: .continuous)
     }
 
     var body: some View {
@@ -72,13 +81,7 @@ private struct DeckEdgeView: View {
                 Spacer(minLength: 0)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background {
-                shape.fill(.regularMaterial)
-                // Deeper cards sit further back in the shade.
-                shape.fill(.black.opacity(hovering ? 0 : min(0.06 * Double(depth - 1), 0.3)))
-            }
-            .overlay { shape.strokeBorder(.white.opacity(hovering ? 0.3 : 0.14), lineWidth: 0.5) }
-            .shadow(color: .black.opacity(0.18), radius: 3, y: -1)
+            .stageSurface(.deckTab(topRadius: Self.topRadius, depth: depth, hovering: hovering))
             .contentShape(shape)
         }
         .buttonStyle(PressableStyle(scale: 0.985))
@@ -117,7 +120,7 @@ private struct DeckEdgeView: View {
         }
         .padding(.horizontal, 12)
         .frame(height: WindowStack.peekHeight)
-        .opacity(hovering || isNearest ? 1 : max(0.85 - 0.08 * Double(depth - 2), 0.55))
+        .opacity(hovering || isNearest ? 1 : max(0.90 - 0.06 * Double(depth - 2), 0.72))
     }
 }
 
@@ -129,8 +132,8 @@ final class DeckBandController {
     private let panel = OverlayPanel(level: .normal)
     private var shown = false
 
-    init() {
-        let host = FirstMouseHostingView(rootView: DeckBandView(model: model))
+    init(appearance: StageAppearance? = nil) {
+        let host = FirstMouseHostingView(rootView: DeckBandView(model: model).environment(appearance ?? .shared))
         host.sizingOptions = []
         panel.contentView = host
     }
