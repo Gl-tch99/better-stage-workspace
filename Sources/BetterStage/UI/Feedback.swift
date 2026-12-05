@@ -50,6 +50,7 @@ final class ToastController {
     }
 
     var windowNumber: Int { panel.windowNumber }
+    var frame: CGRect { panel.frame }
 
     /// Shown above `bottom`, the lower edge of the visible frame in AX coordinates, clear of the
     /// shelf and of whatever the user looks at near the top.
@@ -223,13 +224,18 @@ final class SplitHandleController {
         view.onExit = { [weak self] in self?.hide(after: 0.25) }
     }
 
+    var level: NSWindow.Level {
+        get { panel.level }
+        set { panel.level = newValue }
+    }
     var isDragging: Bool { view.dragging }
 
     func updateAppearance() { view.updateAppearance() }
 
     /// Shows the handle on a split line (AX coordinates).
-    func show(_ split: BSPSplit) {
+    func show(_ split: BSPSplit, accent: StageColor = StageColor.palette[0]) {
         hideWork?.cancel()
+        hideWork = nil
         let previous = self.split
         self.split = split
         guard !view.dragging else { return }
@@ -238,6 +244,7 @@ final class SplitHandleController {
             ? CGRect(x: d.midX - 7, y: d.minY, width: 14, height: d.height)
             : CGRect(x: d.minX, y: d.midY - 7, width: d.width, height: 14)
         panel.place(frame)
+        view.accent = accent
         view.axis = split.axis
         if previous == nil || !panel.isVisible {
             panel.alphaValue = 0
@@ -257,9 +264,11 @@ final class SplitHandleController {
 
     func hide(after delay: TimeInterval = 0) {
         guard !view.dragging else { return }
+        if delay > 0, hideWork != nil { return }
         hideWork?.cancel()
         let work = DispatchWorkItem { [weak self] in
             guard let self, !self.view.dragging, self.split != nil else { return }
+            self.hideWork = nil
             self.split = nil
             self.panel.fade(to: 0, duration: 0.15) { [weak self] in
                 if self?.split == nil { self?.panel.orderOut(nil) }
@@ -272,8 +281,10 @@ final class SplitHandleController {
 
 private final class SplitHandleView: NSView {
     var axis: SplitAxis = .horizontal { didSet { needsLayout = true; window?.invalidateCursorRects(for: self) } }
+    var accent: StageColor = StageColor.palette[0] { didSet { if oldValue != accent { updateAppearance() } } }
     private let pill = CALayer()
     private(set) var dragging = false
+    private var hovering = false
     var onDrag: (CGPoint) -> Void = { _ in }
     var onDragEnded: () -> Void = {}
     var onDoubleClick: () -> Void = {}
@@ -283,7 +294,11 @@ private final class SplitHandleView: NSView {
         super.init(frame: frame)
         wantsLayer = true
         pill.shadowOffset = .zero
-        pill.actions = SpringAction.frameActions
+        pill.actions = [
+            "bounds": SpringAction.pop,
+            "backgroundColor": NSNull(),
+            "position": NSNull(),
+        ]
         updateAppearance()
         layer?.addSublayer(pill)
     }
@@ -294,15 +309,26 @@ private final class SplitHandleView: NSView {
     }
 
     func updateAppearance() {
-        let isDark = StageAppearance.shared.effectiveIsDark
-        pill.backgroundColor = isDark
-            ? NSColor.white.withAlphaComponent(0.92).cgColor
-            : NSColor(white: 0.18, alpha: 0.84).cgColor
-        pill.borderColor = isDark ? nil : NSColor.white.withAlphaComponent(0.55).cgColor
-        pill.borderWidth = isDark ? 0 : 0.5
-        pill.shadowColor = NSColor.black.cgColor
-        pill.shadowOpacity = isDark ? 0.35 : 0.22
-        pill.shadowRadius = 4
+        let app = StageAppearance.shared
+        let isDark = app.effectiveIsDark
+        let highContrast = app.increaseContrast
+        if dragging {
+            pill.backgroundColor = accent.cgColor
+            pill.borderColor = NSColor.white.withAlphaComponent(isDark ? 0.6 : 0.85).cgColor
+            pill.borderWidth = 0.75
+        } else {
+            let whiteAlpha: CGFloat = highContrast ? 1.0 : (hovering ? 0.96 : 0.90)
+            let darkAlpha: CGFloat = highContrast ? 0.96 : (hovering ? 0.92 : 0.82)
+            pill.backgroundColor = isDark
+                ? NSColor.white.withAlphaComponent(whiteAlpha).cgColor
+                : NSColor(white: 0.16, alpha: darkAlpha).cgColor
+            pill.borderColor = isDark ? (highContrast ? NSColor.black.withAlphaComponent(0.4).cgColor : nil)
+                                      : NSColor.white.withAlphaComponent(highContrast ? 0.85 : 0.55).cgColor
+            pill.borderWidth = isDark ? (highContrast ? 0.5 : 0) : 0.5
+        }
+        pill.shadowColor = dragging ? accent.cgColor : NSColor.black.cgColor
+        pill.shadowOpacity = dragging ? 0.55 : (isDark ? 0.35 : 0.22)
+        pill.shadowRadius = dragging ? 6 : 4
     }
 
     @available(*, unavailable)
@@ -310,14 +336,30 @@ private final class SplitHandleView: NSView {
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
+    private var pillBounds: CGRect {
+        let long: CGFloat = dragging ? 64 : (hovering ? 52 : 44)
+        let thick: CGFloat = dragging ? 6 : 5
+        return axis == .horizontal ? CGRect(x: 0, y: 0, width: thick, height: long) : CGRect(x: 0, y: 0, width: long, height: thick)
+    }
+
     override func layout() {
         super.layout()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        let long: CGFloat = dragging ? 64 : 44
-        pill.bounds = axis == .horizontal ? CGRect(x: 0, y: 0, width: 5, height: long) : CGRect(x: 0, y: 0, width: long, height: 5)
-        pill.cornerRadius = 2.5
+        let target = pillBounds
+        pill.bounds = target
+        pill.cornerRadius = target.width < target.height ? target.width / 2 : target.height / 2
         pill.position = CGPoint(x: bounds.midX, y: bounds.midY)
+        CATransaction.commit()
+    }
+
+    private func animatePillState() {
+        updateAppearance()
+        CATransaction.begin()
+        CATransaction.setDisableActions(Motion.reduceMotion)
+        let target = pillBounds
+        pill.bounds = target
+        pill.cornerRadius = target.width < target.height ? target.width / 2 : target.height / 2
         CATransaction.commit()
     }
 
@@ -336,7 +378,14 @@ private final class SplitHandleView: NSView {
         (axis == .horizontal ? NSCursor.resizeLeftRight : NSCursor.resizeUpDown).set()
     }
 
+    override func mouseEntered(with event: NSEvent) {
+        hovering = true
+        animatePillState()
+    }
+
     override func mouseExited(with event: NSEvent) {
+        hovering = false
+        animatePillState()
         if !dragging { onExit() }
     }
 
@@ -346,7 +395,7 @@ private final class SplitHandleView: NSView {
             return
         }
         dragging = true
-        needsLayout = true
+        animatePillState()
     }
 
     override func mouseDragged(with event: NSEvent) {
@@ -357,7 +406,7 @@ private final class SplitHandleView: NSView {
     override func mouseUp(with event: NSEvent) {
         guard dragging else { return }
         dragging = false
-        needsLayout = true
+        animatePillState()
         onDragEnded()
     }
 }
@@ -378,9 +427,11 @@ final class FlyController {
     }
 
     var windowNumber: Int { panel.windowNumber }
+    var frame: CGRect { panel.frame }
 
     /// All rectangles in AX coordinates.
-    func fly(icon: CGImage?, from start: CGRect, to end: CGRect, screen: CGRect, completion: @escaping () -> Void) {
+    func fly(icon: CGImage?, from start: CGRect, to end: CGRect, screen: CGRect,
+             accent: StageColor = StageColor.palette[0], completion: @escaping () -> Void) {
         panel.place(screen)
         panel.alphaValue = 1
         panel.orderFrontRegardless()
@@ -394,9 +445,16 @@ final class FlyController {
         layer.cornerRadius = 14
         layer.cornerCurve = .continuous
         layer.masksToBounds = true
-        layer.backgroundColor = (appearance.effectiveIsDark
-                                 ? NSColor(calibratedWhite: 0.18, alpha: 1)
-                                 : NSColor(calibratedWhite: 0.94, alpha: 1)).cgColor
+        let isDark = appearance.effectiveIsDark
+        layer.backgroundColor = (isDark
+                                 ? NSColor(calibratedWhite: 0.16, alpha: 0.94)
+                                 : NSColor(calibratedWhite: 0.96, alpha: 0.94)).cgColor
+        layer.borderColor = accent.nsColor.withAlphaComponent(appearance.increaseContrast ? 0.9 : 0.65).cgColor
+        layer.borderWidth = appearance.increaseContrast ? 2 : 1.5
+        layer.shadowColor = NSColor.black.cgColor
+        layer.shadowOpacity = isDark ? 0.42 : 0.22
+        layer.shadowRadius = 16
+        layer.shadowOffset = CGSize(width: 0, height: 6)
         if let icon {
             let iconLayer = CALayer()
             iconLayer.contents = icon

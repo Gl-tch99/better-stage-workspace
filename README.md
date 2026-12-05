@@ -2,7 +2,7 @@
 
 English | [简体中文](README.zh-CN.md)
 
-A macOS workspace manager that leaves the screen to your windows. At rest it sits in the menu bar as a compact workspace indicator; hold `⌥` to preview every workspace, and release to switch.
+Arrange native macOS windows in workspaces on your main display. Click an app in the bottom taskbar to focus it, or hold `⌥` to preview every workspace and release to switch.
 
 [![Better Stage in 30 seconds: overview, deck fan, shelf, and layouts](docs/promo.webp)](docs/promo.mp4)
 
@@ -10,6 +10,7 @@ Recorded from the built-in demo tour via `./scripts/make-promo.sh` ([full MP4](d
 
 ## Features
 
+- **Application panes and taskbar**: Each workspace fills the usable display. Ordinary windows from one running app share a pane within that workspace. The bottom taskbar lists its apps and highlights the focused one. Click an app to focus it (or click the focused multi-window app to cycle its windows), right-click to choose a specific window, click the workspace name to switch workspaces, or click the adjacent layout button to change layouts.
 - **Menu bar indicator**: Displays the active workspace's layout icon, name, and colored dots (the active one glows as a pill, occupied ones are solid, empty ones are rings). Click for the quick panel; right-click for Settings or Quit.
 - **Overview**: Hold `⌥` to see every workspace with open app icons. Select with `← → ↑ ↓` or the pointer, release `⌥` to switch, or press `Esc` to cancel.
 - **Shelf**: Hover over the menu bar indicator to drop down workspace cards. Drag a window to the top of the screen and drop it onto a card to move it there, or pin the shelf below the menu bar.
@@ -47,8 +48,11 @@ Out of the box, only **hold `⌥`** (Overview) is active; everything else works 
 
 - Switch to a workspace, next/previous, or back to the previous one
 - Move the focused window to a workspace (optionally following it) or toggle float
-- Focus or swap with an adjacent window (in Deck, `↑ ↓` cycles cards)
+- Switch directly to the previous or next app in Deck. Each app has one card, even with several documents open.
+- Focus or swap with an adjacent window (in Deck, the up/down focus commands cycle cards)
 - Cycle or set layouts; adjust split ratio by ±5%, balance all splits, or rotate a subtree 90°
+
+With the deck fanned out, keep `⌃⌥` held and press `↑` or `↓` to highlight a card. Release either modifier to focus it, or press `Esc` to cancel. If you opened the deck from the menu, use plain arrows and press `Return` to confirm.
 
 Swap, resize, balance, and rotate apply to **Tiles** only. The 1-second hold delay prevents other apps' `⌥` or `⌃⌥` shortcuts from triggering overlays.
 

@@ -5,7 +5,7 @@ import WorkspaceCore
 /// brought back after a crash, and so a restart keeps windows in their workspaces, BSP cells and stacks
 /// while the owning apps keep running (window IDs do not survive an app relaunch).
 struct RecoveryStore {
-    struct Entry: Codable {
+    struct Entry: Codable, Sendable {
         let windowID: UInt32
         let pid: Int32
         let workspaceIndex: Int
@@ -14,7 +14,7 @@ struct RecoveryStore {
         var frame: CGRect { CGRect(x: x, y: y, width: width, height: height) }
     }
 
-    struct LayoutEntry: Codable {
+    struct LayoutEntry: Codable, Sendable {
         let workspaceIndex: Int
         let layout: LayoutMode
         let tree: BSPTree
@@ -22,7 +22,7 @@ struct RecoveryStore {
         var stack: WindowStack?
     }
 
-    struct Snapshot: Codable {
+    struct Snapshot: Codable, Sendable {
         var windows: [Entry] = []
         var layouts: [LayoutEntry] = []
 
@@ -53,33 +53,42 @@ struct RecoveryStore {
 
     /// Saves in the background; used while running.
     func saveLater(_ state: WorkspaceState) {
-        guard let data = encode(state) else { return }
+        let snapshot = capture(state)
         let url = url
-        Self.queue.async { Self.write(data, to: url) }
+        Self.queue.async { Self.encodeAndWrite(snapshot, to: url) }
     }
 
     /// Saves before returning, after any pending background save; used while quitting.
     func save(_ state: WorkspaceState) {
-        guard let data = encode(state) else { return }
+        let snapshot = capture(state)
         let url = url
-        Self.queue.sync { Self.write(data, to: url) }
+        Self.queue.sync { Self.encodeAndWrite(snapshot, to: url) }
     }
 
-    private func encode(_ state: WorkspaceState) -> Data? {
+    func capture(_ state: WorkspaceState) -> Snapshot {
         var snapshot = Snapshot()
-        snapshot.windows = state.windows.values.compactMap { window -> Entry? in
-            guard let ws = state.workspace(window.workspace) else { return nil }
-            return Entry(windowID: window.id.rawValue, pid: window.pid, workspaceIndex: ws.index,
-                         x: window.frame.minX, y: window.frame.minY,
-                         width: window.frame.width, height: window.frame.height,
-                         floating: window.isFloating)
+        snapshot.windows.reserveCapacity(state.windows.count)
+        for window in state.windows.values {
+            guard let ws = state.workspace(window.workspace) else { continue }
+            snapshot.windows.append(Entry(
+                windowID: window.id.rawValue, pid: window.pid, workspaceIndex: ws.index,
+                x: window.frame.minX, y: window.frame.minY,
+                width: window.frame.width, height: window.frame.height,
+                floating: window.isFloating
+            ))
         }
-        // Stable order, so an unchanged state encodes to the same bytes.
-        snapshot.windows.sort { $0.windowID < $1.windowID }
         snapshot.layouts = state.workspaces.map {
             LayoutEntry(workspaceIndex: $0.index, layout: $0.layout, tree: $0.tree, stack: $0.stack)
         }
-        return try? JSONEncoder().encode(snapshot)
+        return snapshot
+    }
+
+    private static func encodeAndWrite(_ snapshot: Snapshot, to url: URL) {
+        var ordered = snapshot
+        // Stable order, so an unchanged state encodes to the same bytes.
+        ordered.windows.sort { $0.windowID < $1.windowID }
+        guard let data = try? JSONEncoder().encode(ordered) else { return }
+        write(data, to: url)
     }
 
     private static func write(_ data: Data, to url: URL) {

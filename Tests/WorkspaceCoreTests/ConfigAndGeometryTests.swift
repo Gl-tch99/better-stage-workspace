@@ -77,23 +77,67 @@ struct HotkeyTests {
 struct GeometryTests {
     let visible = CGRect(x: 0, y: 30, width: 1600, height: 970)
 
-    @Test func theWindowAreaIsTheVisibleFrameInsideTheGap() {
-        let settings = StageSettings(gap: 8)
-        #expect(StageGeometry.availableFrame(visibleFrame: visible, settings: settings) == CGRect(x: 8, y: 38, width: 1584, height: 954))
-        #expect(StageGeometry.shelfFrame(visibleFrame: visible, settings: settings) == CGRect(x: 8, y: 38, width: 1584, height: 104))
+    @Test(arguments: [
+        (0.0, CGRect(x: 0, y: 30, width: 1600, height: 926)),
+        (1.0, CGRect(x: 1, y: 31, width: 1598, height: 924)),
+        (8.0, CGRect(x: 2, y: 32, width: 1596, height: 922)),
+        (24.0, CGRect(x: 8, y: 38, width: 1584, height: 910)),
+    ])
+    func theWindowAreaIsInsetTwelvePointsFromTheGlass(gap: Double, glassArea: CGRect) {
+        let settings = StageSettings(gap: gap)
+        #expect(StageGeometry.availableFrame(visibleFrame: visible, settings: settings)
+                == glassArea.insetBy(dx: 12, dy: 12))
+        #expect(StageGeometry.workspaceGlassFrame(visibleFrame: visible, settings: settings) == glassArea)
+        #expect(StageGeometry.shelfFrame(visibleFrame: visible, settings: settings)
+                == CGRect(x: gap, y: 30 + gap, width: 1600 - 2 * gap, height: 104))
+        #expect(StageGeometry.taskbarFrame(visibleFrame: visible) == CGRect(x: 0, y: 956, width: 1600, height: 44))
     }
 
-    @Test func aPinnedShelfReservesItsBand() {
-        let settings = StageSettings(gap: 8, shelfPinned: true, shelfHeight: 120)
-        #expect(StageGeometry.shelfFrame(visibleFrame: visible, settings: settings) == CGRect(x: 8, y: 38, width: 1584, height: 120))
-        #expect(StageGeometry.availableFrame(visibleFrame: visible, settings: settings) == CGRect(x: 8, y: 166, width: 1584, height: 826))
+    @Test(arguments: [
+        (0.0, CGSize(width: 12, height: 100), CGRect(x: 105.5, y: -8, width: 1, height: 32)),
+        (0.0, CGSize(width: 100, height: 54), CGRect(x: 112, y: -15.5, width: 76, height: 1)),
+        (8.0, CGSize(width: 12, height: 54), CGRect(x: 105.5, y: -15.5, width: 1, height: 1)),
+    ])
+    func theInsetLeavesAtLeastOnePointOnEachAxis(gap: Double, size: CGSize, expected: CGRect) {
+        let visible = CGRect(origin: CGPoint(x: 100, y: -20), size: size)
+        #expect(StageGeometry.availableFrame(visibleFrame: visible, settings: StageSettings(gap: gap)) == expected)
+    }
+
+    @Test func theTaskbarEndsAtTheBottomOfTheOffsetVisibleFrameInAXCoordinates() {
+        let visible = CGRect(x: 1700, y: -450, width: 1200, height: 840)
+        let taskbar = StageGeometry.taskbarFrame(visibleFrame: visible)
+        #expect(taskbar == CGRect(x: 1700, y: 346, width: 1200, height: 44))
+        let available = StageGeometry.availableFrame(visibleFrame: visible, settings: StageSettings())
+        #expect(available == CGRect(x: 1714, y: -436, width: 1172, height: 768))
+    }
+
+    @Test(arguments: [
+        (0.0, CGRect(x: 0, y: 150, width: 1600, height: 806)),
+        (8.0, CGRect(x: 2, y: 160, width: 1596, height: 794)),
+    ])
+    func aPinnedShelfReservesItsBand(gap: Double, glassArea: CGRect) {
+        let settings = StageSettings(gap: gap, shelfPinned: true, shelfHeight: 120)
+        #expect(StageGeometry.shelfFrame(visibleFrame: visible, settings: settings)
+                == CGRect(x: gap, y: 30 + gap, width: 1600 - 2 * gap, height: 120))
+        #expect(StageGeometry.workspaceGlassFrame(visibleFrame: visible, settings: settings) == glassArea)
+        #expect(StageGeometry.availableFrame(visibleFrame: visible, settings: settings)
+                == glassArea.insetBy(dx: 12, dy: 12))
     }
 
     @Test(arguments: [false, true])
     func fillingTheVisibleFrameFillsTheAvailableArea(pinned: Bool) {
-        let settings = StageSettings(gap: 8, shelfPinned: pinned)
+        let settings = StageSettings(shelfPinned: pinned)
         let available = StageGeometry.availableFrame(visibleFrame: visible, settings: settings)
-        #expect(FrameMath.fit(visible, visible: visible, available: available) == available)
+        let filled = FrameMath.fit(visible, visible: visible, available: available)
+        #expect(filled == available)
+        let top = pinned ? StageGeometry.shelfFrame(visibleFrame: visible, settings: settings).maxY : visible.minY
+        let bottom = StageGeometry.taskbarFrame(visibleFrame: visible).minY
+        #expect(filled.minX - visible.minX == 14)
+        #expect(visible.maxX - filled.maxX == 14)
+        #expect(filled.minY - top == 14)
+        #expect(bottom - filled.maxY == 14)
+        let glass = StageGeometry.workspaceGlassFrame(visibleFrame: visible, settings: settings)
+        #expect(filled == glass.insetBy(dx: 12, dy: 12))
         // macOS tiling with "tiled windows have margins" turned on.
         #expect(FrameMath.fit(visible.insetBy(dx: 8, dy: 8), visible: visible, available: available) == available)
     }

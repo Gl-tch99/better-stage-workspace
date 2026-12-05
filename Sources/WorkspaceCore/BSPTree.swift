@@ -167,6 +167,12 @@ public struct BSPTree: Equatable, Sendable, Codable {
         self.root = Self.replacing(root, at: parent, with: last ? first : second)
     }
 
+    /// Changes the window in a leaf while keeping every split in place.
+    mutating func replace(_ id: WindowID, with replacement: WindowID) {
+        guard let root, let path = path(to: id), !contains(replacement) else { return }
+        self.root = Self.replacing(root, at: path[...], with: .leaf(replacement))
+    }
+
     public mutating func swap(_ a: WindowID, _ b: WindowID) {
         guard let root, contains(a), contains(b) else { return }
         self.root = Self.mapLeaves(root) { $0 == a ? b : $0 == b ? a : $0 }
@@ -258,7 +264,12 @@ public struct BSPTree: Equatable, Sendable, Codable {
 
     /// Drops leaves that are not in `ids`, collapsing their splits.
     public mutating func prune(keeping ids: Set<WindowID>) {
-        root = root.flatMap { Self.pruned($0, keeping: ids) }
+        remapWindows { ids.contains($0) ? $0 : nil }
+    }
+
+    /// Updates saved leaves in order, collapsing splits where a leaf is dropped.
+    mutating func remapWindows(_ transform: (WindowID) -> WindowID?) {
+        root = root.flatMap { Self.remapped($0, transform) }
     }
 
     // MARK: Helpers
@@ -443,12 +454,12 @@ public struct BSPTree: Equatable, Sendable, Codable {
         return .split(axis, ratio: 0.5, balanced(first), balanced(second))
     }
 
-    private static func pruned(_ node: BSPNode, keeping ids: Set<WindowID>) -> BSPNode? {
+    private static func remapped(_ node: BSPNode, _ transform: (WindowID) -> WindowID?) -> BSPNode? {
         switch node {
         case .leaf(let window):
-            return ids.contains(window) ? node : nil
+            return transform(window).map(BSPNode.leaf)
         case .split(let axis, let ratio, let first, let second):
-            switch (pruned(first, keeping: ids), pruned(second, keeping: ids)) {
+            switch (remapped(first, transform), remapped(second, transform)) {
             case let (a?, b?): return .split(axis, ratio: ratio, a, b)
             case let (a?, nil): return a
             case let (nil, b?): return b

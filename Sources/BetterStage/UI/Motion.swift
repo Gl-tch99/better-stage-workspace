@@ -15,6 +15,16 @@ enum Motion {
     static let press = Animation.spring(duration: 0.22, bounce: 0.35)
     static let fade = Animation.easeOut(duration: 0.28)
     static let reduced = Animation.easeInOut(duration: 0.16)
+    /// Deck band card flip: crisp deceleration with minimal overshoot for rapid key presses.
+    static let deckFlip = Animation.spring(duration: 0.28, bounce: 0.04)
+    /// Deck fan spread & browse carousel.
+    static let deckFan = Animation.spring(duration: 0.36, bounce: 0.08)
+    /// Deck fan card settling back to the front window frame.
+    static let deckClose = Animation.spring(duration: 0.24, bounce: 0.0)
+    static let deckCloseDuration: TimeInterval = 0.24
+    static let deckCloseReducedDuration: TimeInterval = 0.08
+    static let deckFadeOutDuration: TimeInterval = 0.12
+    static let deckHandoffSafetyTimeout: TimeInterval = 0.45
     /// Delay between consecutive cards rising into the overview.
     static let stagger = 0.04
 
@@ -42,6 +52,8 @@ final class SpringAction: NSObject, CAAction {
     static let settle = SpringAction(duration: 0.5, bounce: 0.12)
     static let pop = SpringAction(duration: 0.42, bounce: 0.22)
     static let stretch = SpringAction(duration: 0.55, bounce: 0.3)
+    static let deckFan = SpringAction(duration: 0.36, bounce: 0.08)
+    static let deckFanClose = SpringAction(duration: 0.24, bounce: 0.0)
 
     /// Position and bounds follow `settle`.
     static let frameActions: [String: CAAction] = ["position": settle, "bounds": settle]

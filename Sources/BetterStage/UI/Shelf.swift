@@ -234,6 +234,8 @@ final class ShelfController {
     private var cover: UInt32?
     private var coverTimer: Timer?
     var windowsOnScreen: () -> [ScreenWindow] = ScreenWindows.onScreen
+    /// Invoked right before displaying the shelf so lazily cached preview cards and bounds are ready.
+    var onBeforeShow: (() -> Void)?
 
     init(model: StageModel, appearance: StageAppearance? = nil) {
         let host = FirstMouseHostingView(rootView: ShelfView(model: model, shelf: shelf).environment(appearance ?? .shared))
@@ -270,6 +272,7 @@ final class ShelfController {
     }
 
     func show(_ mode: ShelfModel.Mode) {
+        onBeforeShow?()
         hideWork?.cancel()
         showWork?.cancel()
         dragPageDirection = 0

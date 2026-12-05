@@ -51,9 +51,87 @@ extension AXUIElement {
         return size
     }
 
+    struct WindowSnapshot {
+        let role: String?
+        let subrole: String?
+        let isFullScreen: Bool
+        let isMinimized: Bool
+        let title: String?
+        let frame: CGRect?
+
+        var isManageableWindow: Bool {
+            role == kAXWindowRole && subrole == kAXStandardWindowSubrole && !isFullScreen
+        }
+    }
+
+    private static let frameAttributes = [kAXPositionAttribute as CFString, kAXSizeAttribute as CFString] as CFArray
+    private static let frameAndFullScreenAttributes = [
+        kAXPositionAttribute as CFString,
+        kAXSizeAttribute as CFString,
+        "AXFullScreen" as CFString,
+    ] as CFArray
+    private static let snapshotAttributes = [
+        kAXRoleAttribute as CFString,
+        kAXSubroleAttribute as CFString,
+        "AXFullScreen" as CFString,
+        kAXMinimizedAttribute as CFString,
+        kAXTitleAttribute as CFString,
+        kAXPositionAttribute as CFString,
+        kAXSizeAttribute as CFString,
+    ] as CFArray
+
+    private static func cgPoint(from ref: AnyObject) -> CGPoint? {
+        guard CFGetTypeID(ref) == AXValueGetTypeID() else { return nil }
+        var point = CGPoint.zero
+        return AXValueGetValue((ref as! AXValue), .cgPoint, &point) ? point : nil
+    }
+
+    private static func cgSize(from ref: AnyObject) -> CGSize? {
+        guard CFGetTypeID(ref) == AXValueGetTypeID() else { return nil }
+        var size = CGSize.zero
+        return AXValueGetValue((ref as! AXValue), .cgSize, &size) ? size : nil
+    }
+
     var frame: CGRect? {
-        guard let position, let size else { return nil }
-        return CGRect(origin: position, size: size)
+        var raw: CFArray?
+        guard AXUIElementCopyMultipleAttributeValues(self, Self.frameAttributes, [], &raw) == .success,
+              let array = raw as? [AnyObject], array.count == 2,
+              let pos = Self.cgPoint(from: array[0]),
+              let sz = Self.cgSize(from: array[1]) else { return nil }
+        return CGRect(origin: pos, size: sz)
+    }
+
+    /// Reads frame and native full-screen state in a single AX IPC round-trip.
+    func frameAndFullScreen() -> (frame: CGRect?, isFullScreen: Bool)? {
+        var raw: CFArray?
+        guard AXUIElementCopyMultipleAttributeValues(self, Self.frameAndFullScreenAttributes, [], &raw) == .success,
+              let array = raw as? [AnyObject], array.count == 3 else { return nil }
+        let frame: CGRect? = if let pos = Self.cgPoint(from: array[0]), let sz = Self.cgSize(from: array[1]) {
+            CGRect(origin: pos, size: sz)
+        } else {
+            nil
+        }
+        let isFullScreen = (array[2] as? NSNumber)?.boolValue ?? false
+        return (frame, isFullScreen)
+    }
+
+    /// Reads core window metadata and bounds in a single AX IPC round-trip.
+    func snapshot() -> WindowSnapshot? {
+        var raw: CFArray?
+        guard AXUIElementCopyMultipleAttributeValues(self, Self.snapshotAttributes, [], &raw) == .success,
+              let array = raw as? [AnyObject], array.count == 7 else { return nil }
+        let role = array[0] as? String
+        let subrole = array[1] as? String
+        let isFullScreen = (array[2] as? NSNumber)?.boolValue ?? false
+        let isMinimized = (array[3] as? NSNumber)?.boolValue ?? false
+        let title = array[4] as? String
+        let frame: CGRect? = if let pos = Self.cgPoint(from: array[5]), let sz = Self.cgSize(from: array[6]) {
+            CGRect(origin: pos, size: sz)
+        } else {
+            nil
+        }
+        return WindowSnapshot(role: role, subrole: subrole, isFullScreen: isFullScreen,
+                              isMinimized: isMinimized, title: title, frame: frame)
     }
 
     /// `.cannotComplete` means the app did not answer in time; it may still apply the request later.

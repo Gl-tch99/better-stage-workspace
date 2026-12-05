@@ -10,8 +10,8 @@ private func window(_ id: UInt32, pid: Int32 = 100, resizable: Bool = true,
 
 private func w(_ n: UInt32) -> WindowID { WindowID(n) }
 
-/// Window area of the laptop: its visible frame (224, 30, 1376, 970) inside the 12 pt outer gap.
-private let area = CGRect(x: 236, y: 42, width: 1352, height: 946)
+/// Window area of the laptop with the default gaps and taskbar reservation.
+private let area = CGRect(x: 238, y: 44, width: 1348, height: 898)
 
 /// "代码" in stack layout, active on the laptop, with windows opened and focused in order.
 private func stacked(_ count: UInt32) throws -> WorkspaceState {
@@ -27,7 +27,9 @@ private func stacked(_ count: UInt32) throws -> WorkspaceState {
 /// The front card's frame with `behind` cards peeking out above it.
 private func front(_ state: WorkspaceState, behind: Int) -> CGRect {
     guard behind > 0 else { return area }
-    let top = area.minY + CGFloat(behind) * WindowStack.peekHeight + CGFloat(state.layout.innerGap)
+    let visible = min(behind, WindowStack.maxVisiblePeeking)
+    let extra: CGFloat = behind > WindowStack.maxVisiblePeeking ? WindowStack.overflowHeight : 0
+    let top = area.minY + CGFloat(visible) * WindowStack.peekHeight + extra + CGFloat(state.layout.innerGap)
     return CGRect(x: area.minX, y: top, width: area.width, height: area.maxY - top)
 }
 
@@ -56,6 +58,22 @@ struct StackLayoutTests {
         #expect(state.deck(of: state.id("代码")) == [w(3), w(2), w(1)])
     }
 
+    @Test func sameAppWindowsShareOneCardAndCanBeSelectedIndividually() throws {
+        var state = try stacked(2)
+        let ws = state.id("代码")
+        _ = state.assignNewWindow(window(3, pid: 101), now: Fixtures.t0)
+        _ = state.noteFocus(w(3), now: Fixtures.t0)
+        #expect(state.deck(of: ws) == [w(3), w(2)])
+        #expect(state.deckBand(of: ws)?.height == WindowStack.peekHeight)
+        #expect(state.isVisible(w(3)) && !state.isVisible(w(1)))
+
+        let selection = state.focusWindow(w(1))
+        #expect(selection.focusWindow == w(1))
+        #expect(state.deck(of: ws) == [w(1), w(2)])
+        #expect(state.isVisible(w(1)) && !state.isVisible(w(3)))
+        #expect(state.placedFrame(of: w(1)) == front(state, behind: 1))
+    }
+
     @Test func upAndDownFlipTheDeck() throws {
         var state = try stacked(3)
         let up = state.perform(.focus(.up), now: Fixtures.t0)
@@ -70,6 +88,37 @@ struct StackLayoutTests {
         // Flipping on goes round the whole deck.
         for expected in [w(2), w(1), w(3)] {
             #expect(state.perform(.focus(.up), now: Fixtures.t0).focusWindow == expected)
+        }
+    }
+
+    @Test func deckAppCommandsCycleTheActiveDocumentOfEachApp() throws {
+        var state = try stacked(3)
+        _ = state.assignNewWindow(window(4, pid: 103), now: Fixtures.t0)
+        _ = state.focusWindow(w(4))
+        #expect(deck(state) == [w(4), w(2), w(1)])
+        for expected in [w(2), w(1), w(4)] {
+            #expect(state.perform(.nextDeckApp, now: Fixtures.t0).focusWindow == expected)
+            #expect(deck(state).first == expected)
+        }
+        for expected in [w(1), w(2), w(4)] {
+            #expect(state.perform(.previousDeckApp, now: Fixtures.t0).focusWindow == expected)
+            #expect(deck(state).first == expected)
+        }
+    }
+
+    @Test func deckAppCommandsNeedAtLeastTwoCardsAndDeckLayout() throws {
+        var state = try stacked(1)
+        for command in [Command.nextDeckApp, .previousDeckApp] {
+            #expect(state.perform(command, now: Fixtures.t0) == .none)
+        }
+        _ = state.assignNewWindow(window(2, pid: 102), now: Fixtures.t0)
+        for layout in [LayoutMode.bsp, .float] {
+            _ = state.setLayout(layout)
+            let focused = state.focusedWindow
+            for command in [Command.nextDeckApp, .previousDeckApp] {
+                #expect(state.perform(command, now: Fixtures.t0) == .none)
+                #expect(state.focusedWindow == focused)
+            }
         }
     }
 
@@ -156,7 +205,7 @@ struct StackLayoutTests {
         var state = try Fixtures.threeWorkspaces()
         _ = state.noteFocusedDisplay(1)
         for id in [UInt32(1), 2, 3] {
-            _ = state.assignNewWindow(window(id), now: Fixtures.t0)
+            _ = state.assignNewWindow(window(id, pid: Int32(100 + id)), now: Fixtures.t0)
             _ = state.noteFocus(w(id), now: Fixtures.t0)
         }
         _ = state.noteFocus(w(2), now: Fixtures.t0)

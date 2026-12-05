@@ -535,6 +535,8 @@ public enum ConfigLoader {
         case "workspace-next": return .success(.switchNext)
         case "workspace-prev": return .success(.switchPrevious)
         case "workspace-back-and-forth": return .success(.backAndForth)
+        case "deck-app-next": return .success(.nextDeckApp)
+        case "deck-app-prev": return .success(.previousDeckApp)
         case "focus": return direction().map(Command.focus)
         case "swap": return direction().map(Command.swap)
         case "resize":
@@ -567,6 +569,8 @@ public enum ConfigLoader {
         case .switchNext: return "workspace-next"
         case .switchPrevious: return "workspace-prev"
         case .backAndForth: return "workspace-back-and-forth"
+        case .nextDeckApp: return "deck-app-next"
+        case .previousDeckApp: return "deck-app-prev"
         case .focus(let d): return "focus \(d.rawValue)"
         case .swap(let d): return "swap \(d.rawValue)"
         case .resize(let step): return "resize \(step.rawValue)"

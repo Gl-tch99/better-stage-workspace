@@ -16,21 +16,28 @@ final class StageSurfaces {
     let splitHandle = SplitHandleController()
     let flyer: FlyController
     let deckBand: DeckBandController
+    let workspaceSurface: WorkspaceSurfaceController
     let settings = SettingsWindowController()
     let onboarding = OnboardingController()
     let modifiers = ModifierWatcher()
-    /// Keys that exist only while the overview or the deck fan is open.
+    /// Keys that exist only while the overview is open.
     let transientKeys = HotkeyCenter(signature: OSType(0x4253_5454)) // "BSTT"
     var demoDesktop: DemoDesktop?
 
     var overviewTimer: DispatchWorkItem?
     var fanTimer: DispatchWorkItem?
     /// The fan was opened by holding ⌃⌥, so letting go chooses; opened from the panel it waits for a click.
-    var fanHeldByKeys = false
+    var fanHeldByKeys: Bool { fan.fan.heldByKeys }
+    var fanWorkspace: WorkspaceID?
     /// A window is being dragged over the shelf.
     var shelfDrop = false
     var freeDrag: (window: WindowID, timer: Timer)?
     var mouseMonitor: Any?
+    var stageCardsDirty = true
+    var splitPointerBounds: CGRect = .null
+    var lastPointerMoveTime: ContinuousClock.Instant = .now - .seconds(1)
+    var pointerThrottleWork: DispatchWorkItem?
+    var currentPointerLocation: () -> CGPoint = { ScreenSpace.toAX(NSEvent.mouseLocation) }
     /// Full-resolution desktop picture behind the demo desktop.
     var wallpaper: CGImage?
 
@@ -44,6 +51,7 @@ final class StageSurfaces {
         dropZones = DropZonesController(appearance: appearance)
         flyer = FlyController(appearance: appearance)
         deckBand = DeckBandController(appearance: appearance)
+        workspaceSurface = WorkspaceSurfaceController(appearance: appearance)
     }
 }
 
@@ -55,20 +63,39 @@ extension Coordinator {
         ui.appearance.onChange = { [weak ui] in
             ui?.fan.updateAppearance()
             ui?.splitHandle.updateAppearance()
+            ui?.workspaceSurface.updateAppearance()
+            ui?.demoDesktop?.updateAppearance()
         }
         ui.model.icon = { [weak self] pid in self?.icon(for: pid) }
+        let surface = ui.workspaceSurface.model
+        surface.icon = ui.model.icon
+        surface.title = { [weak self] id in self?.title(of: id) }
+        surface.prepareTitles = { [weak self] ids in self?.prepareTitlesForDisplay(ids) }
+        surface.select = { [weak self] id in self?.selectTaskWindow(id) }
+        surface.setLayout = { [weak self] mode in self?.perform(.setLayout(mode)) }
+        surface.switchWorkspace = { [weak self] id in self?.select(id) }
+        surface.openOverview = { [weak self] in self?.openOverview() }
         ui.shelf.shelf.onSelect = { [weak self] id in
             self?.stage.shelf.hide()
             self?.select(id)
         }
         ui.shelf.shelf.onMoveFocusedWindow = { [weak self] id in self?.perform(.moveWindow(id)) }
+        ui.shelf.onBeforeShow = { [weak self] in self?.ensureStageCardsFresh() }
         ui.shelf.stepsBehindCovers = demo == nil
         ui.menuBar.onHover = { [weak self] inside in
             guard let self, !self.stage.overview.isOpen, !self.stage.menuBar.isPanelShown else { return }
+            if inside { self.ensureStageCardsFresh() }
             self.stage.shelf.pointerOnMarks(inside)
         }
         ui.menuBar.onPanelVisibilityChange = { [weak self] in
-            if self?.stage.menuBar.isPanelShown == true { self?.stage.shelf.hide() }
+            guard let self else { return }
+            if self.stage.menuBar.isPanelShown {
+                self.ensureStageCardsFresh()
+                self.stage.shelf.hide()
+                self.refreshNotices()
+                let panel = self.stage.menuBar.panel
+                if panel.notices != self.cachedNotices { panel.notices = self.cachedNotices }
+            }
         }
         ui.menuBar.actions = MenuBarActions(
             select: { [weak self] id in self?.select(id) },
@@ -97,11 +124,13 @@ extension Coordinator {
             guard let self else { return }
             self.commit(self.state.bringToFront(id))
         }
+        ui.deckBand.model.onOpenFan = { [weak self] in self?.openFan() }
 
         ui.fan.onPick = { [weak self] index in
             guard let self else { return }
             if index == self.stage.fan.fan.selected { self.commitFan() } else { self.stage.fan.select(index) }
         }
+        ui.fan.onCancel = { [weak self] in self?.cancelFan() }
 
         ui.splitHandle.onDrag = { [weak self] split, point in self?.dragSplit(split, to: point) }
         ui.splitHandle.onDragEnded = { [weak self] in self?.splitDragEnded() }
@@ -119,7 +148,10 @@ extension Coordinator {
                 self?.refreshSettings()
             })
         ui.settings.model.isDemo = demo != nil
-        if demo != nil { ui.settings.level = NSWindow.Level(rawValue: StageLevel.shelf.rawValue - 1) }
+        if demo != nil {
+            ui.settings.level = NSWindow.Level(rawValue: StageLevel.shelf.rawValue - 1)
+            ui.splitHandle.level = NSWindow.Level(rawValue: StageLevel.demoDesktop.rawValue + 1)
+        }
 
         ui.modifiers.onChange = { [weak self] held in self?.modifiersChanged(held) }
         ui.modifiers.onKeyDown = { [weak self] in
@@ -128,12 +160,9 @@ extension Coordinator {
         }
         ui.modifiers.start()
 
-        ui.mouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved]) { [weak self] _ in
-            MainActor.assumeIsolated { self?.pointerMoved() }
-        }
-
         if let demo {
-            ui.demoDesktop = DemoDesktop(demo: demo)
+            ui.demoDesktop = DemoDesktop(demo: demo, appearance: ui.appearance)
+            ui.demoDesktop?.onSelect = surface.select
             if let main = state.mainDisplay {
                 WallpaperCache.image(for: main, maxPixels: 2880) { [weak self] image in
                     guard let self else { return }
@@ -143,42 +172,82 @@ extension Coordinator {
             }
         }
         refreshSettings()
+        updatePointerMonitor()
     }
 
     func tearDownStage() {
+        cancelPendingPointerMove()
         stage.modifiers.stop()
         if let monitor = stage.mouseMonitor { NSEvent.removeMonitor(monitor) }
         stage.transientKeys.unregisterAll()
         stage.shelf.close()
+        stage.workspaceSurface.close()
         stage.demoDesktop?.close()
     }
 
     // MARK: Refresh
 
-    /// Cards, shelf, menu bar and demo desktop follow the state.
-    func refreshStage(animated: Bool) {
-        guard let main = state.mainDisplay, let display = state.display(main), let area = state.availableFrame(for: main) else { return }
-        let ui = stage
-        let workspaces = state.workspaces(on: main).sorted { $0.index < $1.index }
-        let cards = workspaces.map { card(for: $0, in: area) }
+    func rebuildHotkeyCache() {
         var hotkeys: [WorkspaceID: String] = [:]
         for binding in config.hotkeys {
-            if case .switchTo(let id) = binding.command, hotkeys[id] == nil { hotkeys[id] = binding.combo.description }
+            if case .switchTo(let id) = binding.command, hotkeys[id] == nil {
+                hotkeys[id] = binding.combo.description
+            }
         }
-        ui.model.update(cards: cards, activeID: state.activeWorkspace[main], previousID: state.previousWorkspace[main],
-                        hotkeys: hotkeys, animation: animated ? Motion.select : nil)
+        cachedHotkeys = hotkeys
+    }
 
-        if let band = state.shelfFrame(for: main) {
-            ui.shelf.layout(band: band, count: cards.count, pinned: state.stage.shelfPinned)
+    func refreshNotices() {
+        cachedNotices = currentNotices()
+    }
+
+    /// Cards, shelf, menu bar and demo desktop follow the state.
+    func refreshStage(animated: Bool) {
+        guard let main = state.mainDisplay, let display = state.display(main), let area = state.availableFrame(for: main) else {
+            stage.workspaceSurface.close()
+            updatePointerMonitor()
+            return
         }
-
+        let ui = stage
+        let workspaces = state.workspaces(on: main).sorted { $0.index < $1.index }
+        let previewsVisible = ui.overview.isOpen || ui.shelf.isVisible || state.stage.shelfPinned || ui.menuBar.isPanelShown || ui.shelfDrop
+        let hotkeys = cachedHotkeys
         let active = state.activeWorkspace[main]
+
+        let cards: [WorkspaceCard]
+        if previewsVisible {
+            cards = workspaces.map { card(for: $0, in: area) }
+            ui.model.update(cards: cards, activeID: active, previousID: state.previousWorkspace[main],
+                            hotkeys: hotkeys, animation: animated ? Motion.select : nil)
+            if let band = state.shelfFrame(for: main) {
+                ui.shelf.layout(band: band, count: cards.count, pinned: state.stage.shelfPinned)
+            }
+            ui.stageCardsDirty = false
+        } else {
+            cards = workspaces.map { lightweightCard(for: $0, existing: ui.model.card($0.id)) }
+            ui.model.update(cards: cards, activeID: active, previousID: state.previousWorkspace[main],
+                            hotkeys: hotkeys, animation: nil)
+            ui.stageCardsDirty = true
+        }
+
+        if canShowStage, let active, let ws = state.workspace(active) {
+            let focus = demo == nil ? observedFocus : state.focusedWindow
+            let summaries = cards.map {
+                WorkspaceSummary(id: $0.id, index: $0.index, name: $0.label, color: $0.color,
+                                 layout: $0.layout, windowCount: $0.windowCount, hotkey: hotkeys[$0.id],
+                                 isActive: $0.id == active)
+            }
+            let content = WorkspaceSurfaceModel.Content(workspace: ws, windows: state.windows, focus: focus,
+                                                        appName: appName(for:), workspaces: summaries)
+            ui.workspaceSurface.show(content, visibleFrame: display.visibleFrame, settings: state.stage, demo: demo != nil)
+        } else {
+            ui.workspaceSurface.close()
+        }
         let marks = cards.map { MarksView.Mark(color: $0.color, isActive: $0.id == active, isEmpty: $0.isEmpty) }
         let layout = active.flatMap(state.workspace)?.layout
         ui.menuBar.update(marks, label: cards.first { $0.id == active }?.label ?? "", layout: layout)
         let panel = ui.menuBar.panel
-        let notices = currentNotices()
-        if panel.notices != notices { panel.notices = notices }
+        if panel.notices != cachedNotices { panel.notices = cachedNotices }
         if panel.currentLayout != layout { panel.currentLayout = layout }
         if panel.dimEnabled != config.dim.enabled { panel.dimEnabled = config.dim.enabled }
         if panel.warningCount != warnings.count { panel.warningCount = warnings.count }
@@ -186,21 +255,123 @@ extension Coordinator {
         if panel.canFan != canFan { panel.canFan = canFan }
 
         if let desktop = ui.demoDesktop, let active, let ws = state.workspace(active) {
-            desktop.show(slots: slots(for: ws, in: area, onScreen: true), screen: display.frame, area: area, wallpaper: ui.wallpaper,
-                         corner: 14, animated: animated)
+            let glassFrame = StageGeometry.workspaceGlassFrame(visibleFrame: display.visibleFrame, settings: state.stage)
+            desktop.show(slots: slots(for: ws, in: area, onScreen: true), screen: display.frame, area: area,
+                         glassFrame: glassFrame, wallpaper: ui.wallpaper, tint: ws.color, corner: 14, animated: animated)
         }
 
         // The edges of the cards behind a deck's front window, in the band above it.
-        if let active, let band = state.deckBand(of: active) {
-            let cards = state.deck(of: active).dropFirst().compactMap { id -> DeckBandCard? in
+        if let active, let ws = state.workspace(active), let band = state.deckBand(of: active) {
+            let allPeeking = Array(state.deck(of: active).dropFirst())
+            let visibleCards = allPeeking.prefix(WindowStack.maxVisiblePeeking).compactMap { id -> DeckBandCard? in
                 guard let window = state.windows[id] else { return nil }
                 return DeckBandCard(id: id, icon: icon(for: window.pid), app: appName(for: window.pid), title: title(of: id))
             }
+            let overflow = max(0, allPeeking.count - WindowStack.maxVisiblePeeking)
             if ui.deckBand.model.fanOnHold != state.stage.fanDeckOnHold { ui.deckBand.model.fanOnHold = state.stage.fanDeckOnHold }
-            ui.deckBand.show(cards, at: band, above: ui.demoDesktop.map { (StageLevel.demoDesktop, $0.windowNumber) })
+            ui.deckBand.show(visibleCards, allPeekingIDs: allPeeking, overflowCount: overflow, accent: ws.color,
+                             at: band, above: ui.demoDesktop.map { (StageLevel.demoDesktop, $0.windowNumber) },
+                             workspace: active, animated: animated)
+            if demo == nil {
+                let staleDeckIDs = allPeeking.prefix(WindowStack.maxVisiblePeeking).filter {
+                    !tracker.observesTitleNotifications(for: $0) || cardTitles[$0] == nil
+                }
+                scheduleTitleRefresh(for: staleDeckIDs, force: false, minInterval: .seconds(5))
+            }
         } else {
             ui.deckBand.hide()
         }
+        if let cachedSplits, cachedSplits.workspace != active {
+            self.cachedSplits = nil
+        }
+        updatePointerMonitor()
+    }
+
+    func ensureStageCardsFresh(animated: Bool = false) {
+        guard stage.stageCardsDirty || stage.shelf.frame.isEmpty, let main = state.mainDisplay, let area = state.availableFrame(for: main) else { return }
+        let workspaces = state.workspaces(on: main).sorted { $0.index < $1.index }
+        let cards = workspaces.map { card(for: $0, in: area) }
+        stage.model.update(cards: cards, activeID: state.activeWorkspace[main], previousID: state.previousWorkspace[main],
+                           hotkeys: cachedHotkeys, animation: animated ? Motion.select : nil)
+        if let band = state.shelfFrame(for: main) {
+            stage.shelf.layout(band: band, count: cards.count, pinned: state.stage.shelfPinned)
+        }
+        stage.stageCardsDirty = false
+    }
+
+    private func lightweightCard(for ws: Workspace, existing: WorkspaceCard?) -> WorkspaceCard {
+        let front = ws.windowOrder.first { state.windows[$0]?.isSuspended == false }
+        let label = ws.name ?? front.flatMap { state.windows[$0] }.map { appName(for: $0.pid) }
+            ?? tr("Workspace \(ws.index)", "工作区 \(ws.index)")
+        return WorkspaceCard(
+            id: ws.id,
+            index: ws.index,
+            label: label,
+            isNamed: ws.name != nil,
+            color: ws.color,
+            layout: ws.layout,
+            slots: existing?.slots ?? [],
+            floatingCount: existing?.floatingCount ?? 0,
+            windowCount: ws.windowOrder.count
+        )
+    }
+
+    /// Lightweight focus-only update: skips rebuilding cards/slots/menuBar/demoDesktop unless preview surfaces are open.
+    func refreshFocusOnly() {
+        let ui = stage
+        if ui.overview.isOpen || ui.shelf.isVisible || state.stage.shelfPinned || ui.menuBar.isPanelShown {
+            refreshUI(animated: true)
+            return
+        }
+        guard let main = state.mainDisplay, let display = state.display(main),
+              canShowStage, let active = state.activeWorkspace[main], let ws = state.workspace(active) else {
+            ui.workspaceSurface.close()
+            updateDimming()
+            onChange?()
+            return
+        }
+        if ws.name == nil {
+            let front = ws.windowOrder.first { state.windows[$0]?.isSuspended == false }
+            let expectedLabel = front.flatMap { state.windows[$0] }.map { appName(for: $0.pid) }
+                ?? tr("Workspace \(ws.index)", "工作区 \(ws.index)")
+            if ui.model.card(active)?.label != expectedLabel {
+                refreshUI(animated: true)
+                return
+            }
+        }
+        let focus = demo == nil ? observedFocus : state.focusedWindow
+        let member = focus.flatMap { state.windows[$0] }
+        let focusedPID = (member?.workspace == active && member?.isSuspended == false) ? member?.pid : nil
+        let focusedWin = focusedPID == nil ? nil : focus
+        if !ui.workspaceSurface.fastUpdateFocus(workspace: active, focusedPID: focusedPID,
+                                                focusedWindow: focusedWin, expectedMemberCount: ws.windowOrder.count) {
+            let hotkeys = cachedHotkeys
+            let summaries = ui.model.cards.map {
+                WorkspaceSummary(id: $0.id, index: $0.index, name: $0.label, color: $0.color,
+                                 layout: $0.layout, windowCount: $0.windowCount, hotkey: hotkeys[$0.id],
+                                 isActive: $0.id == active)
+            }
+            let content = WorkspaceSurfaceModel.Content(workspace: ws, windows: state.windows, focus: focus,
+                                                        appName: appName(for:), workspaces: summaries)
+            ui.workspaceSurface.show(content, visibleFrame: display.visibleFrame, settings: state.stage, demo: demo != nil)
+        }
+        updateDimming()
+        onChange?()
+    }
+
+    /// Restore a hidden or minimized document before asking the normal placement path to focus it.
+    func selectTaskWindow(_ id: WindowID) {
+        guard let window = state.windows[id], state.isActive(window.workspace), !window.isFullscreen else { return }
+        if window.isAppHidden {
+            guard tracker.application(for: window.pid)?.unhide() == true else { return }
+            state.setAppHidden(pid: window.pid, false)
+        }
+        if window.isMinimized {
+            guard tracker.element(for: id)?.setBool(kAXMinimizedAttribute, false) == true else { return }
+            supervisor.invalidate(id)
+            state.setMinimized(id, false)
+        }
+        commit(state.focusWindow(id))
     }
 
     func card(for ws: Workspace, in area: CGRect) -> WorkspaceCard {
@@ -208,7 +379,7 @@ extension Coordinator {
         let front = ws.windowOrder.first { state.windows[$0]?.isSuspended == false }
         let label = ws.name ?? front.flatMap { state.windows[$0] }.map { appName(for: $0.pid) } ?? tr("Workspace \(ws.index)", "工作区 \(ws.index)")
         return WorkspaceCard(id: ws.id, index: ws.index, label: label, isNamed: ws.name != nil, color: ws.color, layout: ws.layout,
-                             slots: slots, floatingCount: state.floatingWindows(in: ws.id).count)
+                             slots: slots, floatingCount: state.floatingWindows(in: ws.id).count, windowCount: ws.windowOrder.count)
     }
 
     /// The windows of a workspace, back to front. On screen a deck shows only its front card, the
@@ -220,10 +391,10 @@ extension Coordinator {
         var shades: [WindowID: Float] = [:]
         let deck = state.deck(of: ws.id)
         if let front = deck.first, let frame = frames[front] {
-            let behind = onScreen ? [] : Array(deck.dropFirst())
+            let behind = onScreen ? [] : Array(deck.dropFirst().prefix(WindowStack.maxVisiblePeeking))
             if let band = state.deckBand(of: ws.id) {
                 for (offset, id) in behind.enumerated() {
-                    let inset = CGFloat(min(offset + 1, 8)) * 14
+                    let inset = CGFloat(min(offset + 1, 4)) * min(12, band.width * 0.023)
                     let y = band.maxY - CGFloat(offset + 1) * WindowStack.peekHeight
                     frames[id] = CGRect(x: band.minX + inset, y: y, width: band.width - 2 * inset, height: frame.maxY - y)
                     shades[id] = min(0.18 + 0.06 * Float(offset), 0.42)
@@ -234,7 +405,8 @@ extension Coordinator {
             order.insert(contentsOf: behind.reversed() + [front], at: firstFloating)
         }
         return order.compactMap { id -> SlotModel? in
-            guard let window = state.windows[id], let f = frames[id] else { return nil }
+            guard let window = state.windows[id], let f = frames[id],
+                  !onScreen || (!window.isSuspended && state.isVisible(id)) else { return nil }
             let rect = CGRect(x: (f.minX - area.minX) / area.width, y: (f.minY - area.minY) / area.height,
                               width: f.width / area.width, height: f.height / area.height)
             return SlotModel(id: id, rect: rect, pid: window.pid, shade: shades[id] ?? 0)
@@ -262,6 +434,7 @@ extension Coordinator {
         guard !shortcutsPaused else { return }
         switch held {
         case .option:
+            ui.fanTimer?.cancel()
             // Letting go of ⌃ first ends a fan held with ⌃⌥.
             if ui.fan.isOpen, ui.fanHeldByKeys {
                 commitFan()
@@ -277,14 +450,14 @@ extension Coordinator {
             guard state.stage.fanDeckOnHold, !ui.overview.isOpen, !ui.fan.isOpen, let active = state.operationDisplay.flatMap({ state.activeWorkspace[$0] }),
                   state.deck(of: active).count > 1 else { return }
             ui.fanTimer?.cancel()
-            let work = DispatchWorkItem { [weak self] in self?.openFan() }
+            let work = DispatchWorkItem { [weak self] in self?.openFan(heldByKeys: true) }
             ui.fanTimer = work
             DispatchQueue.main.asyncAfter(deadline: .now() + state.stage.holdDelay, execute: work)
-        case .none, .other:
+        case .none, .other, .controlOptionWithOtherModifiers:
             ui.overviewTimer?.cancel()
             ui.fanTimer?.cancel()
             if held == .none, ui.overview.isOpen { commitOverview() }
-            if ui.fan.isOpen, ui.fanHeldByKeys { commitFan() }
+            if held != .controlOptionWithOtherModifiers, ui.fan.isOpen, ui.fanHeldByKeys { commitFan() }
         }
     }
 
@@ -293,17 +466,19 @@ extension Coordinator {
 
     func openOverview() {
         guard let main = state.mainDisplay, let screen = state.display(main)?.frame, !stage.overview.isOpen else { return }
+        ensureStageCardsFresh()
         stage.shelf.hide()
         stage.splitHandle.hide()
         stage.overview.open(on: screen, selecting: state.activeWorkspace[main])
+        updatePointerMonitor()
         let step = { [weak self] (offset: Int) in self?.stepOverview(by: offset) }
         stage.transientKeys.register([
-            (KeyCombo(key: "left", modifiers: [.option]), { step(-1) }),
-            (KeyCombo(key: "right", modifiers: [.option]), { step(1) }),
-            (KeyCombo(key: "up", modifiers: [.option]), { step(-1) }),
-            (KeyCombo(key: "down", modifiers: [.option]), { step(1) }),
-            (KeyCombo(key: "escape", modifiers: [.option]), { [weak self] in self?.closeOverview() }),
-            (KeyCombo(key: "return", modifiers: [.option]), { [weak self] in self?.commitOverview() }),
+            KeyCombo(key: "left", modifiers: [.option]): { step(-1) },
+            KeyCombo(key: "right", modifiers: [.option]): { step(1) },
+            KeyCombo(key: "up", modifiers: [.option]): { step(-1) },
+            KeyCombo(key: "down", modifiers: [.option]): { step(1) },
+            KeyCombo(key: "escape", modifiers: [.option]): { [weak self] in self?.closeOverview() },
+            KeyCombo(key: "return", modifiers: [.option]): { [weak self] in self?.commitOverview() },
         ])
     }
 
@@ -317,6 +492,7 @@ extension Coordinator {
         guard stage.overview.isOpen else { return }
         stage.overview.close()
         stage.transientKeys.unregisterAll()
+        updatePointerMonitor()
     }
 
     func commitOverview() {
@@ -326,36 +502,37 @@ extension Coordinator {
         if let target { select(target) }
     }
 
-    func openFan() {
+    func openFan(heldByKeys: Bool = false) {
         guard let main = state.mainDisplay, let screen = state.display(main)?.frame, let area = state.availableFrame(for: main),
               let active = state.activeWorkspace[main], !stage.fan.isOpen else { return }
         let deck = state.deck(of: active)
         guard deck.count > 1 else { return }
-        stage.fanHeldByKeys = state.stage.fanDeckOnHold && stage.modifiers.held == .controlOption
+        stage.fanWorkspace = active
         let cards = deck.compactMap { id -> FanModel.Card? in
             guard let window = state.windows[id] else { return nil }
             return FanModel.Card(id: id, app: appName(for: window.pid), title: title(of: id), pid: window.pid)
         }
         // The cards fan out from where the front window is, below the band.
-        stage.fan.open(cards, heldByKeys: stage.fanHeldByKeys, screen: screen, area: state.placedFrame(of: deck[0]) ?? area, icon: { [weak self] in self?.icon(for: $0) })
-        stage.transientKeys.register([
-            (KeyCombo(key: "escape", modifiers: [.control, .option]), { [weak self] in self?.cancelFan() }),
-            (KeyCombo(key: "escape", modifiers: []), { [weak self] in self?.cancelFan() }),
-            (KeyCombo(key: "return", modifiers: []), { [weak self] in self?.commitFan() }),
-            (KeyCombo(key: "left", modifiers: []), { [weak self] in self?.stage.fan.step(-1) }),
-            (KeyCombo(key: "right", modifiers: []), { [weak self] in self?.stage.fan.step(1) }),
-            (KeyCombo(key: "up", modifiers: []), { [weak self] in self?.stage.fan.step(-1) }),
-            (KeyCombo(key: "down", modifiers: []), { [weak self] in self?.stage.fan.step(1) }),
-        ])
+        let accent = state.workspace(active)?.color ?? StageColor.palette[0]
+        stage.fan.open(cards, heldByKeys: heldByKeys, screen: screen, area: state.placedFrame(of: deck[0]) ?? area,
+                       accent: accent, icon: { [weak self] in self?.icon(for: $0) })
+        updatePointerMonitor()
+        registerHotkeys()
+        refreshTitlesAsync(for: deck)
     }
 
     func commitFan() {
         guard stage.fan.isOpen else { return }
         let index = stage.fan.fan.selected
-        let id = stage.fan.fan.cards.indices.contains(index) ? stage.fan.fan.cards[index].id : nil
+        let cards = stage.fan.fan.cards
+        let pid = cards.indices.contains(index) ? cards[index].pid : nil
+        // An app may have changed documents while its card was highlighted.
+        let id = stage.fanWorkspace.flatMap { state.deck(of: $0).first { state.windows[$0]?.pid == pid } }
+        stage.fanWorkspace = nil
         stage.fan.close(choosing: index)
-        stage.transientKeys.unregisterAll()
-        if index != 0, let id {
+        updatePointerMonitor()
+        registerHotkeys()
+        if let id {
             commit(state.bringToFront(id)) { [weak self] in self?.stage.fan.placed() }
         } else {
             stage.fan.placed()
@@ -364,14 +541,16 @@ extension Coordinator {
 
     func cancelFan() {
         guard stage.fan.isOpen else { return }
+        stage.fanWorkspace = nil
         stage.fan.close(choosing: 0)
         stage.fan.placed()
-        stage.transientKeys.unregisterAll()
+        updatePointerMonitor()
+        registerHotkeys()
     }
 
     /// Commands arriving while the overview or the fan is open move their selection instead.
     /// Returns true when the command was used up.
-    func routeToOpenSurface(_ command: Command) -> Bool {
+    func routeToOpenSurface(_ command: Command, shortcut: KeyCombo?) -> Bool {
         let ui = stage
         if ui.overview.isOpen {
             switch command {
@@ -384,12 +563,13 @@ extension Coordinator {
             return true
         }
         if case .focus(let direction) = command, !ui.fan.isOpen, direction == .up || direction == .down,
+           shortcut == KeyCombo(key: direction.rawValue, modifiers: [.control, .option]),
            state.stage.fanDeckOnHold, ui.modifiers.held == .controlOption, canShowStage,
            let active = state.operationDisplay.flatMap({ state.activeWorkspace[$0] }), state.deck(of: active).count > 1 {
             // ↑ ↓ with ⌃⌥ held fan the deck out at once and look through it; letting go picks.
             ui.overviewTimer?.cancel()
             ui.fanTimer?.cancel()
-            openFan()
+            openFan(heldByKeys: true)
             if ui.fan.isOpen {
                 ui.fan.step(direction == .up ? -1 : 1)
                 return true
@@ -397,8 +577,8 @@ extension Coordinator {
         }
         if ui.fan.isOpen {
             switch command {
-            case .focus(.up), .focus(.left): ui.fan.step(-1)
-            case .focus(.down), .focus(.right): ui.fan.step(1)
+            case .focus(.up), .focus(.left), .previousDeckApp: ui.fan.step(-1)
+            case .focus(.down), .focus(.right), .nextDeckApp: ui.fan.step(1)
             default:
                 cancelFan()
                 return false
@@ -413,7 +593,8 @@ extension Coordinator {
 
     func toast(_ text: String, symbol: String? = nil) {
         guard let main = state.mainDisplay, let display = state.display(main) else { return }
-        stage.toast.show(text, symbol: symbol, centeredOn: display.visibleFrame.midX, bottom: display.visibleFrame.maxY)
+        let taskbarTop = StageGeometry.taskbarFrame(visibleFrame: display.visibleFrame).minY
+        stage.toast.show(text, symbol: symbol, centeredOn: display.visibleFrame.midX, bottom: taskbarTop - 8)
     }
 
     // MARK: Dragging windows
@@ -426,6 +607,7 @@ extension Coordinator {
         let nearTop = point.y < visible.minY + 44
         if nearTop || (ui.shelfDrop && ui.shelf.contains(point)) {
             if !ui.shelfDrop {
+                ensureStageCardsFresh()
                 ui.shelfDrop = true
                 ui.shelf.show(.drop)
             }
@@ -464,12 +646,14 @@ extension Coordinator {
 
     func flyAndMove(_ id: WindowID, to target: WorkspaceID) {
         guard let window = state.windows[id], let main = state.mainDisplay, let screen = state.display(main)?.frame else { return }
+        ensureStageCardsFresh()
         let start = tracker.element(for: id)?.frame ?? state.placedFrame(of: id) ?? .zero
         let end = stage.shelf.thumbFrame(of: target, in: stage.model.cards) ?? start
         let label = stage.model.card(target)?.label ?? ""
         let app = appName(for: window.pid)
+        let accent = state.workspace(target)?.color ?? StageColor.palette[0]
         commit(state.moveWindow(id, to: target, now: Date()))
-        stage.flyer.fly(icon: icon(for: window.pid), from: start, to: end, screen: screen) { [weak self] in
+        stage.flyer.fly(icon: icon(for: window.pid), from: start, to: end, screen: screen, accent: accent) { [weak self] in
             guard let self else { return }
             self.stage.shelf.bump(target)
             self.toast(tr("Moved \(app) to \(label)", "已将「\(app)」移至 \(label)"), symbol: "arrow.up.forward.app")
@@ -510,31 +694,124 @@ extension Coordinator {
 
     // MARK: Split lines
 
+    func updatePointerMonitor() {
+        let ui = stage
+        let shouldMonitor: Bool = {
+            guard !ui.overview.isOpen, !ui.fan.isOpen,
+                  let active = state.operationDisplay.flatMap({ state.activeWorkspace[$0] }),
+                  let ws = state.workspace(active), ws.layout == .bsp else { return false }
+            return ws.tree.windows.count > 1
+        }()
+
+        if !shouldMonitor || cachedSplits == nil {
+            cancelPendingPointerMove()
+        }
+        if shouldMonitor {
+            if ui.mouseMonitor == nil {
+                ui.mouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved]) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.pointerMoved() }
+                }
+            }
+        } else {
+            ui.splitPointerBounds = .null
+            if let monitor = ui.mouseMonitor {
+                NSEvent.removeMonitor(monitor)
+                ui.mouseMonitor = nil
+            }
+            if ui.splitHandle.split != nil, !ui.splitHandle.isDragging {
+                ui.splitHandle.hide(after: 0.15)
+            }
+        }
+    }
+
+    func cancelPendingPointerMove() {
+        stage.pointerThrottleWork?.cancel()
+        stage.pointerThrottleWork = nil
+    }
+
     func pointerMoved() {
+        pointerMoved(fromTrailingTimer: false)
+    }
+
+    private func pointerMoved(fromTrailingTimer: Bool) {
         let handle = stage.splitHandle
-        guard !handle.isDragging else { return }
+        guard !handle.isDragging else {
+            cancelPendingPointerMove()
+            return
+        }
+        let now = ContinuousClock.now
+        if !fromTrailingTimer, cachedSplits != nil {
+            let elapsed = stage.lastPointerMoveTime.duration(to: now)
+            if elapsed < .milliseconds(16) {
+                if stage.pointerThrottleWork == nil {
+                    let remaining = .milliseconds(16) - elapsed
+                    let delay = max(0.001, Double(remaining.components.seconds) + Double(remaining.components.attoseconds) / 1e18)
+                    let work = DispatchWorkItem { [weak self] in
+                        MainActor.assumeIsolated {
+                            guard let self else { return }
+                            self.stage.pointerThrottleWork = nil
+                            self.pointerMoved(fromTrailingTimer: true)
+                        }
+                    }
+                    stage.pointerThrottleWork = work
+                    DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+                }
+                return
+            }
+        }
+        cancelPendingPointerMove()
         guard NSEvent.pressedMouseButtons == 0, !stage.overview.isOpen, !stage.fan.isOpen,
-              let active = state.operationDisplay.flatMap({ state.activeWorkspace[$0] }) else {
-            // Not on every move: each call would schedule the hide anew.
+              let active = state.operationDisplay.flatMap({ state.activeWorkspace[$0] }),
+              let ws = state.workspace(active), ws.layout == .bsp else {
             if handle.split != nil { handle.hide(after: 0.2) }
             return
         }
-        let point = ScreenSpace.toAX(NSEvent.mouseLocation)
-        if let split = state.splits(in: active).first(where: { $0.divider.insetBy(dx: -3, dy: -3).contains(point) }) {
-            handle.show(split)
+        stage.lastPointerMoveTime = now
+
+        let splits: [BSPSplit]
+        if let cachedSplits, cachedSplits.workspace == active {
+            splits = cachedSplits.splits
+        } else {
+            let computed = state.splits(in: active)
+            cachedSplits = (active, computed)
+            var bounds = CGRect.null
+            for split in computed {
+                bounds = bounds.union(split.divider.insetBy(dx: -10, dy: -10))
+            }
+            stage.splitPointerBounds = bounds
+            splits = computed
+        }
+        guard !splits.isEmpty else {
+            if handle.split != nil { handle.hide(after: 0.15) }
+            return
+        }
+        let point = stage.currentPointerLocation()
+        if handle.split == nil && !stage.splitPointerBounds.isNull && !stage.splitPointerBounds.contains(point) {
+            return
+        }
+        if let split = splits.first(where: { $0.divider.insetBy(dx: -3, dy: -3).contains(point) }) {
+            handle.show(split, accent: ws.color)
         } else if let shown = handle.split, !shown.divider.insetBy(dx: -10, dy: -10).contains(point) {
             handle.hide(after: 0.25)
         }
     }
 
     func dragSplit(_ split: BSPSplit, to point: CGPoint) {
+        cancelPendingPointerMove()
         guard let active = state.operationDisplay.flatMap({ state.activeWorkspace[$0] }) else { return }
         let ratio = split.ratio(at: point, gap: CGFloat(state.layout.innerGap))
         if splitBaseline == nil { splitBaseline = state.workspace(active)?.tree }
         guard state.setSplitRatio(in: active, at: split.path, to: ratio, from: splitBaseline) else { return }
+        cachedSplits = nil
         if let moved = state.splits(in: active).first(where: { $0.path == split.path }) { stage.splitHandle.follow(moved) }
         reflowWorkspace(active)
-        refreshUI(animated: false)
+        stage.stageCardsDirty = true
+        if let desktop = stage.demoDesktop, let main = state.mainDisplay, let display = state.display(main),
+           let area = state.availableFrame(for: main), let ws = state.workspace(active) {
+            let glassFrame = StageGeometry.workspaceGlassFrame(visibleFrame: display.visibleFrame, settings: state.stage)
+            desktop.show(slots: slots(for: ws, in: area, onScreen: true), screen: display.frame, area: area,
+                         glassFrame: glassFrame, wallpaper: stage.wallpaper, tint: ws.color, corner: 14, animated: false)
+        }
     }
 
     func splitDragEnded() {
@@ -606,6 +883,8 @@ extension Coordinator {
         case .switchTo(let id): return tr("Switch to \(name(id))", "切换到 \(name(id))")
         case .switchNext: return tr("Next workspace", "下一个工作区")
         case .switchPrevious: return tr("Previous workspace", "上一个工作区")
+        case .previousDeckApp: return tr("Previous app", "上一个程序")
+        case .nextDeckApp: return tr("Next app", "下一个程序")
         case .backAndForth: return tr("Back to previous workspace", "返回上一个工作区")
         case .moveWindow(let id): return tr("Move window to \(name(id))", "将窗口移至 \(name(id))")
         case .moveWindowAndFollow(let id): return tr("Move window to \(name(id)) and follow", "将窗口移至 \(name(id)) 并跟随")

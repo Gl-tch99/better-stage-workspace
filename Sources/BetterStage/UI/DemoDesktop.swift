@@ -2,26 +2,22 @@ import AppKit
 import QuartzCore
 import WorkspaceCore
 
-/// A whole desktop drawn from the demo's synthetic windows: the wallpaper across the screen and
-/// each window's content at its place: the `--demo` desktop.
-final class DesktopComposite: CALayer {
-    private let wallpaperLayer = CALayer()
-    private let windowsLayer = CALayer()
-    private var windowLayers: [WindowID: CALayer] = [:]
-    private weak var demo: DemoContent?
-    private var wallpaper: CGImage?
+private final class DemoWallpaperLayer: CALayer {
+    private let imageLayer = CALayer()
+    private let tintLayer = CAGradientLayer()
+    private var image: CGImage?
 
-    /// Lives in a flipped root layer, so its coordinates have a top-left origin like AX.
-    @MainActor
-    init(demo: DemoContent) {
-        self.demo = demo
+    override init() {
         super.init()
         masksToBounds = true
         backgroundColor = NSColor(calibratedWhite: 0.12, alpha: 1).cgColor
-        wallpaperLayer.contentsGravity = .resizeAspectFill
-        wallpaperLayer.masksToBounds = true
-        addSublayer(wallpaperLayer)
-        addSublayer(windowsLayer)
+        imageLayer.contentsGravity = .resizeAspectFill
+        imageLayer.masksToBounds = true
+        addSublayer(imageLayer)
+        tintLayer.startPoint = CGPoint(x: 0.5, y: 1.0)
+        tintLayer.endPoint = CGPoint(x: 0.5, y: 0.0)
+        tintLayer.locations = [0, 0.45, 1]
+        addSublayer(tintLayer)
     }
 
     override init(layer: Any) { super.init(layer: layer) }
@@ -29,20 +25,45 @@ final class DesktopComposite: CALayer {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
-    /// `area` is where the window area lies within the layer, top-left origin; slot rects are
-    /// normalized to it. `corner` is the window corner radius in points.
-    @MainActor
-    func update(slots: [SlotModel], area: CGRect, wallpaper: CGImage?, corner: CGFloat, scale: CGFloat, animated: Bool) {
+    func update(image: CGImage?, tint: StageColor, size: CGSize) {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        wallpaperLayer.frame = bounds
-        if self.wallpaper !== wallpaper {
-            self.wallpaper = wallpaper
-            wallpaperLayer.contents = wallpaper
+        imageLayer.frame = CGRect(origin: .zero, size: size)
+        let glowHeight = min(28, size.height)
+        tintLayer.frame = CGRect(x: 0, y: size.height - glowHeight, width: size.width, height: glowHeight)
+        tintLayer.colors = [
+            tint.nsColor.withAlphaComponent(0.24).cgColor,
+            tint.nsColor.withAlphaComponent(0.08).cgColor,
+            tint.nsColor.withAlphaComponent(0).cgColor,
+        ]
+        if self.image !== image {
+            self.image = image
+            imageLayer.contents = image
         }
-        windowsLayer.frame = bounds
         CATransaction.commit()
+    }
+}
 
+/// Composites synthetic window content over the glass in top-left coordinates.
+private final class DemoWindowsLayer: CALayer {
+    private var windowLayers: [WindowID: CALayer] = [:]
+    private weak var demo: DemoContent?
+
+    @MainActor
+    init(demo: DemoContent) {
+        self.demo = demo
+        super.init()
+        masksToBounds = true
+    }
+
+    override init(layer: Any) { super.init(layer: layer) }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    /// Slot rects are normalized to `area`, whose origin is measured from the top-left.
+    @MainActor
+    func update(slots: [SlotModel], area: CGRect, corner: CGFloat, scale: CGFloat, animated: Bool) {
         CATransaction.begin()
         CATransaction.setDisableActions(!animated)
         let ids = Set(slots.map(\.id))
@@ -55,11 +76,11 @@ final class DesktopComposite: CALayer {
             let r = slot.rect
             let frame = CGRect(x: area.minX + r.minX * area.width, y: area.minY + r.minY * area.height,
                                width: r.width * area.width, height: r.height * area.height)
-            let layer = windowLayers[slot.id] ?? makeWindowLayer(slot.id, scale: scale)
+            let layer = windowLayers[slot.id] ?? makeWindowLayer(slot.id)
             windowLayers[slot.id] = layer
             let fresh = layer.superlayer == nil
             if fresh {
-                windowsLayer.addSublayer(layer)
+                addSublayer(layer)
                 CATransaction.begin()
                 CATransaction.setDisableActions(true)
             }
@@ -76,6 +97,7 @@ final class DesktopComposite: CALayer {
             if let content = layer.sublayers?.first {
                 content.frame = layer.bounds
                 content.cornerRadius = corner
+                content.contentsScale = scale
             }
             if fresh { CATransaction.commit() }
         }
@@ -83,7 +105,7 @@ final class DesktopComposite: CALayer {
     }
 
     @MainActor
-    private func makeWindowLayer(_ id: WindowID, scale: CGFloat) -> CALayer {
+    private func makeWindowLayer(_ id: WindowID) -> CALayer {
         let layer = CALayer()
         layer.actions = SpringAction.frameActions
         layer.shadowColor = NSColor.black.cgColor
@@ -97,7 +119,6 @@ final class DesktopComposite: CALayer {
         // Until its first frame is drawn.
         content.backgroundColor = NSColor(calibratedWhite: 0.94, alpha: 1).cgColor
         content.contentsGravity = .resizeAspectFill
-        content.contentsScale = scale
         layer.addSublayer(content)
         let shade = CALayer()
         shade.backgroundColor = NSColor.black.cgColor
@@ -111,40 +132,64 @@ final class DesktopComposite: CALayer {
     }
 }
 
+private final class DemoDesktopView: NSView {
+    override var isFlipped: Bool { true }
+}
+
 /// `--demo`: a simulated desktop above the real windows showing the active workspace, so every
 /// layout, the overview and the deck can be tried without permissions.
 @MainActor
 final class DemoDesktop {
-    private let window: NSWindow
-    private let composite: DesktopComposite
+    var onSelect: (WindowID) -> Void = { _ in }
+    private let window: OverlayPanel
+    private let wallpaperLayer = DemoWallpaperLayer()
+    private let windowsLayer: DemoWindowsLayer
+    private let glass: WorkspaceGlassView
+    private var slots: [SlotModel] = []
+    private var area = CGRect.zero
 
-    init(demo: DemoContent) {
-        composite = DesktopComposite(demo: demo)
-        window = NSWindow(contentRect: .zero, styleMask: .borderless, backing: .buffered, defer: false)
-        window.level = StageLevel.demoDesktop
+    init(demo: DemoContent, appearance: StageAppearance) {
+        windowsLayer = DemoWindowsLayer(demo: demo)
+        glass = WorkspaceGlassView(appearance: appearance, blendingMode: .withinWindow)
+        window = OverlayPanel(level: StageLevel.demoDesktop)
         window.isOpaque = true
-        window.hasShadow = false
-        window.ignoresMouseEvents = true
-        window.isReleasedWhenClosed = false
-        window.animationBehavior = .none
-        window.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenNone]
-        let root = CALayer()
-        root.addSublayer(composite)
-        let view = FlippedLayerView(root: root)
+
+        let view = DemoDesktopView(frame: .zero)
+        view.wantsLayer = true
+        let wallpaperView = FlippedLayerView(root: wallpaperLayer)
+        let windowsView = FlippedLayerView(root: windowsLayer)
+        for child in [wallpaperView, windowsView] {
+            child.frame = view.bounds
+            child.autoresizingMask = [.width, .height]
+        }
+        // The visual effect samples the wallpaper below it in this panel.
+        view.addSubview(wallpaperView)
+        view.addSubview(glass)
+        view.addSubview(windowsView)
         window.contentView = view
+        view.addGestureRecognizer(NSClickGestureRecognizer(target: self, action: #selector(pickPane(_:))))
     }
 
-    func show(slots: [SlotModel], screen: CGRect, area: CGRect, wallpaper: CGImage?, corner: CGFloat, animated: Bool) {
+    @objc private func pickPane(_ gesture: NSClickGestureRecognizer) {
+        guard let view = window.contentView, area.width > 0, area.height > 0 else { return }
+        let click = gesture.location(in: view)
+        let point = CGPoint(x: (click.x - area.minX) / area.width, y: (click.y - area.minY) / area.height)
+        if let pane = slots.last(where: { $0.rect.contains(point) }) { onSelect(pane.id) }
+    }
+
+    func show(slots: [SlotModel], screen: CGRect, area: CGRect, glassFrame: CGRect, wallpaper: CGImage?, tint: StageColor, corner: CGFloat, animated: Bool) {
         let target = ScreenSpace.toCocoa(screen)
         if window.frame != target { window.setFrame(target, display: false) }
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        composite.frame = CGRect(origin: .zero, size: screen.size)
-        CATransaction.commit()
-        composite.update(slots: slots, area: area.offsetBy(dx: -screen.minX, dy: -screen.minY), wallpaper: wallpaper,
-                         corner: corner, scale: window.screen?.backingScaleFactor ?? 2, animated: animated)
+        self.slots = slots
+        self.area = area.offsetBy(dx: -screen.minX, dy: -screen.minY)
+        wallpaperLayer.update(image: wallpaper, tint: tint, size: screen.size)
+        glass.update(frame: glassFrame.offsetBy(dx: -screen.minX, dy: -screen.minY), color: tint)
+        windowsLayer.update(slots: slots, area: self.area, corner: corner,
+                            scale: window.screen?.backingScaleFactor ?? 2, animated: animated)
         if !window.isVisible { window.orderFrontRegardless() }
     }
+
+    func updateAppearance() { glass.updateAppearance() }
 
     var windowNumber: Int { window.windowNumber }
 

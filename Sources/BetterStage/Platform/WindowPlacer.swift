@@ -31,11 +31,41 @@ final class WindowPlacer: @unchecked Sendable {
         let serial: UInt64
     }
 
+    struct EnhancedUICache {
+        static let falseTTL: Duration = .seconds(30)
+        private var falseEntries: [pid_t: ContinuousClock.Instant] = [:]
+
+        func cachedDecision(for pid: pid_t, now: ContinuousClock.Instant = .now) -> Bool? {
+            guard let checkedAt = falseEntries[pid] else { return nil }
+            return checkedAt.duration(to: now) < Self.falseTTL ? false : nil
+        }
+
+        mutating func record(pid: pid_t, enabled: Bool, now: ContinuousClock.Instant = .now) {
+            falseEntries[pid] = enabled ? nil : now
+        }
+
+        mutating func forget(pid: pid_t) {
+            falseEntries[pid] = nil
+        }
+    }
+
     private let queue = DispatchQueue(label: "dev.betterstage.placer", qos: .userInteractive)
+    private let titleQueue = DispatchQueue(label: "dev.betterstage.placer.titles", qos: .utility, attributes: .concurrent)
     private let lock = NSLock()
     /// Serial of the newest operation submitted per window that has not run yet; guarded by `lock`.
     private var newest: [WindowID: UInt64] = [:]
     private var serial: UInt64 = 0
+    /// Monotonic serial of the newest title read per window; guarded by `lock`.
+    private var titleSerial: UInt64 = 0
+    private var latestTitleSerial: [WindowID: UInt64] = [:]
+    /// Per-PID cache of `AXEnhancedUserInterface`, guarded by `lock`.
+    private var enhancedUICache = EnhancedUICache()
+
+    var readTitle: @Sendable (AXUIElement) -> String? = { $0.title }
+    var readEnhancedUI: @Sendable (pid_t, AXUIElement) -> Bool? = { _, app in app.bool(WindowPlacer.enhancedUserInterface) }
+    var writeEnhancedUI: @Sendable (pid_t, AXUIElement, Bool) -> Void = { _, app, value in
+        app.setBool(WindowPlacer.enhancedUserInterface, value)
+    }
 
     /// Shows first so the new workspace appears immediately, then focuses, then parks the rest.
     /// `completion` receives the windows whose app answered their operation in time.
@@ -44,15 +74,36 @@ final class WindowPlacer: @unchecked Sendable {
         guard !operations.isEmpty || focus != nil else { return }
         let stamped = stamp(operations)
         queue.async {
-            let shows = stamped.filter { if case .show = $0.operation.action { true } else { false } }
-            let parks = stamped.filter { if case .park = $0.operation.action { true } else { false } }
-            var answered = self.runGrouped(shows)
+            let rawShows = stamped.filter { if case .show = $0.operation.action { true } else { false } }
+            let rawParks = stamped.filter { if case .park = $0.operation.action { true } else { false } }
+            let claimedShows = rawShows.filter(self.claim)
+            let rawParkPIDs = Set(rawParks.map(\.operation.pid))
+            let keptSuspended = Collector<[pid_t: AXUIElement?]>([:])
+
+            var answered = self.runGrouped(claimedShows) { pid in
+                let app = self.suspendEnhancedAnimation(for: pid)
+                if rawParkPIDs.contains(pid) {
+                    keptSuspended.update { $0[pid] = app }
+                    return nil
+                }
+                return app
+            }
             if let focus {
                 focus.app.setBool(kAXFrontmostAttribute, true)
                 focus.window.setBool(kAXMainAttribute, true)
                 focus.window.raise()
             }
-            answered.formUnion(self.runGrouped(parks))
+            let claimedParks = rawParks.filter(self.claim)
+            let claimedParkPIDs = Set(claimedParks.map(\.operation.pid))
+            answered.formUnion(self.runGrouped(claimedParks) { pid in
+                if let cached = keptSuspended.value[pid] { return cached }
+                return self.suspendEnhancedAnimation(for: pid)
+            })
+            let leftover: [(pid: pid_t, element: AXUIElement)] = keptSuspended.value.compactMap { pid, app in
+                guard !claimedParkPIDs.contains(pid), let app else { return nil }
+                return (pid, app)
+            }
+            if !leftover.isEmpty { self.restoreEnhancedAnimations(leftover) }
             if let completion { DispatchQueue.main.async { MainActor.assumeIsolated { completion(answered) } } }
         }
     }
@@ -73,10 +124,65 @@ final class WindowPlacer: @unchecked Sendable {
         }
     }
 
+    /// Reads titles off the main thread and off the placement queue so slow AX title reads never block placement.
+    func readTitles(_ windows: [(id: WindowID, pid: pid_t, element: AXUIElement)],
+                    completion: @escaping @MainActor ([WindowID: String]) -> Void) {
+        guard !windows.isEmpty else {
+            DispatchQueue.main.async { MainActor.assumeIsolated { completion([:]) } }
+            return
+        }
+        let stamped: [(id: WindowID, pid: pid_t, element: AXUIElement, serial: UInt64)] = lock.withLock {
+            windows.map { window in
+                titleSerial += 1
+                latestTitleSerial[window.id] = titleSerial
+                return (window.id, window.pid, window.element, titleSerial)
+            }
+        }
+        let readTitle = self.readTitle
+        titleQueue.async {
+            let groups = Array(Dictionary(grouping: stamped, by: \.pid).values)
+            let fetched = Collector<[(id: WindowID, title: String?, serial: UInt64)]>([])
+            DispatchQueue.concurrentPerform(iterations: groups.count) { i in
+                var local: [(WindowID, String?, UInt64)] = []
+                local.reserveCapacity(groups[i].count)
+                for window in groups[i] {
+                    local.append((window.id, readTitle(window.element), window.serial))
+                }
+                fetched.update { $0.append(contentsOf: local) }
+            }
+            let accepted: [WindowID: String] = self.lock.withLock {
+                var result: [WindowID: String] = [:]
+                for entry in fetched.value {
+                    guard self.latestTitleSerial[entry.id] == entry.serial else { continue }
+                    self.latestTitleSerial[entry.id] = nil
+                    if let title = entry.title {
+                        result[entry.id] = title
+                    }
+                }
+                return result
+            }
+            DispatchQueue.main.async { MainActor.assumeIsolated { completion(accepted) } }
+        }
+    }
+
+    func forget(pid: pid_t) {
+        lock.withLock { enhancedUICache.forget(pid: pid) }
+    }
+
+    func forget(window id: WindowID) {
+        lock.withLock {
+            newest[id] = nil
+            latestTitleSerial[id] = nil
+        }
+    }
+
     /// Synchronous variant used while quitting.
     func applyNow(_ operations: [Operation]) {
         let stamped = stamp(operations)
-        queue.sync { _ = runGrouped(stamped) }
+        queue.sync {
+            let claimed = stamped.filter(claim)
+            _ = runGrouped(claimed) { suspendEnhancedAnimation(for: $0) }
+        }
     }
 
     private func stamp(_ operations: [Operation]) -> [Stamped] {
@@ -99,20 +205,44 @@ final class WindowPlacer: @unchecked Sendable {
     }
 
     /// Returns the windows whose app answered.
-    private func runGrouped(_ operations: [Stamped]) -> Set<WindowID> {
-        let groups = Array(Dictionary(grouping: operations.filter(claim), by: \.operation.pid).values)
+    private func runGrouped(_ operations: [Stamped], begin: (pid_t) -> AXUIElement?) -> Set<WindowID> {
+        let groups = Array(Dictionary(grouping: operations, by: \.operation.pid).values)
         guard !groups.isEmpty else { return [] }
         let answered = Collector<Set<WindowID>>([])
         DispatchQueue.concurrentPerform(iterations: groups.count) { i in
-            Self.withoutAnimations(of: groups[i][0].operation.pid) {
-                for stamped in groups[i] {
-                    // A timeout means the app is busy: its other windows would only time out too.
-                    guard Self.perform(stamped.operation) else { break }
-                    answered.update { $0.insert(stamped.operation.id) }
-                }
+            let pid = groups[i][0].operation.pid
+            let enhanced = begin(pid)
+            defer {
+                if let enhanced { self.writeEnhancedUI(pid, enhanced, true) }
+            }
+            for stamped in groups[i] {
+                // A timeout means the app is busy: its other windows would only time out too.
+                guard Self.perform(stamped.operation) else { break }
+                answered.update { $0.insert(stamped.operation.id) }
             }
         }
         return answered.value
+    }
+
+    private func suspendEnhancedAnimation(for pid: pid_t) -> AXUIElement? {
+        let now = ContinuousClock.now
+        if lock.withLock({ enhancedUICache.cachedDecision(for: pid, now: now) }) == false {
+            return nil
+        }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.75)
+        let enabled = readEnhancedUI(pid, app) == true
+        lock.withLock { enhancedUICache.record(pid: pid, enabled: enabled, now: now) }
+        guard enabled else { return nil }
+        writeEnhancedUI(pid, app, false)
+        return app
+    }
+
+    private func restoreEnhancedAnimations(_ apps: [(pid: pid_t, element: AXUIElement)]) {
+        guard !apps.isEmpty else { return }
+        DispatchQueue.concurrentPerform(iterations: apps.count) { i in
+            self.writeEnhancedUI(apps[i].pid, apps[i].element, true)
+        }
     }
 
     /// Returns false when the app did not answer in time.
@@ -134,18 +264,6 @@ final class WindowPlacer: @unchecked Sendable {
     }
 
     private static let enhancedUserInterface = "AXEnhancedUserInterface"
-
-    /// With enhanced accessibility on (VoiceOver and other assistive apps turn it on) apps animate
-    /// AX frame changes and drop requests that arrive meanwhile; yabai, Rectangle and AeroSpace
-    /// switch it off while they place windows.
-    private static func withoutAnimations(of pid: pid_t, _ body: () -> Void) {
-        let app = AXUIElementCreateApplication(pid)
-        AXUIElementSetMessagingTimeout(app, 0.75)
-        let enhanced = app.bool(enhancedUserInterface) == true
-        if enhanced { app.setBool(enhancedUserInterface, false) }
-        body()
-        if enhanced { app.setBool(enhancedUserInterface, true) }
-    }
 }
 
 /// A value filled in from concurrent iterations.

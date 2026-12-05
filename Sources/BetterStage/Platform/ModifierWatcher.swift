@@ -9,7 +9,8 @@ final class ModifierWatcher {
         case none
         case option
         case controlOption
-        /// Any other combination.
+        case controlOptionWithOtherModifiers
+        /// Any combination without the full deck chord.
         case other
     }
 
@@ -53,7 +54,7 @@ final class ModifierWatcher {
         case []: now = .none
         case [.option]: now = .option
         case [.control, .option]: now = .controlOption
-        default: now = .other
+        default: now = mods.contains([.control, .option]) ? .controlOptionWithOtherModifiers : .other
         }
         guard now != held else { return }
         held = now

@@ -68,6 +68,8 @@ final class PlacementSupervisor {
     /// Placements submitted and not finished, per window; frame notifications meanwhile are echoes.
     private var running: [WindowID: Int] = [:]
     private var episodes: [WindowID: Episode] = [:]
+    private var pendingChecks: [WindowID: (token: Int, fireAt: ContinuousClock.Instant)] = [:]
+    private var checkWork: DispatchWorkItem?
     private var budgets: [WindowID: CorrectionBudget] = [:]
     private var lastToken = 0
 
@@ -135,6 +137,7 @@ final class PlacementSupervisor {
             return
         }
         episodes[request.id] = makeEpisode(request)
+        pendingChecks[request.id] = nil
         submit([request], focus: nil, completion: nil)
     }
 
@@ -151,6 +154,7 @@ final class PlacementSupervisor {
         targets[id] = nil
         leftAt[id] = nil
         episodes[id] = nil
+        pendingChecks[id] = nil
     }
 
     func invalidateParked() {
@@ -159,8 +163,18 @@ final class PlacementSupervisor {
         }
     }
 
+    func forget(pid: pid_t) {
+        placer.forget(pid: pid)
+    }
+
+    func readTitles(_ windows: [(id: WindowID, pid: pid_t, element: AXUIElement)],
+                    completion: @escaping @MainActor ([WindowID: String]) -> Void) {
+        placer.readTitles(windows, completion: completion)
+    }
+
     func forget(_ id: WindowID) {
         invalidate(id)
+        placer.forget(window: id)
         stale.remove(id)
         running[id] = nil
         budgets[id] = nil
@@ -188,12 +202,18 @@ final class PlacementSupervisor {
         placer.apply(requests.map(\.operation), focus: focus) { [weak self] answered in
             guard let self else { return }
             for request in requests { self.finished(request.id) }
+            var queued = false
             for (id, token) in tokens {
                 guard var episode = self.episodes[id], episode.token == token else { continue }
                 episode.answered = answered.contains(id)
                 self.episodes[id] = episode
-                self.scheduleCheck(of: id, token: token)
+                if let delay = episode.check.nextDelay {
+                    let fireAt = ContinuousClock.now + .milliseconds(Int((delay * 1000).rounded()))
+                    self.pendingChecks[id] = (token, fireAt)
+                    queued = true
+                }
             }
+            if queued { self.armCheckTimer() }
             let reported = requests.filter { $0.followup == .report && self.targets[$0.id] == $0.target }.map(\.id)
             if !reported.isEmpty { self.onPlaced?(reported) }
             completion?()
@@ -205,44 +225,85 @@ final class PlacementSupervisor {
         running[id] = count > 1 ? count - 1 : nil
     }
 
-    private func scheduleCheck(of id: WindowID, token: Int) {
-        guard let delay = episodes[id]?.check.nextDelay else { return }
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
-            MainActor.assumeIsolated { self?.runCheck(of: id, token: token) }
+    private func armCheckTimer() {
+        checkWork?.cancel()
+        checkWork = nil
+        guard let earliest = pendingChecks.values.map(\.fireAt).min() else { return }
+        let now = ContinuousClock.now
+        let remaining = now < earliest ? now.duration(to: earliest) : .zero
+        let seconds = Double(remaining.components.seconds) + Double(remaining.components.attoseconds) / 1e18
+        let work = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated { self?.fireChecks() }
+        }
+        checkWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + max(0, seconds), execute: work)
+    }
+
+    private func fireChecks() {
+        checkWork = nil
+        let horizon = ContinuousClock.now + .milliseconds(15)
+        var batch: [(id: WindowID, pid: pid_t, element: AXUIElement)] = []
+        var tokens: [WindowID: Int] = [:]
+        for (id, entry) in pendingChecks where entry.fireAt <= horizon {
+            pendingChecks[id] = nil
+            guard let episode = episodes[id], episode.token == entry.token else { continue }
+            batch.append((id, episode.request.pid, episode.request.element))
+            tokens[id] = entry.token
+        }
+        armCheckTimer()
+        guard !batch.isEmpty else { return }
+        placer.readFrames(batch) { [weak self] frames in
+            self?.judgeBatch(tokens, frames: frames)
         }
     }
 
-    private func runCheck(of id: WindowID, token: Int) {
-        guard let request = episodes[id]?.request, episodes[id]?.token == token else { return }
-        placer.readFrames([(request.id, request.pid, request.element)]) { [weak self] frames in
-            self?.judge(id, token: token, frame: frames[id])
-        }
+    func seedEpisodeForTest(_ request: Request, answered: Bool = true) -> Int {
+        targets[request.id] = request.target
+        leftAt[request.id] = nil
+        stale.remove(request.id)
+        var episode = makeEpisode(request)
+        episode.answered = answered
+        episodes[request.id] = episode
+        return episode.token
     }
 
-    private func judge(_ id: WindowID, token: Int, frame: CGRect?) {
-        guard var episode = episodes[id], episode.token == token else { return }
-        switch episode.check.check(frame, answered: episode.answered, at: Date()) {
-        case .retry:
-            episodes[id] = episode
-            submit([episode.request], focus: nil, completion: nil)
-            return
-        case .settled:
-            leftAt[id] = nil
-        case .accept:
-            leftAt[id] = frame
-        case .giveUp:
-            leftAt[id] = frame
-            stale.insert(id)
-        case .refuse(let size):
-            // Left at its own size until the layout changes, not fought over.
-            leftAt[id] = frame
-            episodes[id] = nil
-            onSettled?()
-            // Last: the layout it changes places the window again and starts a new check.
-            onRefusal?(id, size)
-            return
+    func judgeBatch(_ tokens: [WindowID: Int], frames: [WindowID: CGRect], now: Date = Date()) {
+        var retries: [Request] = []
+        var anySettled = false
+        var refusals: [(id: WindowID, size: CGSize, target: Target)] = []
+        for (id, token) in tokens {
+            guard var episode = episodes[id], episode.token == token else { continue }
+            switch episode.check.check(frames[id], answered: episode.answered, at: now) {
+            case .retry:
+                episodes[id] = episode
+                retries.append(episode.request)
+            case .settled:
+                leftAt[id] = nil
+                episodes[id] = nil
+                anySettled = true
+            case .accept:
+                leftAt[id] = frames[id]
+                episodes[id] = nil
+                anySettled = true
+            case .giveUp:
+                leftAt[id] = frames[id]
+                stale.insert(id)
+                episodes[id] = nil
+                anySettled = true
+            case .refuse(let size):
+                leftAt[id] = frames[id]
+                episodes[id] = nil
+                anySettled = true
+                refusals.append((id, size, episode.request.target))
+            }
         }
-        episodes[id] = nil
-        onSettled?()
+        if anySettled { onSettled?() }
+        if !retries.isEmpty { submit(retries, focus: nil, completion: nil) }
+        for refusal in refusals {
+            // An earlier refusal in this batch can reflow the layout synchronously, giving this
+            // window a new target or episode; skip stale pre-reflow measurements.
+            guard targets[refusal.id] == refusal.target, episodes[refusal.id] == nil else { continue }
+            onRefusal?(refusal.id, refusal.size)
+        }
     }
 }

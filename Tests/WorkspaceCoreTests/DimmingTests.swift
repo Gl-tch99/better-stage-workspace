@@ -30,7 +30,7 @@ private func screens(extra: String = "") throws -> WorkspaceState {
 struct DimmingTests {
     @Test func otherAppsAreDimmedOnEveryDisplay() throws {
         let state = try screens()
-        // Focused display: app 200 stays bright, both of its windows. External: app 400 stays bright.
+        // Focused display: app 200's active window stays bright. External: app 400 stays bright.
         #expect(state.windowsToDim() == [w(1), w(4)])
     }
 

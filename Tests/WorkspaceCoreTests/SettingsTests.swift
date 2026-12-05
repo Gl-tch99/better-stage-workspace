@@ -136,7 +136,7 @@ struct ShortcutEditingTests {
     @Test func everyCommandIsStoredAsTextThatParsesBack() throws {
         let config = resolving(overrides: [:], workspaces: 3)
         var commands: [Command] = [.switchNext, .switchPrevious, .backAndForth, .resize(.grow), .resize(.shrink),
-                                   .balance, .rotate, .toggleLayout, .toggleFloat]
+                                   .balance, .rotate, .toggleLayout, .toggleFloat, .nextDeckApp, .previousDeckApp]
         commands += Direction.allCases.flatMap { [Command.focus($0), .swap($0)] }
         commands += LayoutMode.allCases.map(Command.setLayout)
         commands += config.workspaces.flatMap { [Command.switchTo($0.id), .moveWindow($0.id), .moveWindowAndFollow($0.id)] }

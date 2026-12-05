@@ -18,14 +18,20 @@ final class Coordinator: WindowTrackerDelegate {
     let demo: DemoContent?
 
     let tracker = WindowTracker()
-    let supervisor = PlacementSupervisor(placer: WindowPlacer())
+    let supervisor: PlacementSupervisor
     let hotkeys = HotkeyCenter()
     let dimmer = Dimmer()
-    let recovery = RecoveryStore.standard
+    let recovery: RecoveryStore
     /// The menu bar marks, the shelf, the overview and everything else on screen.
     lazy var stage = StageSurfaces()
-    /// Titles of deck cards, read once while they are known.
+    /// Titles of windows, populated asynchronously off the main thread and updated via AX events.
     var cardTitles: [WindowID: String] = [:]
+    var titleGenerations: [WindowID: UInt64] = [:]
+    var titleGenerationCounter: UInt64 = 0
+    var pendingTitleRefreshes: Set<WindowID> = []
+    var titleRefreshWork: DispatchWorkItem?
+    var titleRefreshCoalesceInterval: TimeInterval = 0.04
+    var lastTitleRefresh: [WindowID: ContinuousClock.Instant] = [:]
     var pendingFrames: [WindowID: DispatchWorkItem] = [:]
     /// Free windows the user moved or resized: their frame changed while the pointer held them.
     var userTouched: Set<WindowID> = []
@@ -78,16 +84,25 @@ final class Coordinator: WindowTrackerDelegate {
     /// Global hotkeys are off while the settings record a shortcut.
     var shortcutsPaused = false
     var saveScheduled = false
+    /// Confirmed by the frontmost app's AX notification, separately from a pending focus request.
+    var observedFocus: WindowID?
     var uiRefreshScheduled = false
+    var focusRefreshScheduled = false
     var trackingStarted = false
     var permissionTimer: Timer?
     /// Small pre-rendered app icons; dropped once an app has no managed windows left.
     var iconCache: [pid_t: CGImage] = [:]
+    var appNameCache: [pid_t: String] = [:]
+    var cachedHotkeys: [WorkspaceID: String] = [:]
+    var cachedNotices: [PanelState.Notice] = []
+    var cachedSplits: (workspace: WorkspaceID, splits: [BSPSplit])?
 
     /// Called after every UI refresh, e.g. to update the status item.
     var onChange: (() -> Void)?
 
-    init(demo: Bool) {
+    init(demo: Bool, recovery: RecoveryStore = .standard, placer: WindowPlacer = WindowPlacer()) {
+        self.recovery = recovery
+        self.supervisor = PlacementSupervisor(placer: placer)
         if demo { SettingsStore.demo = DemoContent.settings() }
         let loaded = SettingsStore.load()
         config = loaded.config
@@ -110,6 +125,8 @@ final class Coordinator: WindowTrackerDelegate {
         setUpStage()
         stage.appearance.startObserving()
         applyTheme()
+        rebuildHotkeyCache()
+        refreshNotices()
         registerHotkeys()
         supervisor.displays = { [weak self] in self?.screenFrames ?? [] }
         supervisor.onRefusal = { [weak self] id, size in self?.windowRefusedCell(id, size: size) }
@@ -124,6 +141,7 @@ final class Coordinator: WindowTrackerDelegate {
                                                           object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.dimmer.invalidate()
+                self?.refreshNotices()
                 self?.refreshUI(animated: false)
             }
         }
@@ -171,6 +189,7 @@ final class Coordinator: WindowTrackerDelegate {
                     MainActor.assumeIsolated {
                         guard let self, Permissions.hasAccessibility else { return }
                         self.permissionTimer?.invalidate()
+                        self.refreshNotices()
                         self.startTracking()
                     }
                 }
@@ -214,6 +233,9 @@ final class Coordinator: WindowTrackerDelegate {
     }
 
     func shutdown() {
+        titleRefreshWork?.cancel()
+        titleRefreshWork = nil
+        pendingTitleRefreshes.removeAll()
         if let mouseMonitor { NSEvent.removeMonitor(mouseMonitor) }
         mouseMonitor = nil
         dimmer.removeAll()
@@ -241,7 +263,7 @@ final class Coordinator: WindowTrackerDelegate {
                 guard let window = old.windows[id] else { continue }
                 fresh.adoptExistingWindow(
                     WindowDescriptor(id: id, pid: window.pid, bundleID: window.bundleID, frame: window.frame),
-                    workspaceHint: hint, floating: window.isFloating, hasFloatFrame: window.hasFloatFrame)
+                    workspaceHint: hint, floating: window.isFloating, hasFloatFrame: hint != nil ? window.hasFloatFrame : nil)
                 fresh.setMinimized(id, window.isMinimized)
                 fresh.setFullscreen(id, window.isFullscreen)
                 if window.isAppHidden { fresh.setAppHidden(pid: window.pid, true) }
@@ -257,6 +279,7 @@ final class Coordinator: WindowTrackerDelegate {
         }
         state = fresh
         applyTheme()
+        rebuildHotkeyCache()
         registerHotkeys()
         refreshSettings()
         // SwiftUI views follow the language on their own (see `L10n`); the settings window's
@@ -287,8 +310,23 @@ final class Coordinator: WindowTrackerDelegate {
 
     func registerHotkeys() {
         guard !shortcutsPaused else { return }
-        let failures = hotkeys.register(config.hotkeys) { [weak self] command in self?.perform(command) }
-        warnings += failures
+        var bindings: [KeyCombo: () -> Void] = [:]
+        for binding in config.hotkeys {
+            bindings[binding.combo] = { [weak self] in self?.perform(binding.command, shortcut: binding.combo) }
+        }
+        if stage.fan.isOpen {
+            // The open fan owns these chords even if the user assigned them to other commands.
+            let modifiers: Set<KeyModifier> = stage.fanHeldByKeys ? [.control, .option] : []
+            for (key, step) in [("up", -1), ("down", 1), ("left", -1), ("right", 1)] {
+                bindings[KeyCombo(key: key, modifiers: modifiers)] = { [weak self] in self?.stage.fan.step(step) }
+            }
+            bindings[KeyCombo(key: "escape", modifiers: modifiers)] = { [weak self] in self?.cancelFan() }
+            if !stage.fanHeldByKeys {
+                bindings[KeyCombo(key: "return", modifiers: [])] = { [weak self] in self?.commitFan() }
+            }
+        }
+        let failures = hotkeys.register(bindings)
+        warnings += failures.filter { !warnings.contains($0) }
     }
 
     /// While the settings record a shortcut, its keys must reach them instead of running a command.
@@ -300,15 +338,14 @@ final class Coordinator: WindowTrackerDelegate {
         if paused {
             hotkeys.unregisterAll()
         } else {
-            // Failures were reported when the shortcuts were last registered.
-            _ = hotkeys.register(config.hotkeys) { [weak self] command in self?.perform(command) }
+            registerHotkeys()
         }
     }
 
     // MARK: Commands
 
-    func perform(_ command: Command) {
-        guard !routeToOpenSurface(command) else { return }
+    func perform(_ command: Command, shortcut: KeyCombo? = nil) {
+        guard !routeToOpenSurface(command, shortcut: shortcut) else { return }
         commit(state.perform(command, now: Date()))
     }
 
@@ -318,6 +355,7 @@ final class Coordinator: WindowTrackerDelegate {
 
     /// `completion` runs once the windows are placed.
     func commit(_ transition: Transition, completion: (() -> Void)? = nil) {
+        cachedSplits = nil
         reconcileWindows(focus: transition.focusWindow, completion: completion)
         refreshUI(animated: true)
         scheduleRecoverySave()
@@ -330,20 +368,17 @@ final class Coordinator: WindowTrackerDelegate {
     func reconcileWindows(focus: WindowID?, completion: (() -> Void)? = nil) {
         let displayFrames = screenFrames
         var requests: [PlacementSupervisor.Request] = []
-        var framesByWorkspace: [WorkspaceID: [WindowID: CGRect]] = [:]
-        // Suspended windows are placed again once they return; the pointer owns a dragged window.
-        for (id, window) in state.windows where !window.isSuspended && id != interaction?.window {
-            guard let element = tracker.element(for: id) else { continue }
-            let frames = framesByWorkspace[window.workspace] ?? state.placedFrames(in: window.workspace)
-            framesByWorkspace[window.workspace] = frames
-            let frame = frames[id] ?? window.frame
-            if state.isVisible(id) {
-                requests.append(.init(id: id, pid: window.pid, element: element, target: .shown(frame),
-                                      followup: state.isTiled(id) ? .check : .report))
+        let plan = state.placementPlan(excluding: interaction?.window)
+        requests.reserveCapacity(plan.count)
+        for entry in plan {
+            guard let element = tracker.element(for: entry.id) else { continue }
+            if entry.isVisible {
+                requests.append(.init(id: entry.id, pid: entry.pid, element: element, target: .shown(entry.frame),
+                                      followup: entry.isTiled ? .check : .report))
             } else {
-                let display = state.displayOf(workspace: window.workspace)?.frame ?? displayFrames.first ?? .zero
-                let origin = ParkingGeometry.parkedOrigin(windowSize: frame.size, display: display, allDisplays: displayFrames)
-                requests.append(.init(id: id, pid: window.pid, element: element, target: .parked(origin), followup: .check))
+                let display = entry.display.flatMap { state.display($0)?.frame } ?? displayFrames.first ?? .zero
+                let origin = ParkingGeometry.parkedOrigin(windowSize: entry.frame.size, display: display, allDisplays: displayFrames)
+                requests.append(.init(id: entry.id, pid: entry.pid, element: element, target: .parked(origin), followup: .check))
             }
         }
         var focusTarget: WindowPlacer.Focus?
@@ -385,6 +420,7 @@ final class Coordinator: WindowTrackerDelegate {
         }
         let displayFrames = screenFrames
         for window in windows {
+            recordKnownTitle(window.title, for: window.id)
             let parked = ParkingGeometry.looksParked(window.frame, displays: displayFrames)
             // Parked windows were ours; anything else showing on another display stays unmanaged.
             guard parked || isOnMainDisplay(window.frame) else { continue }
@@ -412,6 +448,7 @@ final class Coordinator: WindowTrackerDelegate {
 
     func trackerWindowCreated(_ window: TrackedWindow) {
         guard state.windows[window.id] == nil, isOnMainDisplay(window.frame) else { return }
+        recordKnownTitle(window.title, for: window.id)
         let transition = state.assignNewWindow(window.descriptor, now: Date())
         if window.isAppHidden { state.setAppHidden(pid: window.pid, true) }
         commit(transition)
@@ -436,6 +473,7 @@ final class Coordinator: WindowTrackerDelegate {
     /// Drops what is kept about a window that is no longer managed.
     func forget(_ id: WindowID) {
         supervisor.forget(id)
+        if observedFocus == id { observedFocus = nil }
         userTouched.remove(id)
         if interaction?.window == id {
             interactionTimer?.invalidate()
@@ -443,11 +481,18 @@ final class Coordinator: WindowTrackerDelegate {
             interaction = nil
         }
         pendingFrames.removeValue(forKey: id)?.cancel()
+        pendingTitleRefreshes.remove(id)
+        lastTitleRefresh[id] = nil
+        titleGenerations[id] = nil
         cardTitles[id] = nil
     }
 
     func dropIcon(ifUnusedBy pid: pid_t?) {
-        if let pid, !state.windows.values.contains(where: { $0.pid == pid }) { iconCache[pid] = nil }
+        if let pid, !state.windows.values.contains(where: { $0.pid == pid }) {
+            iconCache[pid] = nil
+            appNameCache[pid] = nil
+            supervisor.forget(pid: pid)
+        }
     }
 
     /// A window that is not managed came onto the main display (dragged over, restored there, or
@@ -470,22 +515,32 @@ final class Coordinator: WindowTrackerDelegate {
         guard state.windows[id] == nil, let frame = tracker.element(for: id)?.frame, isOnMainDisplay(frame),
               !ParkingGeometry.looksParked(frame, displays: screenFrames),
               let window = tracker.describe(id), !window.isMinimized else { return false }
+        recordKnownTitle(window.title, for: id)
         state.adoptExistingWindow(window.descriptor, workspaceHint: nil)
         if window.isAppHidden { state.setAppHidden(pid: window.pid, true) }
         return true
     }
 
     func trackerWindowFocused(_ id: WindowID) {
+        observedFocus = id
+        if demo == nil, state.windows[id] != nil,
+           !tracker.observesTitleNotifications(for: id) || cardTitles[id] == nil {
+            scheduleTitleRefresh(for: [id], force: false, minInterval: .seconds(2))
+        }
         let transition = state.noteFocus(id, now: Date())
         if transition.layoutChanged {
             commit(transition)
         } else {
             // Focus order is the preview stacking order.
-            scheduleUIRefresh()
+            scheduleFocusRefresh()
         }
     }
 
-    func trackerFocusLeftManagedWindows() {}
+    func trackerFocusLeftManagedWindows() {
+        guard observedFocus != nil else { return }
+        observedFocus = nil
+        scheduleFocusRefresh()
+    }
 
     func trackerWindowFrameChanged(_ id: WindowID) {
         // Our own placements echo back while they run.
@@ -613,10 +668,11 @@ final class Coordinator: WindowTrackerDelegate {
             return
         }
         guard let ws = state.windows[dragged]?.workspace, let order = state.workspace(ws)?.windowOrder else { return }
+        let frames = state.placedFrames(in: ws)
         var requests: [PlacementSupervisor.Request] = []
         for id in order where id != dragged {
             guard let window = state.windows[id], !window.isSuspended, state.isVisible(id),
-                  let frame = state.placedFrame(of: id), supervisor.target(of: id) != .shown(frame),
+                  let frame = frames[id], supervisor.target(of: id) != .shown(frame),
                   let element = tracker.element(for: id) else { continue }
             requests.append(.init(id: id, pid: window.pid, element: element, target: .shown(frame), followup: .none))
         }
@@ -698,14 +754,15 @@ final class Coordinator: WindowTrackerDelegate {
             scheduleSettle(id, after: 0.08)
             return
         }
-        let fullscreen = element.isFullScreen
+        guard let stateSnap = element.frameAndFullScreen() else { return }
+        let fullscreen = stateSnap.isFullScreen
         if fullscreen != window.isFullscreen {
             supervisor.invalidate(id)
             state.setFullscreen(id, fullscreen)
             commit(.init(layoutChanged: true))
             return
         }
-        guard !window.isSuspended, let frame = element.frame, let request = placementRequest(for: id) else { return }
+        guard !window.isSuspended, let frame = stateSnap.frame, let request = placementRequest(for: id) else { return }
         let byUser = userTouched.remove(id) != nil
         guard state.isVisible(id) else {
             // Parked, but macOS or the app brought it back.
@@ -765,8 +822,21 @@ final class Coordinator: WindowTrackerDelegate {
             return
         }
         supervisor.invalidate(id)
-        state.setMinimized(id, minimized)
-        commit(.none)
+        if minimized, observedFocus == id { observedFocus = nil }
+        let transition = state.setMinimized(id, minimized, now: Date())
+        commit(transition)
+    }
+
+    func trackerWindowTitleChanged(_ id: WindowID) {
+        guard demo == nil, state.windows[id] != nil else { return }
+        scheduleTitleRefresh(for: [id], force: true)
+    }
+
+    private func recordKnownTitle(_ title: String?, for id: WindowID) {
+        guard let title else { return }
+        titleGenerationCounter += 1
+        titleGenerations[id] = titleGenerationCounter
+        cardTitles[id] = title
     }
 
     // MARK: Displays
@@ -775,6 +845,8 @@ final class Coordinator: WindowTrackerDelegate {
         screens = Displays.current()
         state.updateDisplays(Self.managed(screens))
         dimmer.invalidate()
+        cachedSplits = nil
+        refreshNotices()
         // Parking spots depend on the display arrangement; re-park everything hidden.
         supervisor.invalidateParked()
         // Windows on a display that just became the main one; those macOS moves over from a
@@ -799,11 +871,23 @@ final class Coordinator: WindowTrackerDelegate {
     // MARK: UI
 
     func scheduleUIRefresh() {
+        focusRefreshScheduled = false
         guard !uiRefreshScheduled else { return }
         uiRefreshScheduled = true
         DispatchQueue.main.async { [weak self] in
-            self?.uiRefreshScheduled = false
-            self?.refreshUI(animated: true)
+            guard let self else { return }
+            self.uiRefreshScheduled = false
+            self.refreshUI(animated: true)
+        }
+    }
+
+    func scheduleFocusRefresh() {
+        guard !uiRefreshScheduled, !focusRefreshScheduled else { return }
+        focusRefreshScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.focusRefreshScheduled else { return }
+            self.focusRefreshScheduled = false
+            self.refreshFocusOnly()
         }
     }
 
@@ -826,24 +910,122 @@ final class Coordinator: WindowTrackerDelegate {
     }
 
     func appName(for pid: pid_t) -> String {
-        demo?.appName(for: pid) ?? tracker.application(for: pid)?.localizedName
-            ?? NSRunningApplication(processIdentifier: pid)?.localizedName ?? tr("Window", "窗口")
+        if let cached = appNameCache[pid] { return cached }
+        let resolved = demo?.appName(for: pid) ?? tracker.application(for: pid)?.localizedName
+            ?? NSRunningApplication(processIdentifier: pid)?.localizedName
+        if let resolved {
+            appNameCache[pid] = resolved
+            return resolved
+        }
+        return tr("Window", "窗口")
     }
 
     func title(of id: WindowID) -> String? {
-        let title = demo?.title(for: id) ?? tracker.element(for: id)?.title ?? cardTitles[id]
-        if let title { cardTitles[id] = title }
-        return title
+        demo?.title(for: id) ?? cardTitles[id]
+    }
+
+    func prepareTitlesForDisplay(_ ids: [WindowID]) {
+        guard demo == nil else { return }
+        let now = ContinuousClock.now
+        let stale = ids.filter { id in
+            guard state.windows[id] != nil else { return false }
+            if cardTitles[id] == nil || !tracker.observesTitleNotifications(for: id) {
+                return true
+            }
+            return lastTitleRefresh[id].map { $0.duration(to: now) >= .seconds(5) } ?? true
+        }
+        scheduleTitleRefresh(for: stale, force: false, minInterval: .seconds(2), delay: 0)
+    }
+
+    func scheduleTitleRefresh(for ids: [WindowID], force: Bool = false, minInterval: Duration = .seconds(2),
+                              delay: TimeInterval? = nil) {
+        guard demo == nil else { return }
+        let now = ContinuousClock.now
+        let eligible = ids.filter { id in
+            guard state.windows[id] != nil, tracker.element(for: id) != nil else { return false }
+            guard !force, let last = lastTitleRefresh[id] else { return true }
+            return last.duration(to: now) >= minInterval
+        }
+        guard !eligible.isEmpty else { return }
+        pendingTitleRefreshes.formUnion(eligible)
+        let wait = max(0, delay ?? titleRefreshCoalesceInterval)
+        if wait == 0 {
+            titleRefreshWork?.cancel()
+            titleRefreshWork = nil
+            flushPendingTitleRefreshes()
+            return
+        }
+        guard titleRefreshWork == nil else { return }
+        let work = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.titleRefreshWork = nil
+                self.flushPendingTitleRefreshes()
+            }
+        }
+        titleRefreshWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + wait, execute: work)
+    }
+
+    private func flushPendingTitleRefreshes() {
+        guard !pendingTitleRefreshes.isEmpty else { return }
+        let batch = Array(pendingTitleRefreshes)
+        pendingTitleRefreshes.removeAll()
+        refreshTitlesAsync(for: batch)
+    }
+
+    func refreshTitlesAsync(for ids: [WindowID]) {
+        guard demo == nil else { return }
+        let now = ContinuousClock.now
+        var seen: Set<WindowID> = []
+        var items: [(id: WindowID, pid: pid_t, element: AXUIElement)] = []
+        var expectedGenerations: [WindowID: UInt64] = [:]
+        for id in ids where seen.insert(id).inserted {
+            guard let pid = state.windows[id]?.pid, let element = tracker.element(for: id) else { continue }
+            titleGenerationCounter += 1
+            let gen = titleGenerationCounter
+            titleGenerations[id] = gen
+            expectedGenerations[id] = gen
+            lastTitleRefresh[id] = now
+            items.append((id, pid, element))
+        }
+        guard !items.isEmpty else { return }
+        supervisor.readTitles(items) { [weak self] fetched in
+            guard let self else { return }
+            var changedIDs: Set<WindowID> = []
+            for (id, freshTitle) in fetched {
+                guard self.state.windows[id] != nil,
+                      self.titleGenerations[id] == expectedGenerations[id],
+                      self.cardTitles[id] != freshTitle else { continue }
+                self.cardTitles[id] = freshTitle
+                changedIDs.insert(id)
+            }
+            guard !changedIDs.isEmpty else { return }
+            if self.stage.fan.isOpen {
+                for idx in self.stage.fan.fan.cards.indices {
+                    let cardID = self.stage.fan.fan.cards[idx].id
+                    if changedIDs.contains(cardID), let fresh = self.cardTitles[cardID] {
+                        self.stage.fan.fan.cards[idx].title = fresh
+                    }
+                }
+            }
+            self.stage.workspaceSurface.refreshOpenMenuTitles()
+            if let main = self.state.mainDisplay, let active = self.state.activeWorkspace[main],
+               self.state.deck(of: active).contains(where: { changedIDs.contains($0) }) {
+                self.scheduleUIRefresh()
+            }
+        }
     }
 
 
     /// Reflows every window of a workspace live, while a split line is dragged.
     func reflowWorkspace(_ id: WorkspaceID) {
         guard !reflowInFlight, let order = state.workspace(id)?.windowOrder else { return }
+        let frames = state.placedFrames(in: id)
         var requests: [PlacementSupervisor.Request] = []
         for window in order {
             guard let managed = state.windows[window], !managed.isSuspended, state.isVisible(window),
-                  let frame = state.placedFrame(of: window), supervisor.target(of: window) != .shown(frame),
+                  let frame = frames[window], supervisor.target(of: window) != .shown(frame),
                   let element = tracker.element(for: window) else { continue }
             requests.append(.init(id: window, pid: managed.pid, element: element, target: .shown(frame), followup: .none))
         }
