@@ -91,6 +91,7 @@ final class WorkspaceSurfaceModel {
     var content: Content?
     @ObservationIgnored var icon: (pid_t) -> CGImage? = { _ in nil }
     @ObservationIgnored var title: (WindowID) -> String? = { _ in nil }
+    @ObservationIgnored var prepareTitles: ([WindowID]) -> Void = { _ in }
     @ObservationIgnored var select: (WindowID) -> Void = { _ in }
     @ObservationIgnored var setLayout: (LayoutMode) -> Void = { _ in }
     @ObservationIgnored var switchWorkspace: (WorkspaceID) -> Void = { _ in }
@@ -142,6 +143,7 @@ private final class TaskPillView: NSView {
     private var measuredWidth: CGFloat = 60
 
     var onSelect: (WorkspaceTask) -> Void = { _ in }
+    var onHoverStart: (WorkspaceTask) -> Void = { _ in }
     var onMakeContextMenu: (WorkspaceTask) -> NSMenu = { _ in NSMenu() }
     var onShowMenu: (NSView, NSMenu) -> Void = { anchor, menu in
         menu.popUp(positioning: nil, at: NSPoint(x: 0, y: anchor.bounds.height + 6), in: anchor)
@@ -204,6 +206,7 @@ private final class TaskPillView: NSView {
     }
 
     override func mouseEntered(with event: NSEvent) {
+        if let task { onHoverStart(task) }
         guard task?.isFullscreenOnly == false else { return }
         isHovered = true
         updateHoverAppearance()
@@ -763,6 +766,8 @@ final class WorkspaceTaskbarView: NSView {
     private var cachedCapsuleWidth: CGFloat = 240
     private var leftClusterWidth: CGFloat = 110
     private var stripContentWidth: CGFloat = 100
+    private weak var lastTaskMenu: NSMenu?
+    private var lastTaskMenuItems: [(window: ManagedWindow, item: NSMenuItem)] = []
 
     var presentMenu: (NSMenu, NSView) -> Void = { menu, anchor in
         menu.popUp(positioning: nil, at: NSPoint(x: 0, y: anchor.bounds.height + 6), in: anchor)
@@ -905,6 +910,7 @@ final class WorkspaceTaskbarView: NSView {
             while pillPool.count < content.tasks.count {
                 let pill = TaskPillView(frame: .zero)
                 pill.onSelect = { [weak self] task in self?.handleTaskSelect(task) }
+                pill.onHoverStart = { [weak self] task in self?.model.prepareTitles(task.windows.map(\.id)) }
                 pill.onMakeContextMenu = { [weak self] task in self?.makeTaskMenu(for: task) ?? NSMenu() }
                 pill.onShowMenu = { [weak self] anchor, menu in self?.presentMenu(menu, anchor) }
                 documentView.addSubview(pill)
@@ -1118,24 +1124,45 @@ final class WorkspaceTaskbarView: NSView {
         }
     }
 
+    private func taskMenuLabel(for window: ManagedWindow) -> String {
+        let rawTitle = model.title(window.id).flatMap { $0.isEmpty ? nil : $0 }
+            ?? tr("Window \(window.id)", "窗口 \(window.id)")
+        var label = rawTitle
+        if window.isFullscreen { label += tr(" (Full screen)", "（全屏）") }
+        else if window.isMinimized { label += tr(" (Minimized)", "（已最小化）") }
+        else if window.isAppHidden { label += tr(" (Hidden)", "（已隐藏）") }
+        return label
+    }
+
     private func makeTaskMenu(for task: WorkspaceTask) -> NSMenu {
+        model.prepareTitles(task.windows.map(\.id))
         let menu = NSMenu()
         let sorted = task.windows.sorted { $0.id < $1.id }
+        var trackedItems: [(window: ManagedWindow, item: NSMenuItem)] = []
+        trackedItems.reserveCapacity(sorted.count)
         for window in sorted {
-            let rawTitle = model.title(window.id).flatMap { $0.isEmpty ? nil : $0 }
-                ?? tr("Window \(window.id)", "窗口 \(window.id)")
-            var label = rawTitle
-            if window.isFullscreen { label += tr(" (Full screen)", "（全屏）") }
-            else if window.isMinimized { label += tr(" (Minimized)", "（已最小化）") }
-            else if window.isAppHidden { label += tr(" (Hidden)", "（已隐藏）") }
-            let item = ClosureMenuItem(title: label) { [weak self] in
+            let item = ClosureMenuItem(title: taskMenuLabel(for: window)) { [weak self] in
                 self?.model.select(window.id)
             }
             item.isEnabled = !window.isFullscreen
             if window.id == content?.focusedWindow { item.state = .on }
             menu.addItem(item)
+            trackedItems.append((window, item))
         }
+        lastTaskMenu = menu
+        lastTaskMenuItems = trackedItems
         return menu
+    }
+
+    func refreshOpenTaskMenuTitles() {
+        guard lastTaskMenu != nil else {
+            lastTaskMenuItems.removeAll()
+            return
+        }
+        for (window, item) in lastTaskMenuItems {
+            let updated = taskMenuLabel(for: window)
+            if item.title != updated { item.title = updated }
+        }
     }
 
     private func showWorkspaceMenu(from anchor: NSView) {
@@ -1372,6 +1399,7 @@ final class WorkspaceSurfaceController {
     var taskbarLevel: NSWindow.Level { taskbar.level }
     var taskbarWindowNumber: Int { taskbar.windowNumber }
     var taskbarCover: UInt32? { cover }
+    func refreshOpenMenuTitles() { taskbarView.refreshOpenTaskMenuTitles() }
 
     /// Fast path when only keyboard focus moved within the currently shown workspace.
     /// Returns false if full content sync is needed (e.g. different workspace or membership changed).

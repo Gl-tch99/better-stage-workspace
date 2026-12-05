@@ -693,6 +693,105 @@ struct SuspendedWindowTests {
         state.setMinimized(w(2), false)
         #expect(state.isTiled(w(2)))
     }
+
+    @Test func minimizingFocusedWindowFocusesSoleRemainingAppAcrossLayouts() throws {
+        for layout in ["tiles", "deck", "free"] {
+            var state = try Fixtures.threeWorkspaces(displays: tilingDisplays, layout: layout)
+            _ = state.noteFocusedDisplay(1)
+            _ = state.assignNewWindow(window(1, pid: 101), now: Fixtures.t0)
+            _ = state.noteFocus(w(1), now: Fixtures.t0)
+            _ = state.assignNewWindow(window(2, pid: 102), now: Fixtures.t0)
+            _ = state.noteFocus(w(2), now: Fixtures.t0)
+            #expect(state.focusedWindow == w(2))
+
+            let transition = state.setMinimized(w(2), true, now: Fixtures.t0)
+            #expect(transition.focusWindow == w(1))
+            #expect(state.focusedWindow == w(1))
+            #expect(state.windowsToDim().isEmpty)
+            if layout == "deck" {
+                #expect(transition.layoutChanged)
+                #expect(state.isVisible(w(1)))
+            }
+        }
+    }
+
+    @Test func minimizingFocusedWindowFocusesFrontWindowOfSoleRemainingMultiWindowApp() throws {
+        var state = try Fixtures.threeWorkspaces(displays: tilingDisplays)
+        _ = state.noteFocusedDisplay(1)
+        _ = state.assignNewWindow(window(1, pid: 101), now: Fixtures.t0)
+        _ = state.assignNewWindow(window(2, pid: 101), now: Fixtures.t0)
+        _ = state.noteFocus(w(1), now: Fixtures.t0)
+        _ = state.noteFocus(w(2), now: Fixtures.t0)
+        _ = state.assignNewWindow(window(3, pid: 102), now: Fixtures.t0)
+        _ = state.noteFocus(w(3), now: Fixtures.t0)
+
+        let transition = state.setMinimized(w(3), true, now: Fixtures.t0)
+        #expect(transition.focusWindow == w(2))
+        #expect(state.focusedWindow == w(2))
+    }
+
+    @Test func minimizingFocusedWindowDoesNotGuessWhenMultipleAppsOrNoneRemain() throws {
+        // 3 distinct apps: minimizing focused leaves 2 apps -> focusedWindow becomes nil.
+        var state = try threeWindows()
+        _ = state.noteFocus(w(3), now: Fixtures.t0)
+        let multi = state.setMinimized(w(3), true, now: Fixtures.t0)
+        #expect(multi.focusWindow == nil)
+        #expect(state.focusedWindow == nil)
+
+        // Focused app still has another open window alongside a second app -> 2 apps remain.
+        var siblingAndOther = try tiledPair()
+        _ = siblingAndOther.assignNewWindow(window(3, pid: 102), now: Fixtures.t0)
+        _ = siblingAndOther.noteFocus(w(3), now: Fixtures.t0)
+        let multiSibling = siblingAndOther.setMinimized(w(3), true, now: Fixtures.t0)
+        #expect(multiSibling.focusWindow == nil)
+        #expect(siblingAndOther.focusedWindow == nil)
+
+        // Sole window minimized -> no remaining app to focus.
+        var solo = try Fixtures.threeWorkspaces(displays: tilingDisplays)
+        _ = solo.noteFocusedDisplay(1)
+        _ = solo.assignNewWindow(window(1, pid: 101), now: Fixtures.t0)
+        _ = solo.noteFocus(w(1), now: Fixtures.t0)
+        let noneLeft = solo.setMinimized(w(1), true, now: Fixtures.t0)
+        #expect(noneLeft.focusWindow == nil)
+        #expect(solo.focusedWindow == nil)
+    }
+
+    @Test func minimizingFocusedWindowIgnoresAlreadySuspendedThirdApp() throws {
+        var state = try threeWindows()
+        state.setAppHidden(pid: 101, true)
+        _ = state.noteFocus(w(3), now: Fixtures.t0)
+
+        let transition = state.setMinimized(w(3), true, now: Fixtures.t0)
+        #expect(transition.focusWindow == w(2))
+        #expect(state.focusedWindow == w(2))
+    }
+
+    @Test func minimizingUnfocusedWindowPreservesCurrentFocus() throws {
+        var state = try tiledPair()
+        #expect(state.focusedWindow == w(2))
+
+        let transition = state.setMinimized(w(1), true, now: Fixtures.t0)
+        #expect(transition.focusWindow == nil)
+        #expect(state.focusedWindow == w(2))
+    }
+
+    @Test func minimizingFocusedWindowSuppressesImmediateEchoFromInactiveWorkspace() throws {
+        var state = try tiledPair()
+        let second = state.workspaces[1].id
+        _ = state.switchTo(second, now: Fixtures.t0)
+        _ = state.assignNewWindow(window(10, pid: 300), now: Fixtures.t0)
+        _ = state.noteFocus(w(10), now: Fixtures.t0)
+        _ = state.switchTo(state.id("代码"), now: Fixtures.t0)
+        _ = state.noteFocus(w(2), now: Fixtures.t0)
+
+        let transition = state.setMinimized(w(2), true, now: Fixtures.t0)
+        #expect(transition.focusWindow == w(1))
+        // A parked window echo arriving right after minimize must not pull away from the active workspace.
+        let echo = state.noteFocus(w(10), now: Fixtures.t0.addingTimeInterval(0.1))
+        #expect(echo == .none)
+        #expect(state.activeLabel(on: 1) == "代码")
+        #expect(state.focusedWindow == w(1))
+    }
 }
 
 @Suite("Restoring layouts")

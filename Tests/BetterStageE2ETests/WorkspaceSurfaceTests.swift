@@ -448,4 +448,111 @@ struct WorkspaceSurfaceTests {
         coord.refreshFocusOnly()
         #expect(coord.stage.model.card(unnamed.id)?.label == otherName)
     }
+
+    @Test func shelfLaunchesPinnedTogglesInSettingsAndShowsDirectly() throws {
+        _ = NSApplication.shared
+        let prev = SettingsStore.demo
+        let prevLang = L10n.language
+        defer {
+            SettingsStore.demo = prev
+            L10n.language = prevLang
+        }
+
+        // 1. Launch with shelfPinned = true -> shelf must be visible and laid out with non-zero size on first refresh.
+        var pinnedSettings = DemoContent.settings()
+        pinnedSettings.shelf[orNew: .init()].pinned = true
+        pinnedSettings.shelf?[keyPath: \.height] = 90
+        let pinnedCoord = Coordinator(demo: true)
+        let pinnedConfig = ConfigLoader.resolve(pinnedSettings).config
+        var pinnedState = WorkspaceState(config: pinnedConfig, displays: pinnedCoord.state.displays)
+        pinnedCoord.demo?.populate(&pinnedState)
+        pinnedCoord.state = pinnedState
+        SettingsStore.demo = pinnedSettings
+        pinnedCoord.setUpStage()
+        pinnedCoord.rebuildHotkeyCache()
+        pinnedCoord.refreshUI(animated: false)
+        defer { pinnedCoord.tearDownStage() }
+
+        #expect(pinnedCoord.stage.shelf.shelf.pinned == true)
+        #expect(pinnedCoord.stage.shelf.isVisible == true)
+        #expect(pinnedCoord.stage.shelf.frame.width > 0)
+        #expect(pinnedCoord.stage.shelf.frame.height > 0)
+        #expect(pinnedCoord.stage.stageCardsDirty == false)
+        #expect(pinnedCoord.stage.model.cards.contains { !$0.slots.isEmpty })
+
+        // 2. Launch unpinned -> shelf starts 0x0 and hidden; enabling in Settings immediately lays out and shows it.
+        var unpinnedSettings = DemoContent.settings()
+        unpinnedSettings.shelf[orNew: .init()].pinned = false
+        unpinnedSettings.shelf?[keyPath: \.height] = 90
+        SettingsStore.demo = unpinnedSettings
+        let coord = Coordinator(demo: true)
+        coord.setUpStage()
+        coord.rebuildHotkeyCache()
+        coord.refreshUI(animated: false)
+        defer { coord.tearDownStage() }
+
+        #expect(coord.stage.shelf.shelf.pinned == false)
+        #expect(coord.stage.shelf.isVisible == false)
+        #expect(coord.stage.shelf.frame == .zero)
+        #expect(coord.stage.stageCardsDirty == true)
+
+        coord.updateSettings { $0.shelf[orNew: .init()].pinned = true }
+        #expect(coord.state.stage.shelfPinned == true)
+        #expect(coord.stage.shelf.shelf.pinned == true)
+        #expect(coord.stage.shelf.isVisible == true)
+        #expect(coord.stage.shelf.frame.width > 0)
+        #expect(coord.stage.shelf.frame.height > 0)
+        #expect(coord.stage.stageCardsDirty == false)
+
+        // Toggling off in Settings also updates the shelf controller back to unpinned.
+        coord.updateSettings { $0.shelf[orNew: .init()].pinned = false }
+        #expect(coord.state.stage.shelfPinned == false)
+        #expect(coord.stage.shelf.shelf.pinned == false)
+
+        // 3. Direct `show(.browse)` on an unlaid-out coordinator must populate cards and size the shelf.
+        SettingsStore.demo = unpinnedSettings
+        let directCoord = Coordinator(demo: true)
+        directCoord.setUpStage()
+        directCoord.rebuildHotkeyCache()
+        directCoord.refreshUI(animated: false)
+        defer { directCoord.tearDownStage() }
+
+        #expect(directCoord.stage.shelf.frame == .zero)
+        #expect(directCoord.stage.stageCardsDirty == true)
+        directCoord.stage.shelf.show(.browse)
+        #expect(directCoord.stage.shelf.isVisible == true)
+        #expect(directCoord.stage.shelf.frame.width > 0)
+        #expect(directCoord.stage.shelf.frame.height > 0)
+        #expect(directCoord.stage.stageCardsDirty == false)
+        #expect(directCoord.stage.model.cards.contains { !$0.slots.isEmpty })
+    }
+
+    @Test func minimizingFocusedWindowFocusesSoleRemainingAppInCoordinator() throws {
+        let prev = SettingsStore.demo
+        let coord = Coordinator(demo: true)
+        coord.setUpStage()
+        coord.refreshUI(animated: false)
+        defer {
+            coord.tearDownStage()
+            SettingsStore.demo = prev
+        }
+
+        // Demo Workspace 1 ("Code") has 2 apps: Xcode (WindowID 1, pid 9001) and Terminal (WindowID 2, pid 9002, focused).
+        #expect(coord.state.focusedWindow == WindowID(2))
+        coord.observedFocus = WindowID(2)
+        coord.trackerWindowMinimized(WindowID(2), minimized: true)
+
+        #expect(coord.observedFocus == nil)
+        #expect(coord.state.focusedWindow == WindowID(1))
+        #expect(coord.stage.workspaceSurface.taskbarView.currentContent?.focusedPID == 9001)
+        #expect(coord.stage.workspaceSurface.taskbarView.currentContent?.focusedWindow == WindowID(1))
+
+        // Demo Workspace 3 ("Research") has 3 apps: minimizing the focused window leaves 2 apps, so focus clears.
+        let research = coord.state.workspaces.sorted { $0.index < $1.index }[2]
+        coord.select(research.id)
+        let focusedInResearch = try #require(coord.state.focusedWindow)
+        coord.trackerWindowMinimized(focusedInResearch, minimized: true)
+        #expect(coord.state.focusedWindow == nil)
+        #expect(coord.stage.workspaceSurface.taskbarView.currentContent?.focusedPID == nil)
+    }
 }

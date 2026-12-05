@@ -517,9 +517,30 @@ public struct WorkspaceState: Sendable {
         return .none
     }
 
-    /// Minimized windows give up their pane while they are suspended.
-    public mutating func setMinimized(_ id: WindowID, _ minimized: Bool) {
+    /// Minimized windows give up their pane while they are suspended. When the focused window is
+    /// minimized in an active workspace and only one non-suspended app remains there, focus moves
+    /// to that app.
+    @discardableResult
+    public mutating func setMinimized(_ id: WindowID, _ minimized: Bool, now: Date = .distantPast) -> Transition {
+        guard let window = windows[id], window.isMinimized != minimized else { return .none }
+        let wasSuspended = window.isSuspended
+        let wasFocused = focusedWindow == id
         setSuspension(id, \.isMinimized, to: minimized)
+        let nowSuspended = windows[id]?.isSuspended == true
+        let changed = wasSuspended != nowSuspended
+        guard minimized, !wasSuspended, wasFocused else {
+            return Transition(layoutChanged: changed)
+        }
+        focusedWindow = nil
+        guard isActive(window.workspace), let soleTarget = soleRemainingAppFocus(in: window.workspace) else {
+            return Transition(layoutChanged: changed)
+        }
+        if now != .distantPast {
+            programmaticUntil = now.addingTimeInterval(Self.echoWindow)
+        }
+        var transition = focusWindow(soleTarget)
+        transition.layoutChanged = transition.layoutChanged || changed
+        return transition
     }
 
     /// Updates the whole app before resolving its panes, so hiding and showing use focus order.
@@ -1200,6 +1221,23 @@ public struct WorkspaceState: Sendable {
         guard let ws = workspace(id) else { return nil }
         if ws.layout == .stack, let front = ws.stack.front { return front }
         return ws.windowOrder.first { windows[$0]?.isSuspended == false }
+    }
+
+    /// When a workspace has non-suspended windows belonging to exactly one app, returns the window
+    /// of that app that should receive focus; nil when zero or multiple apps remain.
+    private func soleRemainingAppFocus(in id: WorkspaceID) -> WindowID? {
+        guard let ws = workspace(id) else { return nil }
+        var solePID: Int32?
+        for winID in ws.windowOrder {
+            guard let window = windows[winID], !window.isSuspended else { continue }
+            if let existing = solePID {
+                if existing != window.pid { return nil }
+            } else {
+                solePID = window.pid
+            }
+        }
+        guard solePID != nil else { return nil }
+        return nextFocus(in: id)
     }
 
     private mutating func insertInOrder(_ window: WindowID, in id: WorkspaceID, atFront: Bool) {

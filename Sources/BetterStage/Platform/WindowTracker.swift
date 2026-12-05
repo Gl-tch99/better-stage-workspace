@@ -28,6 +28,8 @@ protocol WindowTrackerDelegate: AnyObject {
     /// Cheap notification only; the delegate reads the frame once the window has settled.
     func trackerWindowFrameChanged(_ id: WindowID)
     func trackerWindowMinimized(_ id: WindowID, minimized: Bool)
+    /// Cheap notification only; the delegate reads the title asynchronously off the main thread.
+    func trackerWindowTitleChanged(_ id: WindowID)
     /// The app was hidden (⌘H) or shown again.
     func trackerApplication(_ pid: pid_t, hidden: Bool)
     /// The frontmost app has no manageable focused window (desktop, dialogs only, ...).
@@ -55,9 +57,12 @@ final class WindowTracker {
 
     private var apps: [pid_t: AppEntry] = [:]
     private var elements: [WindowID: AXUIElement] = [:]
+    /// Windows whose `kAXTitleChangedNotification` observer registration succeeded.
+    private var titleNotificationObserved: Set<WindowID> = []
     private var tokens: [NSObjectProtocol] = []
     private var sweepTimer: Timer?
     private var lastActivity = ContinuousClock.now
+    private var lastClosedSweep = ContinuousClock.now - .seconds(10)
     private let ownPID = ProcessInfo.processInfo.processIdentifier
 
     func start() {
@@ -100,9 +105,23 @@ final class WindowTracker {
         for entry in apps.values { removeObserver(entry) }
         apps.removeAll()
         elements.removeAll()
+        titleNotificationObserved.removeAll()
     }
 
     func element(for id: WindowID) -> AXUIElement? { elements[id] }
+
+    func observesTitleNotifications(for id: WindowID) -> Bool {
+        titleNotificationObserved.contains(id)
+    }
+
+    func registerElementForTesting(_ element: AXUIElement, id: WindowID, observesTitle: Bool = true) {
+        elements[id] = element
+        if observesTitle {
+            titleNotificationObserved.insert(id)
+        } else {
+            titleNotificationObserved.remove(id)
+        }
+    }
 
     /// Every window followed, including those on displays that are not managed.
     var windowIDs: [WindowID] { Array(elements.keys) }
@@ -130,6 +149,7 @@ final class WindowTracker {
     /// (AeroSpace sees the same, e.g. for windows closed in the background), and a dead window
     /// would keep its BSP cell.
     func collectClosedWindows() {
+        lastClosedSweep = .now
         guard !elements.isEmpty else { return }
         defer { scheduleNextSweep() }
         // Asks the window server about our windows only, on or off screen; closed ones are missing.
@@ -139,6 +159,7 @@ final class WindowTracker {
         let alive = Set(info.compactMap { $0[kCGWindowNumber as String] as? CGWindowID })
         for (id, element) in elements where !alive.contains(id.rawValue) && element.isGone {
             elements[id] = nil
+            titleNotificationObserved.remove(id)
             for entry in apps.values {
                 if let key = entry.windows.first(where: { $0.value == id })?.key { entry.windows[key] = nil }
             }
@@ -203,6 +224,7 @@ final class WindowTracker {
         removeObserver(entry)
         for id in entry.windows.values {
             elements[id] = nil
+            titleNotificationObserved.remove(id)
             delegate?.trackerWindowDestroyed(id)
         }
     }
@@ -223,8 +245,9 @@ final class WindowTracker {
         noteActivity()
         if sweepTimer == nil { scheduleNextSweep() }
         if let observer = entry.observer {
-            AXObserverAddNotification(observer, element, kAXUIElementDestroyedNotification as CFString,
-                                      Unmanaged.passUnretained(self).toOpaque())
+            let refcon = Unmanaged.passUnretained(self).toOpaque()
+            AXObserverAddNotification(observer, element, kAXUIElementDestroyedNotification as CFString, refcon)
+            observeTitleNotification(observer: observer, element: element, id: id, refcon: refcon)
         }
         return TrackedWindow(id: id, pid: entry.app.processIdentifier, bundleID: entry.app.bundleIdentifier,
                              element: element, frame: frame, isMinimized: snap.isMinimized,
@@ -254,9 +277,20 @@ final class WindowTracker {
         // Common modes: notifications keep coming while a menu or a drag tracks events.
         CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .commonModes)
         entry.observer = observer
-        // Windows registered before still need their destroyed notification.
-        for key in entry.windows.keys {
+        // Windows registered before still need their destroyed and title-changed notifications.
+        for (key, id) in entry.windows {
             AXObserverAddNotification(observer, key.element, kAXUIElementDestroyedNotification as CFString, refcon)
+            observeTitleNotification(observer: observer, element: key.element, id: id, refcon: refcon)
+        }
+    }
+
+    private func observeTitleNotification(observer: AXObserver, element: AXUIElement, id: WindowID,
+                                          refcon: UnsafeMutableRawPointer?) {
+        let error = AXObserverAddNotification(observer, element, kAXTitleChangedNotification as CFString, refcon)
+        if error == .success || error == .notificationAlreadyRegistered {
+            titleNotificationObserved.insert(id)
+        } else {
+            titleNotificationObserved.remove(id)
         }
     }
 
@@ -306,6 +340,7 @@ final class WindowTracker {
         case kAXUIElementDestroyedNotification:
             guard let id = entry.windows.removeValue(forKey: key) else { return }
             elements[id] = nil
+            titleNotificationObserved.remove(id)
             delegate?.trackerWindowDestroyed(id)
         case kAXFocusedWindowChangedNotification:
             if NSWorkspace.shared.frontmostApplication?.processIdentifier == pid { reportFocus(of: pid) }
@@ -315,6 +350,9 @@ final class WindowTracker {
         case kAXWindowMiniaturizedNotification, kAXWindowDeminiaturizedNotification:
             guard let id = entry.windows[key] else { return }
             delegate?.trackerWindowMinimized(id, minimized: notification == kAXWindowMiniaturizedNotification)
+        case kAXTitleChangedNotification:
+            guard let id = entry.windows[key] else { return }
+            delegate?.trackerWindowTitleChanged(id)
         default:
             break
         }
@@ -327,7 +365,9 @@ final class WindowTracker {
             let found = attachNow(app)
             if !found.isEmpty { delegate?.trackerDidDiscover(found, atLaunch: false) }
         }
-        collectClosedWindows()
+        if lastClosedSweep.duration(to: .now) >= .seconds(3) {
+            collectClosedWindows()
+        }
         reportFocus(of: app.processIdentifier)
     }
 

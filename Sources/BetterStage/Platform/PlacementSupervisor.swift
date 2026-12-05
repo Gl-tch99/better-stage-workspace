@@ -163,8 +163,18 @@ final class PlacementSupervisor {
         }
     }
 
+    func forget(pid: pid_t) {
+        placer.forget(pid: pid)
+    }
+
+    func readTitles(_ windows: [(id: WindowID, pid: pid_t, element: AXUIElement)],
+                    completion: @escaping @MainActor ([WindowID: String]) -> Void) {
+        placer.readTitles(windows, completion: completion)
+    }
+
     func forget(_ id: WindowID) {
         invalidate(id)
+        placer.forget(window: id)
         stale.remove(id)
         running[id] = nil
         budgets[id] = nil
