@@ -163,8 +163,9 @@ enum StageSurfaceRole {
     case floatingDock(cornerRadius: CGFloat, tint: Color? = nil)
     case toast
     case popoverPanel(cornerRadius: CGFloat)
-    case deckTab(topRadius: CGFloat, depth: Int, hovering: Bool)
+    case deckTab(cornerRadius: CGFloat, depth: Int, hovering: Bool)
     case overviewCard(cornerRadius: CGFloat, selected: Bool, accent: Color)
+    case deckFanCard(cornerRadius: CGFloat, selected: Bool, accent: Color)
     case fanLabel
 }
 
@@ -195,10 +196,12 @@ private struct StageSurfaceModifier: ViewModifier {
             roundedSurface(content, cornerRadius: 16, tint: nil)
         case .toast:
             capsuleSurface(content)
-        case .deckTab(let topRadius, let depth, let hovering):
-            deckTabSurface(content, topRadius: topRadius, depth: depth, hovering: hovering)
+        case .deckTab(let radius, let depth, let hovering):
+            deckTabSurface(content, cornerRadius: radius, depth: depth, hovering: hovering)
         case .overviewCard(let radius, let selected, let accent):
             overviewCardSurface(content, cornerRadius: radius, selected: selected, accent: accent)
+        case .deckFanCard(let radius, let selected, let accent):
+            deckFanCardSurface(content, cornerRadius: radius, selected: selected, accent: accent)
         }
     }
 
@@ -264,49 +267,38 @@ private struct StageSurfaceModifier: ViewModifier {
     }
 
     @ViewBuilder
-    private func deckTabSurface(_ content: Content, topRadius: CGFloat, depth: Int, hovering: Bool) -> some View {
-        let shape = UnevenRoundedRectangle(topLeadingRadius: topRadius, topTrailingRadius: topRadius, style: .continuous)
-        let depthDim = (!hovering && depth > 1)
-            ? Color.black.opacity(isDark ? min(0.08 * Double(depth - 1), 0.28) : min(0.05 * Double(depth - 1), 0.16))
-            : Color.clear
-        if reduceTransparency {
-            content
-                .background {
-                    shape.fill(opaqueSurfaceColor)
-                    shape.fill(depthDim)
+    private func deckTabSurface(_ content: Content, cornerRadius: CGFloat, depth: Int, hovering: Bool) -> some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        let recession = hovering ? 0 : min(Double(depth - 1), 4)
+        let shade = Color.black.opacity(recession * (isDark ? 0.055 : 0.035))
+        let glassFace = appearance.style == .glass && !reduceTransparency
+        content.background {
+            Group {
+                if reduceTransparency {
+                    shape.fill(opaqueSurfaceColor).overlay { shape.fill(shade) }
+                } else if glassFace {
+                    Color.clear.glassEffect(.regular.tint(shade), in: shape)
+                } else {
+                    ZStack {
+                        ClassicBackdropView(material: .popover, cornerRadius: 0, appearance: appearance.nsAppearance)
+                            .clipShape(shape)
+                        shape.fill(classicBackingColor)
+                        shape.fill(shade)
+                    }
                 }
-                .overlay {
-                    shape.strokeBorder(
-                        isDark ? Color.white.opacity(hovering ? 0.36 : 0.22) : Color.black.opacity(hovering ? 0.30 : 0.18),
-                        lineWidth: increaseContrast ? 1.25 : 0.75
-                    )
+            }
+            .overlay {
+                if hovering { shape.fill(Color.primary.opacity(0.035)) }
+                if increaseContrast || !glassFace {
+                    shape.strokeBorder(opaqueBorderColor.opacity(increaseContrast ? 1 : 0.5),
+                                       lineWidth: increaseContrast ? 1.5 : 0.5)
                 }
-                .shadow(color: .black.opacity(isDark ? 0.30 : 0.14), radius: 4, y: -1)
-        } else if appearance.style == .glass {
-            content
-                .glassEffect(.regular, in: shape)
-                .background { shape.fill(depthDim) }
-                .overlay {
-                    shape.strokeBorder(
-                        isDark ? Color.white.opacity(hovering ? 0.30 : 0.15) : Color.black.opacity(hovering ? 0.22 : 0.11),
-                        lineWidth: increaseContrast ? 1.0 : 0.75
-                    )
+                if !glassFace {
+                    shape.inset(by: 0.5).strokeBorder(classicInnerHighlightColor, lineWidth: 0.5)
                 }
-        } else {
-            content
-                .background {
-                    ClassicBackdropView(material: .popover, cornerRadius: 0, appearance: appearance.nsAppearance)
-                        .clipShape(shape)
-                    shape.fill(classicBackingColor)
-                    shape.fill(depthDim)
-                }
-                .overlay {
-                    shape.strokeBorder(
-                        isDark ? Color.white.opacity(hovering ? 0.28 : 0.16) : Color.black.opacity(hovering ? 0.24 : 0.13),
-                        lineWidth: increaseContrast ? 1.0 : 0.75
-                    )
-                }
-                .shadow(color: .black.opacity(isDark ? 0.28 : 0.14), radius: 4, y: -1)
+            }
+            // Only the surface casts a shadow onto the card behind it.
+            .shadow(color: .black.opacity(isDark ? 0.38 : 0.22), radius: depth == 1 ? 4 : 3, y: -2)
         }
     }
 
@@ -352,6 +344,49 @@ private struct StageSurfaceModifier: ViewModifier {
         }
     }
 
+    @ViewBuilder
+    private func deckFanCardSurface(_ content: Content, cornerRadius: CGFloat, selected: Bool, accent: Color) -> some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        let border = selected
+            ? accent
+            : (isDark ? Color.white.opacity(increaseContrast ? 0.32 : 0.18) : Color.black.opacity(increaseContrast ? 0.26 : 0.14))
+        let lineWidth: CGFloat = selected ? 2 : (increaseContrast ? 1 : 0.75)
+
+        if reduceTransparency {
+            content
+                .background {
+                    shape.fill(isDark ? Color(white: selected ? 0.21 : 0.15) : Color.white.opacity(selected ? 0.98 : 0.93))
+                    if selected {
+                        shape.fill(LinearGradient(colors: [accent.opacity(isDark ? 0.22 : 0.15), accent.opacity(0.05)],
+                                                  startPoint: .top, endPoint: .bottom))
+                    }
+                }
+                .overlay { shape.strokeBorder(border, lineWidth: lineWidth) }
+                .shadow(color: selected ? accent.opacity(isDark ? 0.45 : 0.28) : .black.opacity(isDark ? 0.45 : 0.16),
+                        radius: selected ? 24 : 14, y: selected ? 4 : 8)
+        } else if appearance.style == .glass {
+            content
+                .glassEffect(selected ? .regular.tint(accent.opacity(0.18)) : .regular, in: .rect(cornerRadius: cornerRadius))
+                .overlay { shape.strokeBorder(border, lineWidth: lineWidth) }
+                .shadow(color: selected ? accent.opacity(isDark ? 0.45 : 0.28) : .black.opacity(isDark ? 0.36 : 0.14),
+                        radius: selected ? 24 : 14, y: selected ? 4 : 8)
+        } else {
+            content
+                .background {
+                    shape.fill(isDark ? Color(white: 0.16).opacity(selected ? 0.92 : 0.78)
+                                      : Color.white.opacity(selected ? 0.95 : 0.86))
+                    if selected {
+                        shape.fill(LinearGradient(colors: [accent.opacity(isDark ? 0.22 : 0.16), accent.opacity(isDark ? 0.06 : 0.04)],
+                                                  startPoint: .top, endPoint: .bottom))
+                    }
+                }
+                .overlay { shape.inset(by: 0.75).strokeBorder(classicInnerHighlightColor, lineWidth: 0.75) }
+                .overlay { shape.strokeBorder(border, lineWidth: lineWidth) }
+                .shadow(color: selected ? accent.opacity(isDark ? 0.48 : 0.30) : .black.opacity(isDark ? 0.45 : 0.16),
+                        radius: selected ? 26 : 14, y: selected ? 2 : 8)
+        }
+    }
+
     private var opaqueSurfaceColor: Color {
         isDark ? Color(white: 0.13) : Color(white: 0.96)
     }
@@ -372,5 +407,92 @@ private struct StageSurfaceModifier: ViewModifier {
 
     private var classicInnerHighlightColor: Color {
         isDark ? Color.white.opacity(0.08) : Color.white.opacity(0.55)
+    }
+}
+
+/// Shared color & stroke tokens for `DeckBandView` so deck card edges match `StageAppearance`
+/// without allocating per-card backdrop layers.
+struct DeckSurfaceTokens {
+    let isDark: Bool
+    let reduceTransparency: Bool
+    let increaseContrast: Bool
+    let isGlass: Bool
+
+    func depthShade(depth: Int, hovering: Bool) -> Color {
+        let recession = hovering ? 0 : min(Double(depth), 4)
+        return Color.black.opacity(recession * (isDark ? 0.065 : 0.038))
+    }
+
+    func hoverTint(accent: Color) -> Color {
+        accent.opacity(isDark ? 0.11 : 0.08)
+    }
+
+    var borderColor: Color {
+        if reduceTransparency || increaseContrast {
+            return isDark ? Color.white.opacity(increaseContrast ? 0.38 : 0.24)
+                          : Color.black.opacity(increaseContrast ? 0.32 : 0.20)
+        }
+        if isGlass {
+            return isDark ? Color.white.opacity(0.18) : Color.black.opacity(0.12)
+        }
+        return isDark ? Color.white.opacity(0.18) : Color.black.opacity(0.14)
+    }
+
+    var borderWidth: CGFloat {
+        increaseContrast ? 1.25 : 0.5
+    }
+
+    var innerHighlightColor: Color {
+        if reduceTransparency || isGlass {
+            return isDark ? Color.white.opacity(0.08) : Color.white.opacity(0.40)
+        }
+        return isDark ? Color.white.opacity(0.09) : Color.white.opacity(0.55)
+    }
+
+    var stepShadowColor: Color {
+        Color.black.opacity(isDark ? 0.36 : 0.18)
+    }
+
+    var bandShadowColor: Color {
+        Color.black.opacity(isDark ? 0.36 : 0.18)
+    }
+
+    var overflowFill: Color {
+        isDark ? Color.white.opacity(0.04) : Color.black.opacity(0.035)
+    }
+}
+
+/// Single unified backdrop shared across the entire `DeckBand` silhouette, eliminating per-card
+/// `NSVisualEffectView` / `.glassEffect` stacking and compositor seams.
+struct DeckBandBackdrop<Outline: Shape>: View {
+    let outline: Outline
+    @Environment(StageAppearance.self) private var appearance
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceTransparency) private var envReduceTransparency
+    @Environment(\.colorSchemeContrast) private var envContrast
+
+    private var isDark: Bool { colorScheme == .dark }
+    private var reduceTransparency: Bool { appearance.reduceTransparency || envReduceTransparency }
+    private var increaseContrast: Bool { appearance.increaseContrast || envContrast == .increased }
+
+    var body: some View {
+        Group {
+            if reduceTransparency {
+                outline.fill(isDark ? Color(white: 0.13) : Color(white: 0.96))
+            } else if appearance.style == .glass {
+                Color.clear
+                    .glassEffect(.regular, in: .rect(cornerRadius: DeckBandOutline.radius))
+                    .clipShape(outline)
+            } else {
+                ZStack {
+                    ClassicBackdropView(material: .popover, cornerRadius: 0, appearance: appearance.nsAppearance)
+                    outline.fill(
+                        isDark ? Color(white: 0.11).opacity(increaseContrast ? 0.74 : 0.48)
+                               : Color(white: 0.98).opacity(increaseContrast ? 0.74 : 0.52)
+                    )
+                }
+                .clipShape(outline)
+            }
+        }
     }
 }

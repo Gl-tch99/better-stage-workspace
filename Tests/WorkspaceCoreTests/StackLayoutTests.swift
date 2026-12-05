@@ -27,7 +27,9 @@ private func stacked(_ count: UInt32) throws -> WorkspaceState {
 /// The front card's frame with `behind` cards peeking out above it.
 private func front(_ state: WorkspaceState, behind: Int) -> CGRect {
     guard behind > 0 else { return area }
-    let top = area.minY + CGFloat(behind) * WindowStack.peekHeight + CGFloat(state.layout.innerGap)
+    let visible = min(behind, WindowStack.maxVisiblePeeking)
+    let extra: CGFloat = behind > WindowStack.maxVisiblePeeking ? WindowStack.overflowHeight : 0
+    let top = area.minY + CGFloat(visible) * WindowStack.peekHeight + extra + CGFloat(state.layout.innerGap)
     return CGRect(x: area.minX, y: top, width: area.width, height: area.maxY - top)
 }
 

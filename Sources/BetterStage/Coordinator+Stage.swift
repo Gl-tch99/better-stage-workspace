@@ -115,11 +115,13 @@ extension Coordinator {
             guard let self else { return }
             self.commit(self.state.bringToFront(id))
         }
+        ui.deckBand.model.onOpenFan = { [weak self] in self?.openFan() }
 
         ui.fan.onPick = { [weak self] index in
             guard let self else { return }
             if index == self.stage.fan.fan.selected { self.commitFan() } else { self.stage.fan.select(index) }
         }
+        ui.fan.onCancel = { [weak self] in self?.cancelFan() }
 
         ui.splitHandle.onDrag = { [weak self] split, point in self?.dragSplit(split, to: point) }
         ui.splitHandle.onDragEnded = { [weak self] in self?.splitDragEnded() }
@@ -241,13 +243,17 @@ extension Coordinator {
         }
 
         // The edges of the cards behind a deck's front window, in the band above it.
-        if let active, let band = state.deckBand(of: active) {
-            let cards = state.deck(of: active).dropFirst().compactMap { id -> DeckBandCard? in
+        if let active, let ws = state.workspace(active), let band = state.deckBand(of: active) {
+            let allPeeking = Array(state.deck(of: active).dropFirst())
+            let visibleCards = allPeeking.prefix(WindowStack.maxVisiblePeeking).compactMap { id -> DeckBandCard? in
                 guard let window = state.windows[id] else { return nil }
                 return DeckBandCard(id: id, icon: icon(for: window.pid), app: appName(for: window.pid), title: title(of: id))
             }
+            let overflow = max(0, allPeeking.count - WindowStack.maxVisiblePeeking)
             if ui.deckBand.model.fanOnHold != state.stage.fanDeckOnHold { ui.deckBand.model.fanOnHold = state.stage.fanDeckOnHold }
-            ui.deckBand.show(cards, at: band, above: ui.demoDesktop.map { (StageLevel.demoDesktop, $0.windowNumber) })
+            ui.deckBand.show(visibleCards, allPeekingIDs: allPeeking, overflowCount: overflow, accent: ws.color,
+                             at: band, above: ui.demoDesktop.map { (StageLevel.demoDesktop, $0.windowNumber) },
+                             workspace: active, animated: animated)
         } else {
             ui.deckBand.hide()
         }
@@ -328,10 +334,10 @@ extension Coordinator {
         var shades: [WindowID: Float] = [:]
         let deck = state.deck(of: ws.id)
         if let front = deck.first, let frame = frames[front] {
-            let behind = onScreen ? [] : Array(deck.dropFirst())
+            let behind = onScreen ? [] : Array(deck.dropFirst().prefix(WindowStack.maxVisiblePeeking))
             if let band = state.deckBand(of: ws.id) {
                 for (offset, id) in behind.enumerated() {
-                    let inset = CGFloat(min(offset + 1, 8)) * 14
+                    let inset = CGFloat(min(offset + 1, 4)) * min(12, band.width * 0.023)
                     let y = band.maxY - CGFloat(offset + 1) * WindowStack.peekHeight
                     frames[id] = CGRect(x: band.minX + inset, y: y, width: band.width - 2 * inset, height: frame.maxY - y)
                     shades[id] = min(0.18 + 0.06 * Float(offset), 0.42)
@@ -447,7 +453,9 @@ extension Coordinator {
             return FanModel.Card(id: id, app: appName(for: window.pid), title: title(of: id), pid: window.pid)
         }
         // The cards fan out from where the front window is, below the band.
-        stage.fan.open(cards, heldByKeys: heldByKeys, screen: screen, area: state.placedFrame(of: deck[0]) ?? area, icon: { [weak self] in self?.icon(for: $0) })
+        let accent = state.workspace(active)?.color ?? StageColor.palette[0]
+        stage.fan.open(cards, heldByKeys: heldByKeys, screen: screen, area: state.placedFrame(of: deck[0]) ?? area,
+                       accent: accent, icon: { [weak self] in self?.icon(for: $0) })
         registerHotkeys()
     }
 

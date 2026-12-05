@@ -7,8 +7,9 @@ import Foundation
 ///
 /// All methods are pure state transitions. The platform layer reads `isVisible(_:)` and
 /// `placedFrame(of:)` to show or park windows and acts on the returned `Transition` for focus changes.
-/// Each workspace gives an ordinary app one pane per running process. Its most recently selected
-/// eligible window represents the app; explicit floating windows stay independent.
+/// In BSP (`tiles`) layout every eligible window gets its own tiled cell, including multiple
+/// windows of the same process. In deck (`stack`) and free (`float`) layouts each workspace gives
+/// an ordinary app one pane per running process; explicit floating windows always stay independent.
 public struct WorkspaceState: Sendable {
     /// How long focus notifications that contradict our own action are treated as echoes.
     public static let echoWindow: TimeInterval = 0.6
@@ -528,7 +529,19 @@ public struct WorkspaceState: Sendable {
             guard !members.isEmpty else { continue }
             let previous = representative(for: pid, in: ws)
             for id in members { windows[id]?.isAppHidden = hidden }
-            updatePane(for: pid, in: ws.id, replacing: previous)
+            if hidden {
+                for id in members { _ = removeFromTree(id, in: ws.id) }
+            } else if ws.layout == .bsp {
+                var splitTarget = focusedInTree?.workspace == ws.id
+                    ? focusedInTree?.window
+                    : self.workspace(ws.id)?.windowOrder.first { self.workspace(ws.id)?.tree.contains($0) == true }
+                for id in members {
+                    guard let win = windows[id], !win.isFloating, !win.isSuspended else { continue }
+                    insertIntoTree(id, in: ws.id, nextTo: splitTarget)
+                    splitTarget = id
+                }
+            }
+            updateAppPane(for: pid, in: ws.id, replacing: previous)
         }
     }
 
@@ -541,7 +554,15 @@ public struct WorkspaceState: Sendable {
         guard let window = windows[id], window[keyPath: flag] != value, let ws = workspace(window.workspace) else { return }
         let previous = representative(for: window.pid, in: ws)
         windows[id]?[keyPath: flag] = value
-        updatePane(for: window.pid, in: ws.id, replacing: previous)
+        if windows[id]?.isSuspended == true {
+            _ = removeFromTree(id, in: ws.id)
+        } else if ws.layout == .bsp, windows[id]?.isFloating == false {
+            let splitTarget = focusedInTree?.workspace == ws.id
+                ? focusedInTree?.window
+                : ws.windowOrder.first(where: { $0 != id && ws.tree.contains($0) })
+            insertIntoTree(id, in: ws.id, nextTo: splitTarget)
+        }
+        updateAppPane(for: window.pid, in: ws.id, replacing: previous)
     }
 
     /// Records a user move/resize of a visible window. Returns the corrected frame when the window
@@ -554,7 +575,7 @@ public struct WorkspaceState: Sendable {
         let accepted = constrain
             ? FrameMath.fit(frame, visible: info.visibleFrame, available: available, previous: window.frame)
             : frame
-        if window.isFloating {
+        if window.isFloating || ws.layout == .bsp {
             windows[id]?.frame = accepted
             windows[id]?.hasFloatFrame = true
         } else {
@@ -593,10 +614,16 @@ public struct WorkspaceState: Sendable {
               let ws = workspace(window.workspace), ws.layout.isTiling else { return .none }
         if window.isFloating {
             let previous = representative(for: window.pid, in: ws)
-            inheritFreeFrame(of: window, in: ws)
+            if ws.layout != .bsp { inheritFreeFrame(of: window, in: ws) }
             windows[id]?.isFloating = false
             insertInOrder(id, in: ws.id, atFront: true)
-            updatePane(for: window.pid, in: ws.id, replacing: previous)
+            if ws.layout == .bsp {
+                let splitTarget = focusedInTree?.workspace == ws.id
+                    ? focusedInTree?.window
+                    : ws.windowOrder.first(where: { $0 != id && ws.tree.contains($0) })
+                insertIntoTree(id, in: ws.id, nextTo: splitTarget)
+            }
+            updateAppPane(for: window.pid, in: ws.id, replacing: previous)
             reveal(id)
         } else {
             guard let cell = tiledFrames(in: ws.id)[id], let area = area(of: ws.id) else { return .none }
@@ -622,11 +649,14 @@ public struct WorkspaceState: Sendable {
 
     private mutating func float(_ id: WindowID, centeredOn cell: CGRect, size: CGSize, in area: CGRect) {
         guard let window = windows[id] else { return }
+        let ws = workspace(window.workspace)
+        let previous = ws.flatMap { representative(for: window.pid, in: $0) }
         windows[id]?.isFloating = true
         windows[id]?.hasFloatFrame = true
         windows[id]?.frame = FrameMath.clamp(CGRect(x: cell.midX - size.width / 2, y: cell.midY - size.height / 2,
                                                     width: size.width, height: size.height), to: area)
-        updatePane(for: window.pid, in: window.workspace, replacing: id)
+        _ = removeFromTree(id, in: window.workspace)
+        updateAppPane(for: window.pid, in: window.workspace, replacing: previous)
     }
 
     /// Moves keyboard focus to the nearest window in a direction, in any layout. In stack layout
@@ -816,10 +846,11 @@ public struct WorkspaceState: Sendable {
         return self.workspace(workspace)?.tree != before
     }
 
-    /// Applies a saved layout, keeping one slot per ordinary app in each tiling structure.
+    /// Applies a saved layout, keeping every eligible window in `tree` and one slot per ordinary app in `stack`.
     public mutating func restoreLayout(of id: WorkspaceID, mode: LayoutMode, tree: BSPTree,
                                        stack: WindowStack = WindowStack()) {
         guard let ws = workspace(id) else { return }
+        let eligibleSet = Set(eligibleTilingWindows(in: ws))
         var representatives = Dictionary(uniqueKeysWithValues: paneWindows(in: ws).compactMap { winID in
             windows[winID].map { ($0.pid, winID) }
         })
@@ -847,12 +878,11 @@ public struct WorkspaceState: Sendable {
                 }
             }
         }
-        var treeSlots = savedSlots(tree.windows, in: id, representatives: representatives)
         var stackSlots = savedSlots(stack.windows, in: id, representatives: representatives)
         modify(id) {
             $0.layout = mode
             $0.tree = tree
-            $0.tree.remapWindows { treeSlots.removeValue(forKey: $0) }
+            $0.tree.prune(keeping: eligibleSet)
             $0.stack = stack
             $0.stack.remapWindows { stackSlots.removeValue(forKey: $0) }
         }
@@ -970,19 +1000,32 @@ public struct WorkspaceState: Sendable {
     private mutating func joinPane(_ id: WindowID, in workspace: WorkspaceID, atFront: Bool, seedFreeFrame: Bool = true) {
         guard let window = windows[id], let ws = self.workspace(workspace) else { return }
         let previous = representative(for: window.pid, in: ws)
-        let joinedSibling = !window.isFloating && inheritFreeFrame(of: window, in: ws)
-        // A new or moved ordinary sibling waits for selection when the process already has a pane.
-        insertInOrder(id, in: workspace, atFront: atFront && !joinedSibling)
-        updatePane(for: window.pid, in: workspace, replacing: previous, seedFreeFrame: seedFreeFrame)
+        if ws.layout == .bsp {
+            let splitTarget = focusedInTree?.workspace == workspace
+                ? focusedInTree?.window
+                : ws.windowOrder.first(where: { $0 != id && ws.tree.contains($0) })
+            insertInOrder(id, in: workspace, atFront: atFront)
+            if !window.isFloating && !window.isSuspended {
+                insertIntoTree(id, in: workspace, nextTo: splitTarget)
+            }
+            updateAppPane(for: window.pid, in: workspace, replacing: previous, seedFreeFrame: false)
+        } else {
+            let joinedSibling = !window.isFloating && inheritFreeFrame(of: window, in: ws)
+            // A new or moved ordinary sibling waits for selection when the process already has a pane.
+            insertInOrder(id, in: workspace, atFront: atFront && !joinedSibling)
+            updateAppPane(for: window.pid, in: workspace, replacing: previous, seedFreeFrame: seedFreeFrame)
+        }
     }
 
-    /// Removes membership before assigning the app's existing pane to its next eligible sibling.
+    /// Removes membership before updating the BSP tree and reassigning any per-app pane.
     @discardableResult
     private mutating func detach(_ window: ManagedWindow) -> Bool {
         guard let ws = workspace(window.workspace) else { return false }
         let previous = representative(for: window.pid, in: ws)
         removeFromOrder(window.id, in: ws.id)
-        return updatePane(for: window.pid, in: ws.id, replacing: previous)
+        let treeChanged = removeFromTree(window.id, in: ws.id)
+        let appChanged = updateAppPane(for: window.pid, in: ws.id, replacing: previous)
+        return ws.layout == .bsp ? treeChanged : appChanged
     }
 
     /// Keeps the ordinary pane's free frame when a sibling joins it. Floating exceptions have
@@ -1034,6 +1077,13 @@ public struct WorkspaceState: Sendable {
         }
     }
 
+    private func eligibleTilingWindows(in ws: Workspace) -> [WindowID] {
+        ws.windowOrder.filter { id in
+            guard let window = windows[id] else { return false }
+            return !window.isFloating && !window.isSuspended
+        }
+    }
+
     private func paneWindows(in ws: Workspace) -> [WindowID] {
         var seen: Set<Int32> = []
         return ws.windowOrder.filter { id in
@@ -1042,25 +1092,36 @@ public struct WorkspaceState: Sendable {
         }
     }
 
-    /// Updates both saved tiling structures so changing layouts keeps the app's old slots.
+    private mutating func insertIntoTree(_ id: WindowID, in workspace: WorkspaceID, nextTo target: WindowID?) {
+        let area = self.area(of: workspace) ?? Self.fallbackArea
+        let gap = CGFloat(layout.innerGap)
+        modify(workspace) { $0.tree.insert(id, splitting: target, in: area, gap: gap) }
+    }
+
     @discardableResult
-    private mutating func updatePane(for pid: Int32, in workspace: WorkspaceID, replacing previous: WindowID?,
-                                     seedFreeFrame: Bool = true) -> Bool {
+    private mutating func removeFromTree(_ id: WindowID, in workspace: WorkspaceID) -> Bool {
+        guard self.workspace(workspace)?.tree.contains(id) == true else { return false }
+        modify(workspace) { $0.tree.remove(id) }
+        return true
+    }
+
+    /// Updates per-PID stack/free panes without altering `tree` (where every window tiles independently).
+    @discardableResult
+    private mutating func updateAppPane(for pid: Int32, in workspace: WorkspaceID, replacing previous: WindowID?,
+                                        seedFreeFrame: Bool = true) -> Bool {
         guard let ws = self.workspace(workspace) else { return false }
         let next = representative(for: pid, in: ws)
         guard next != previous else { return false }
         if let previous {
             modify(workspace) {
                 if let next {
-                    $0.tree.replace(previous, with: next)
                     $0.stack.replace(previous, with: next)
                 } else {
-                    $0.tree.remove(previous)
                     $0.stack.remove(previous)
                 }
             }
-        } else if let next, ws.layout.isTiling {
-            insertTiled(next, in: ws.id, nextTo: ws.windowOrder.first(where: ws.tiles))
+        } else if let next, ws.layout == .stack {
+            modify(workspace) { $0.stack.insert(next) }
         }
         if seedFreeFrame, ws.layout == .float, let next, let window = windows[next], !window.hasFloatFrame {
             setFreeFrame(window.frame, for: pid, in: ws)
@@ -1099,7 +1160,8 @@ public struct WorkspaceState: Sendable {
     /// they go on top in that order, the first one in front.
     private mutating func rebuildTiling(of id: WorkspaceID, order: [WindowID: CGRect] = [:]) {
         guard let ws = workspace(id), ws.layout.isTiling else { return }
-        var missing = paneWindows(in: ws).filter { !ws.tiles($0) }.sorted { a, b in
+        let candidates = ws.layout == .bsp ? eligibleTilingWindows(in: ws) : paneWindows(in: ws)
+        var missing = candidates.filter { !ws.tiles($0) }.sorted { a, b in
             let fa = order[a] ?? windows[a]?.frame ?? .zero, fb = order[b] ?? windows[b]?.frame ?? .zero
             return (fa.minX, fa.minY, a.rawValue) < (fb.minX, fb.minY, b.rawValue)
         }
@@ -1118,9 +1180,9 @@ public struct WorkspaceState: Sendable {
         focusedWindow = window.id
         focusedDisplay = display
         insertInOrder(window.id, in: ws.id, atFront: true)
-        let replaced = updatePane(for: window.pid, in: ws.id, replacing: previous)
+        let replaced = updateAppPane(for: window.pid, in: ws.id, replacing: previous)
         let revealed = reveal(window.id)
-        return replaced || revealed
+        return (ws.layout != .bsp && replaced) || revealed
     }
 
     /// Brings the representative's card to the front of a deck.

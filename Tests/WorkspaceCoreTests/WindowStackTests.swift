@@ -35,7 +35,15 @@ struct WindowStackTests {
     @Test func noCardIsLeftOutOfTheBand() {
         let stack = deck(6)
         #expect(stack.peeking == [w(5), w(4), w(3), w(2), w(1)])
-        #expect(stack.band(in: area)?.height == 5 * WindowStack.peekHeight)
+        #expect(stack.visiblePeeking == [w(5), w(4), w(3), w(2)])
+        #expect(stack.overflowCount == 1)
+        #expect(stack.band(in: area)?.height == CGFloat(WindowStack.maxVisiblePeeking) * WindowStack.peekHeight + WindowStack.overflowHeight)
+
+        let large = deck(12)
+        #expect(large.peeking.count == 11)
+        #expect(large.visiblePeeking.count == WindowStack.maxVisiblePeeking)
+        #expect(large.overflowCount == 7)
+        #expect(large.band(in: area)?.height == 144)
     }
 
     @Test func flippingTurnsTheDeckRound() {

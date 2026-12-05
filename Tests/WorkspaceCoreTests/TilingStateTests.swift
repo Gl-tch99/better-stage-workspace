@@ -46,27 +46,33 @@ struct TilingTests {
         #expect(state.windows[w(1)]?.frame == CGRect(x: 400, y: 100, width: 600, height: 400))
     }
 
-    @Test func selectingASiblingKeepsTheResizedSplit() throws {
+    @Test func sameAppWindowsAutoTileIntoSeparateCellsInBSP() throws {
         var state = try tiledPair()
         _ = state.perform(.resize(.grow), now: Fixtures.t0)
-        let appCell = try #require(state.placedFrame(of: w(1)))
-        let otherCell = try #require(state.placedFrame(of: w(2)))
-        #expect(appCell != leftHalf)
-        _ = state.assignNewWindow(window(3, pid: 101), now: Fixtures.t0)
+        let firstCell = try #require(state.placedFrame(of: w(1)))
+        // Opening a second window of pid 101 splits the focused cell instead of replacing w(1).
+        let added = state.assignNewWindow(window(3, pid: 101), now: Fixtures.t0)
+        #expect(added.layoutChanged)
         _ = state.noteFocus(w(3), now: Fixtures.t0)
-        #expect(!state.isVisible(w(1)))
+        #expect(state.isVisible(w(1)))
+        #expect(state.isVisible(w(2)))
         #expect(state.isVisible(w(3)))
-        #expect(state.placedFrame(of: w(3)) == appCell)
-        #expect(state.placedFrame(of: w(2)) == otherCell)
+        #expect(state.isTiled(w(1)) && state.isTiled(w(2)) && state.isTiled(w(3)))
+        let f1 = try #require(state.placedFrame(of: w(1)))
+        let f2 = try #require(state.placedFrame(of: w(2)))
+        let f3 = try #require(state.placedFrame(of: w(3)))
+        #expect(f1 == firstCell)
+        #expect(!f1.intersects(f2) && !f1.intersects(f3) && !f2.intersects(f3))
 
+        // Focusing w(1) or w(3) keeps both tiled and visible without unnecessary reflow.
         let selection = state.focusWindow(w(1))
         #expect(selection.focusWindow == w(1))
-        #expect(selection.layoutChanged)
+        #expect(!selection.layoutChanged)
         #expect(state.focusedWindow == w(1))
-        #expect(state.isVisible(w(1)) && state.isVisible(w(2)))
-        #expect(!state.isVisible(w(3)))
-        #expect(state.placedFrame(of: w(1)) == appCell)
-        #expect(state.placedFrame(of: w(2)) == otherCell)
+        #expect(state.isVisible(w(1)) && state.isVisible(w(2)) && state.isVisible(w(3)))
+        #expect(state.placedFrame(of: w(1)) == f1)
+        #expect(state.placedFrame(of: w(2)) == f2)
+        #expect(state.placedFrame(of: w(3)) == f3)
         #expect(Set(state.windows.keys) == [w(1), w(2), w(3)])
     }
 
@@ -77,17 +83,72 @@ struct TilingTests {
         #expect(state.focusedWindow == w(1))
     }
 
-    @Test func closingTheActiveSiblingRestoresTheOtherWindowInTheSameCell() throws {
+    @Test func closingOneSameAppWindowGivesItsCellBackToRemainingTiledWindows() throws {
         var state = try tiledPair()
         _ = state.assignNewWindow(window(3, pid: 101), now: Fixtures.t0)
         _ = state.noteFocus(w(3), now: Fixtures.t0)
-        #expect(state.placedFrame(of: w(3)) == leftHalf)
+        #expect(state.isVisible(w(1)) && state.isVisible(w(2)) && state.isVisible(w(3)))
 
         _ = state.removeWindow(w(3), now: Fixtures.t0)
         #expect(state.windows[w(3)] == nil)
         #expect(state.isVisible(w(1)) && state.isVisible(w(2)))
         #expect(state.placedFrame(of: w(1)) == leftHalf)
         #expect(state.placedFrame(of: w(2)) == rightHalf)
+    }
+
+    @Test func multipleWindowsOfTheSameAppAutoTileOnOpenAdoptSwitchFloatHideAndMove() throws {
+        // 1. Opening 3 windows of the same app (pid 500) in BSP tiles all 3 cleanly.
+        var state = try Fixtures.threeWorkspaces(displays: tilingDisplays)
+        _ = state.noteFocusedDisplay(1)
+        let ws1 = state.id("代码")
+        let ws2 = state.workspaces[1].id
+        for id in [UInt32(1), 2, 3] {
+            let transition = state.assignNewWindow(window(id, pid: 500), now: Fixtures.t0)
+            #expect(transition.layoutChanged)
+            _ = state.noteFocus(w(id), now: Fixtures.t0)
+        }
+        let frames = [w(1), w(2), w(3)].compactMap { state.placedFrame(of: $0) }
+        #expect(frames.count == 3)
+        #expect(state.isVisible(w(1)) && state.isVisible(w(2)) && state.isVisible(w(3)))
+        #expect(!frames[0].intersects(frames[1]) && !frames[1].intersects(frames[2]) && !frames[0].intersects(frames[2]))
+
+        // 2. Float one window of the pair/trio: only that window floats; siblings stay tiled; toggling back re-tiles.
+        _ = state.focusWindow(w(2))
+        _ = state.perform(.toggleFloat, now: Fixtures.t0)
+        #expect(state.windows[w(2)]?.isFloating == true)
+        #expect(state.isTiled(w(1)) && !state.isTiled(w(2)) && state.isTiled(w(3)))
+        _ = state.perform(.toggleFloat, now: Fixtures.t0)
+        #expect(state.windows[w(2)]?.isFloating == false)
+        #expect(state.isTiled(w(1)) && state.isTiled(w(2)) && state.isTiled(w(3)))
+
+        // 3. Switch BSP -> Stack (1 card for pid 500) -> BSP (all 3 tiled again).
+        _ = state.perform(.setLayout(.stack), now: Fixtures.t0)
+        #expect(state.deck(of: ws1).count == 1)
+        _ = state.perform(.setLayout(.bsp), now: Fixtures.t0)
+        #expect(state.workspace(ws1)?.tree.windows.count == 3)
+        #expect(state.isVisible(w(1)) && state.isVisible(w(2)) && state.isVisible(w(3)))
+
+        // 4. App hide / unhide removes and re-tiles all 3 windows of pid 500.
+        state.setAppHidden(pid: 500, true)
+        #expect(state.workspace(ws1)?.tree.windows.isEmpty == true)
+        state.setAppHidden(pid: 500, false)
+        #expect(state.workspace(ws1)?.tree.windows.count == 3)
+
+        // 5. Move one window to ws2 and open another same-app window there: both auto-tile in ws2.
+        _ = state.moveWindow(w(3), to: ws2, now: Fixtures.t0)
+        _ = state.switchTo(ws2, now: Fixtures.t0)
+        _ = state.assignNewWindow(window(4, pid: 500), now: Fixtures.t0)
+        #expect(state.isVisible(w(3)) && state.isVisible(w(4)))
+        #expect(state.placedFrame(of: w(3)) != state.placedFrame(of: w(4)))
+
+        // 6. Startup adoption of multiple existing windows of the same PID in BSP auto-tiles all of them.
+        var adopted = try Fixtures.threeWorkspaces(displays: tilingDisplays)
+        adopted.adoptExistingWindow(window(10, pid: 777), workspaceHint: adopted.id("代码"))
+        adopted.adoptExistingWindow(window(11, pid: 777), workspaceHint: adopted.id("代码"))
+        #expect(adopted.isTiled(w(10)) && adopted.isTiled(w(11)))
+        #expect(adopted.isVisible(w(10)) && adopted.isVisible(w(11)))
+        #expect(adopted.placedFrame(of: w(10)) == leftHalf)
+        #expect(adopted.placedFrame(of: w(11)) == rightHalf)
     }
 
     @Test func floatRulesAndFixedSizeWindowsFloatAboveTheTree() throws {
@@ -562,24 +623,26 @@ struct SuspendedWindowTests {
         return state
     }
 
-    @Test func minimizingTheActiveSiblingKeepsTheAppSlotAndRestoringAllowsSelection() throws {
+    @Test func minimizingOneSameAppWindowLeavesSiblingTiledAndRestoringReTilesBoth() throws {
         var state = try tiledPair()
         _ = state.assignNewWindow(window(3, pid: 101), now: Fixtures.t0)
         _ = state.noteFocus(w(3), now: Fixtures.t0)
-        #expect(!state.isVisible(w(1)))
+        #expect(state.isVisible(w(1)) && state.isVisible(w(2)) && state.isVisible(w(3)))
 
         state.setMinimized(w(3), true)
-        #expect(state.isVisible(w(1)))
+        #expect(state.isVisible(w(1)) && state.isVisible(w(2)))
         #expect(!state.isVisible(w(3)))
         #expect(state.placedFrame(of: w(1)) == leftHalf)
         #expect(state.placedFrame(of: w(2)) == rightHalf)
 
         state.setMinimized(w(3), false)
-        #expect([w(1), w(3)].filter { state.isVisible($0) }.count == 1)
+        #expect(state.isVisible(w(1)) && state.isVisible(w(2)) && state.isVisible(w(3)))
         #expect(state.focusWindow(w(3)).focusWindow == w(3))
-        #expect(!state.isVisible(w(1)) && state.isVisible(w(3)))
-        #expect(state.placedFrame(of: w(3)) == leftHalf)
-        #expect(state.placedFrame(of: w(2)) == rightHalf)
+        let f1 = try #require(state.placedFrame(of: w(1)))
+        let f2 = try #require(state.placedFrame(of: w(2)))
+        let f3 = try #require(state.placedFrame(of: w(3)))
+        #expect(f1 == leftHalf)
+        #expect(!f1.intersects(f2) && !f1.intersects(f3) && !f2.intersects(f3))
     }
 
     @Test func windowsOfAHiddenAppGiveTheirCellBackUntilShown() throws {
@@ -655,8 +718,10 @@ struct RestoreLayoutTests {
         #expect(state.workspace(state.id("代码"))?.layout == .float)
     }
 
-    @Test func restoreLayoutKeepsSavedPaneDocumentOverFirstSiblingInBSPAndStack() throws {
+    @Test func restoreLayoutPreservesAllWindowsInBSPAndKeepsSavedPaneInStack() throws {
         // [P2-3]: AX may enumerate doc A before saved doc B for the same app PID.
+        // In .stack, only one card represents the PID so saved doc B is kept over doc A.
+        // In .bsp, every eligible window is tiled, and saved positions for w(2) & w(3) are kept while missing w(1) is inserted.
         for mode in [LayoutMode.bsp, LayoutMode.stack] {
             var state = try Fixtures.threeWorkspaces()
             _ = state.noteFocusedDisplay(1)
@@ -681,15 +746,30 @@ struct RestoreLayoutTests {
             state.restoreLayout(of: wsID, mode: mode, tree: savedTree, stack: savedStack)
             let ws = try #require(state.workspace(wsID))
             if mode == .bsp {
-                #expect(Set(ws.tree.windows) == [w(2), w(3)])
-                #expect(!ws.tree.windows.contains(w(1)))
+                #expect(Set(ws.tree.windows) == [w(1), w(2), w(3)])
+                #expect(state.isVisible(w(1)) && state.isVisible(w(2)) && state.isVisible(w(3)))
             } else {
                 #expect(Set(ws.stack.windows) == [w(2), w(3)])
                 #expect(!ws.stack.windows.contains(w(1)))
+                #expect(state.isVisible(w(2)))
+                #expect(!state.isVisible(w(1)))
             }
-            #expect(state.isVisible(w(2)))
-            #expect(!state.isVisible(w(1)))
         }
+
+        // Restoring a saved BSP tree that already holds two same-PID windows preserves both exact cells.
+        var bspState = try Fixtures.threeWorkspaces()
+        _ = bspState.noteFocusedDisplay(1)
+        let wsID = bspState.id("代码")
+        let f = CGRect(x: 100, y: 100, width: 500, height: 400)
+        bspState.adoptExistingWindow(window(1, pid: 42, frame: f), workspaceHint: wsID)
+        bspState.adoptExistingWindow(window(2, pid: 42, frame: f), workspaceHint: wsID)
+        let area = try #require(bspState.area(of: wsID))
+        var exactTree = BSPTree()
+        exactTree.insert(w(2), splitting: nil, in: area, gap: 8)
+        exactTree.insert(w(1), splitting: w(2), in: area, gap: 8)
+        bspState.restoreLayout(of: wsID, mode: .bsp, tree: exactTree)
+        let restoredTree = try #require(bspState.workspace(wsID)?.tree)
+        #expect(restoredTree == exactTree)
     }
 
     @Test func settingsRebuildPreservesUnfloatedTiledFramesOnFloatSwitch() throws {

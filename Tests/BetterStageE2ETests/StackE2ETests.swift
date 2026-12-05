@@ -116,23 +116,35 @@ final class StackE2ETests {
         }
     }
 
-    @Test func twoDocumentsOfOneAppTradeFocusInTheSamePane() async throws {
+    @Test func twoDocumentsOfOneAppAutoTileInBSPAndTradeFocusInStack() async throws {
         _ = state.setLayout(.bsp)
         try await open(2)
         let document = windows[0], neighbor = windows[1]
         let pane = try #require(state.placedFrame(of: document.id))
-        let adjacent = try #require(state.placedFrame(of: neighbor.id))
         let other = try await document.host.open("second-document", pane)
         let sibling = Card(host: document.host, window: other)
         windows.append(sibling)
         _ = state.assignNewWindow(.init(id: sibling.id, pid: document.host.pid, bundleID: nil, frame: pane), now: Date())
 
-        for (selected, parked) in [(sibling, document), (document, sibling)] {
+        // In BSP layout, both documents of the same process auto-tile into distinct visible cells.
+        try await reconcileAndSettle(focus: sibling)
+        let docFrame = try #require(state.placedFrame(of: document.id))
+        let sibFrame = try #require(state.placedFrame(of: sibling.id))
+        let neiFrame = try #require(state.placedFrame(of: neighbor.id))
+        #expect(state.isVisible(document.id) && state.isVisible(sibling.id) && state.isVisible(neighbor.id))
+        #expect(docFrame != sibFrame && !docFrame.intersects(sibFrame))
+        #expect(document.frame.map { PlacementCheck.matches($0, docFrame) } == true)
+        #expect(sibling.frame.map { PlacementCheck.matches($0, sibFrame) } == true)
+        #expect(neighbor.frame.map { PlacementCheck.matches($0, neiFrame) } == true)
+
+        // Switching to stack layout gives the process one shared deck card where documents trade focus.
+        _ = state.setLayout(.stack)
+        let deckFrame = try #require(state.placedFrame(of: sibling.id))
+        for (selected, parked) in [(document, sibling), (sibling, document)] {
             let request = state.focusWindow(selected.id)
             #expect(request.focusWindow == selected.id)
             try await reconcileAndSettle(focus: selected)
-            #expect(selected.frame.map { PlacementCheck.matches($0, pane) } == true)
-            #expect(neighbor.frame.map { PlacementCheck.matches($0, adjacent) } == true)
+            #expect(selected.frame.map { PlacementCheck.matches($0, deckFrame) } == true)
             #expect(!state.isVisible(parked.id))
             try await until {
                 selected.host.app.element(kAXFocusedWindowAttribute).map { CFEqual($0, selected.window.element) } == true
