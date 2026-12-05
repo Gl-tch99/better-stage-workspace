@@ -290,7 +290,7 @@ public struct DimSettings: Equatable, Sendable {
     public var enabled: Bool
     public var amount: Double
 
-    public init(enabled: Bool = true, amount: Double = 0.18) {
+    public init(enabled: Bool = false, amount: Double = 0.18) {
         self.enabled = enabled
         self.amount = amount
     }

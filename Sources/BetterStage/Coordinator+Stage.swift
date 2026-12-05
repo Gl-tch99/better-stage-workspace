@@ -470,6 +470,7 @@ extension Coordinator {
         stage.shelf.hide()
         stage.splitHandle.hide()
         stage.overview.open(on: screen, selecting: state.activeWorkspace[main])
+        updateDimming(animated: false)
         updatePointerMonitor()
         let step = { [weak self] (offset: Int) in self?.stepOverview(by: offset) }
         stage.transientKeys.register([
@@ -492,6 +493,7 @@ extension Coordinator {
         guard stage.overview.isOpen else { return }
         stage.overview.close()
         stage.transientKeys.unregisterAll()
+        updateDimming(animated: true)
         updatePointerMonitor()
     }
 
@@ -516,6 +518,7 @@ extension Coordinator {
         let accent = state.workspace(active)?.color ?? StageColor.palette[0]
         stage.fan.open(cards, heldByKeys: heldByKeys, screen: screen, area: state.placedFrame(of: deck[0]) ?? area,
                        accent: accent, icon: { [weak self] in self?.icon(for: $0) })
+        updateDimming(animated: false)
         updatePointerMonitor()
         registerHotkeys()
         refreshTitlesAsync(for: deck)
@@ -536,6 +539,7 @@ extension Coordinator {
             commit(state.bringToFront(id)) { [weak self] in self?.stage.fan.placed() }
         } else {
             stage.fan.placed()
+            updateDimming(animated: true)
         }
     }
 
@@ -544,6 +548,7 @@ extension Coordinator {
         stage.fanWorkspace = nil
         stage.fan.close(choosing: 0)
         stage.fan.placed()
+        updateDimming(animated: true)
         updatePointerMonitor()
         registerHotkeys()
     }

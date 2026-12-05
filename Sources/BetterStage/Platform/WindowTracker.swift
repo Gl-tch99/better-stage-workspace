@@ -33,7 +33,9 @@ protocol WindowTrackerDelegate: AnyObject {
     /// The app was hidden (⌘H) or shown again.
     func trackerApplication(_ pid: pid_t, hidden: Bool)
     /// The frontmost app has no manageable focused window (desktop, dialogs only, ...).
-    func trackerFocusLeftManagedWindows()
+    /// When `dialogOwnerPID` is non-nil, focus is on a non-standard window (dialog, sheet,
+    /// inspector) belonging to that tracked app.
+    func trackerFocusLeftManagedWindows(dialogOwnerPID: pid_t?)
 }
 
 /// Follows applications and their standard windows through NSWorkspace and AXObserver.
@@ -138,7 +140,7 @@ final class WindowTracker {
     /// Reports the frontmost app's focused window again, e.g. after a window became managed.
     func reportFrontmostFocus() {
         if let front = NSWorkspace.shared.frontmostApplication { reportFocus(of: front.processIdentifier) }
-        else { delegate?.trackerFocusLeftManagedWindows() }
+        else { delegate?.trackerFocusLeftManagedWindows(dialogOwnerPID: nil) }
     }
 
     func appElement(for pid: pid_t) -> AXUIElement? { apps[pid]?.element }
@@ -229,13 +231,14 @@ final class WindowTracker {
         }
     }
 
-    private func register(_ element: AXUIElement, in entry: AppEntry) -> TrackedWindow? {
+    private func register(_ element: AXUIElement, in entry: AppEntry,
+                          snapshot: AXUIElement.WindowSnapshot? = nil) -> TrackedWindow? {
         let key = AXElementKey(element: element)
         guard entry.windows[key] == nil else { return nil }
         // The timeout is per element reference: without its own, a hung app could block main-thread
         // reads of this window for the 6 s system default instead of the app element's 0.75 s.
         AXUIElementSetMessagingTimeout(element, 0.75)
-        guard let snap = element.snapshot(), snap.isManageableWindow,
+        guard let snap = snapshot ?? element.snapshot(), snap.isManageableWindow,
               let raw = WindowIdentity.windowID(of: element, pid: entry.app.processIdentifier),
               let frame = snap.frame else { return nil }
         let id = WindowID(raw)
@@ -377,16 +380,23 @@ final class WindowTracker {
             if !found.isEmpty { delegate?.trackerDidDiscover(found, atLaunch: false) }
         }
         guard let entry = apps[pid], let focused = entry.element.element(kAXFocusedWindowAttribute) else {
-            delegate?.trackerFocusLeftManagedWindows()
+            delegate?.trackerFocusLeftManagedWindows(dialogOwnerPID: nil)
             return
         }
         if let id = entry.windows[AXElementKey(element: focused)] {
             delegate?.trackerWindowFocused(id)
-        } else if let window = register(focused, in: entry) {
+            return
+        }
+        AXUIElementSetMessagingTimeout(focused, 0.75)
+        let snap = focused.snapshot()
+        if let window = register(focused, in: entry, snapshot: snap) {
             delegate?.trackerWindowCreated(window)
             delegate?.trackerWindowFocused(window.id)
+        } else if let snap, snap.role == kAXWindowRole, !snap.isFullScreen {
+            // A dialog, sheet, or inspector belonging to this tracked app keeps it bright.
+            delegate?.trackerFocusLeftManagedWindows(dialogOwnerPID: pid)
         } else {
-            delegate?.trackerFocusLeftManagedWindows()
+            delegate?.trackerFocusLeftManagedWindows(dialogOwnerPID: nil)
         }
     }
 

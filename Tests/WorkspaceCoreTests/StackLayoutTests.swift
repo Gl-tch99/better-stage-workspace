@@ -14,8 +14,8 @@ private func w(_ n: UInt32) -> WindowID { WindowID(n) }
 private let area = CGRect(x: 238, y: 44, width: 1348, height: 898)
 
 /// "代码" in stack layout, active on the laptop, with windows opened and focused in order.
-private func stacked(_ count: UInt32) throws -> WorkspaceState {
-    var state = try Fixtures.threeWorkspaces(layout: "deck")
+private func stacked(_ count: UInt32, extra: String = "") throws -> WorkspaceState {
+    var state = try Fixtures.threeWorkspaces(layout: "deck", extra: extra)
     _ = state.noteFocusedDisplay(1)
     for id in 1...count {
         _ = state.assignNewWindow(window(id, pid: Int32(100 + id)), now: Fixtures.t0)
@@ -172,7 +172,7 @@ struct StackLayoutTests {
     }
 
     @Test func onlyTheFrontCardIsDimmed() throws {
-        var state = try stacked(3)
+        var state = try stacked(3, extra: #""dimInactiveWindows": true,"#)
         _ = state.assignNewWindow(window(4, pid: 103, resizable: false), now: Fixtures.t0)
         _ = state.noteFocus(w(4), now: Fixtures.t0)
         // In view: the front card 3 and floating window 4 of the same app; nothing to dim.

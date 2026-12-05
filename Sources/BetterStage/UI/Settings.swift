@@ -52,7 +52,7 @@ final class SettingsModel {
     var holdDelay = 1.0
     var shelfPinned = false
     var shelfHeight = 104.0
-    var dimEnabled = true
+    var dimEnabled = false
     var dimAmount = 0.18
     var outerGap = 12.0
     var innerGap = 8.0
@@ -962,6 +962,8 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     private var window: NSWindow?
     /// Kept while the window is closed and across a rebuild.
     private var pane = SettingsPane.general
+
+    var isVisible: Bool { window?.isVisible == true }
 
     func show() {
         recorder.onPause = actions.pauseShortcuts

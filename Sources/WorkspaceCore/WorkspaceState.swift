@@ -179,9 +179,14 @@ public struct WorkspaceState: Sendable {
 
     /// Windows to dim: on each display, those of apps other than the one in front there — the
     /// focused window's app on the display with keyboard focus, the most recently focused window's
-    /// app elsewhere. Nothing is dimmed while no window has focus.
+    /// app elsewhere. Nothing is dimmed while no visible managed window has focus.
     public func windowsToDim() -> Set<WindowID> {
-        guard dim.enabled, let focused = focusedWindow, let focusedPID = windows[focused]?.pid else { return [] }
+        windowsToDim(focusedWindow: focusedWindow)
+    }
+
+    public func windowsToDim(focusedWindow activeFocus: WindowID?) -> Set<WindowID> {
+        guard dim.enabled, let focused = activeFocus, let focusedWin = windows[focused],
+              isVisible(focused), let activeFocusedDisplay = workspace(focusedWin.workspace)?.display else { return [] }
         var result: Set<WindowID> = []
         for (display, active) in activeWorkspace {
             guard let ws = workspace(active) else { continue }
@@ -202,7 +207,10 @@ public struct WorkspaceState: Sendable {
                 }
                 if visible { shown.append((id, window.pid)) }
             }
-            let keep = display == focusedDisplay ? focusedPID : shown.first?.pid
+            guard shown.count > 1 else { continue }
+            let keep = display == activeFocusedDisplay ? focusedWin.pid : shown.first?.pid
+            // Never dim every visible window on a display if the keep target is absent.
+            guard let keep, shown.contains(where: { $0.pid == keep }) else { continue }
             for entry in shown where entry.pid != keep { result.insert(entry.id) }
         }
         return result
@@ -515,6 +523,21 @@ public struct WorkspaceState: Sendable {
         guard self.display(display) != nil else { return .none }
         focusedDisplay = display
         return .none
+    }
+
+    /// Restores `focusedDisplay` and `focusedWindow` after rebuilding state (e.g. when settings change).
+    /// Only restores `focusedWindow` when the window still exists and is visible in an active workspace.
+    public mutating func restoreFocus(window: WindowID?, display: DisplayID?) {
+        if let display, self.display(display) != nil {
+            focusedDisplay = display
+        }
+        if let window, let managed = windows[window], isVisible(window),
+           let wsDisplay = workspace(managed.workspace)?.display {
+            focusedWindow = window
+            focusedDisplay = wsDisplay
+        } else {
+            focusedWindow = nil
+        }
     }
 
     /// Minimized windows give up their pane while they are suspended. When the focused window is

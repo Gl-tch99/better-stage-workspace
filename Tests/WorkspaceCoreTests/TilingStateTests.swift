@@ -617,8 +617,8 @@ struct TiledMouseTests {
 @Suite("Hidden and full-screen windows")
 struct SuspendedWindowTests {
     /// `tiledPair` plus window 3 of another app, splitting window 2 (above 3 on the right).
-    private func threeWindows() throws -> WorkspaceState {
-        var state = try tiledPair()
+    private func threeWindows(extra: String = "") throws -> WorkspaceState {
+        var state = try tiledPair(extra: extra)
         _ = state.assignNewWindow(window(3, pid: 200, bundle: "com.example.chat"), now: Fixtures.t0)
         return state
     }
@@ -658,7 +658,7 @@ struct SuspendedWindowTests {
     }
 
     @Test func hiddenWindowsAreNotDimmedOrFocused() throws {
-        var state = try threeWindows()
+        var state = try threeWindows(extra: #""dimInactiveWindows": true,"#)
         _ = state.noteFocus(w(3), now: Fixtures.t0)
         _ = state.noteFocus(w(2), now: Fixtures.t0)
         #expect(state.windowsToDim() == [w(1), w(3)])
@@ -696,7 +696,8 @@ struct SuspendedWindowTests {
 
     @Test func minimizingFocusedWindowFocusesSoleRemainingAppAcrossLayouts() throws {
         for layout in ["tiles", "deck", "free"] {
-            var state = try Fixtures.threeWorkspaces(displays: tilingDisplays, layout: layout)
+            var state = try Fixtures.threeWorkspaces(displays: tilingDisplays, layout: layout,
+                                                    extra: #""dimInactiveWindows": true,"#)
             _ = state.noteFocusedDisplay(1)
             _ = state.assignNewWindow(window(1, pid: 101), now: Fixtures.t0)
             _ = state.noteFocus(w(1), now: Fixtures.t0)

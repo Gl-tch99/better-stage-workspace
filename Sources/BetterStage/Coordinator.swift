@@ -86,6 +86,10 @@ final class Coordinator: WindowTrackerDelegate {
     var saveScheduled = false
     /// Confirmed by the frontmost app's AX notification, separately from a pending focus request.
     var observedFocus: WindowID?
+    /// Tracked app owning a focused non-standard window (dialog, sheet, inspector).
+    var observedDialogPID: pid_t?
+    /// Live window bounds lookup for dimming overlays; injectable for tests.
+    var resolveDimFrames: ([WindowID]) -> [WindowID: CGRect] = ScreenWindows.onscreenFrames(for:)
     var uiRefreshScheduled = false
     var focusRefreshScheduled = false
     var trackingStarted = false
@@ -277,6 +281,7 @@ final class Coordinator: WindowTrackerDelegate {
                   let id = fresh.workspaces.first(where: { $0.index == index && $0.display == display })?.id else { continue }
             _ = fresh.switchTo(id, now: .distantPast)
         }
+        fresh.restoreFocus(window: old.focusedWindow, display: old.focusedDisplay)
         state = fresh
         applyTheme()
         rebuildHotkeyCache()
@@ -356,7 +361,10 @@ final class Coordinator: WindowTrackerDelegate {
     /// `completion` runs once the windows are placed.
     func commit(_ transition: Transition, completion: (() -> Void)? = nil) {
         cachedSplits = nil
-        reconcileWindows(focus: transition.focusWindow, completion: completion)
+        reconcileWindows(focus: transition.focusWindow) { [weak self] in
+            self?.updateDimming()
+            completion?()
+        }
         refreshUI(animated: true)
         scheduleRecoverySave()
     }
@@ -523,6 +531,7 @@ final class Coordinator: WindowTrackerDelegate {
 
     func trackerWindowFocused(_ id: WindowID) {
         observedFocus = id
+        observedDialogPID = nil
         if demo == nil, state.windows[id] != nil,
            !tracker.observesTitleNotifications(for: id) || cardTitles[id] == nil {
             scheduleTitleRefresh(for: [id], force: false, minInterval: .seconds(2))
@@ -536,9 +545,10 @@ final class Coordinator: WindowTrackerDelegate {
         }
     }
 
-    func trackerFocusLeftManagedWindows() {
-        guard observedFocus != nil else { return }
+    func trackerFocusLeftManagedWindows(dialogOwnerPID: pid_t?) {
+        guard observedFocus != nil || observedDialogPID != dialogOwnerPID else { return }
         observedFocus = nil
+        observedDialogPID = dialogOwnerPID
         scheduleFocusRefresh()
     }
 
@@ -893,20 +903,58 @@ final class Coordinator: WindowTrackerDelegate {
 
     func refreshUI(animated: Bool) {
         refreshStage(animated: animated)
-        updateDimming()
+        updateDimming(animated: animated)
         onChange?()
     }
 
-    /// Overlays follow the frames we placed the windows at.
-    func updateDimming() {
+    /// The managed visible window whose app should remain undimmed right now, or `nil` when
+    /// focus is outside Better Stage's managed windows (Desktop, Spotlight, secondary display, etc.).
+    func dimReferenceWindow() -> WindowID? {
+        if let focus = observedFocus {
+            return focus
+        }
+        if let pid = observedDialogPID {
+            if let last = state.focusedWindow, state.windows[last]?.pid == pid, state.isVisible(last) {
+                return last
+            }
+            if let main = state.mainDisplay, let active = state.activeWorkspace[main],
+               let ws = state.workspace(active),
+               let fallback = ws.windowOrder.first(where: { state.windows[$0]?.pid == pid && state.isVisible($0) }) {
+                return fallback
+            }
+            return nil
+        }
+        if stage.settings.isVisible && NSApp.isActive,
+           let last = state.focusedWindow, state.isVisible(last) {
+            return last
+        }
+        return nil
+    }
+
+    /// Overlays follow live WindowServer bounds of the windows to dim.
+    func updateDimming(animated: Bool = true) {
         guard demo == nil else { return }
         dimmer.amount = config.dim.amount
+        guard config.dim.enabled, !stage.overview.isOpen, !stage.fan.isOpen else {
+            dimmer.update([:], focus: nil, animated: animated)
+            return
+        }
+        let focus = dimReferenceWindow()
+        let candidates = state.windowsToDim(focusedWindow: focus).filter { !supervisor.isPlacing($0) }
+        guard !candidates.isEmpty else {
+            dimmer.update([:], focus: focus, animated: animated)
+            return
+        }
+        let liveFrames = resolveDimFrames(Array(candidates))
         var targets: [WindowID: CGRect] = [:]
-        for id in state.windowsToDim() {
-            if let frame = supervisor.frame(of: id) { targets[id] = frame }
+        targets.reserveCapacity(liveFrames.count)
+        for id in candidates {
+            guard let frame = liveFrames[id],
+                  !ParkingGeometry.looksParked(frame, displays: screenFrames) else { continue }
+            targets[id] = frame
         }
         // Re-ordering overlays is a window server round trip per overlay: only on focus or target changes.
-        dimmer.update(targets, focus: state.focusedWindow)
+        dimmer.update(targets, focus: focus, animated: animated)
     }
 
     func appName(for pid: pid_t) -> String {

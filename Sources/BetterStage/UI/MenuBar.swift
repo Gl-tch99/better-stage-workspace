@@ -183,7 +183,7 @@ final class PanelState {
 
     var notices: [Notice] = []
     var currentLayout: LayoutMode?
-    var dimEnabled = true
+    var dimEnabled = false
     var warningCount = 0
     /// The current workspace is a deck with cards behind the front one.
     var canFan = false
