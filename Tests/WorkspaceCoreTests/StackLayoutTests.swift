@@ -10,8 +10,8 @@ private func window(_ id: UInt32, pid: Int32 = 100, resizable: Bool = true,
 
 private func w(_ n: UInt32) -> WindowID { WindowID(n) }
 
-/// Window area of the laptop: its visible frame (224, 30, 1376, 970) inside the 12 pt outer gap.
-private let area = CGRect(x: 236, y: 42, width: 1352, height: 946)
+/// Window area of the laptop with the default gaps and taskbar reservation.
+private let area = CGRect(x: 238, y: 44, width: 1348, height: 898)
 
 /// "代码" in stack layout, active on the laptop, with windows opened and focused in order.
 private func stacked(_ count: UInt32) throws -> WorkspaceState {
@@ -54,6 +54,22 @@ struct StackLayoutTests {
         #expect(!state.isVisible(w(2)) && !state.isVisible(w(1)))
         #expect(state.isTiled(w(1)))
         #expect(state.deck(of: state.id("代码")) == [w(3), w(2), w(1)])
+    }
+
+    @Test func sameAppWindowsShareOneCardAndCanBeSelectedIndividually() throws {
+        var state = try stacked(2)
+        let ws = state.id("代码")
+        _ = state.assignNewWindow(window(3, pid: 101), now: Fixtures.t0)
+        _ = state.noteFocus(w(3), now: Fixtures.t0)
+        #expect(state.deck(of: ws) == [w(3), w(2)])
+        #expect(state.deckBand(of: ws)?.height == WindowStack.peekHeight)
+        #expect(state.isVisible(w(3)) && !state.isVisible(w(1)))
+
+        let selection = state.focusWindow(w(1))
+        #expect(selection.focusWindow == w(1))
+        #expect(state.deck(of: ws) == [w(1), w(2)])
+        #expect(state.isVisible(w(1)) && !state.isVisible(w(3)))
+        #expect(state.placedFrame(of: w(1)) == front(state, behind: 1))
     }
 
     @Test func upAndDownFlipTheDeck() throws {
@@ -156,7 +172,7 @@ struct StackLayoutTests {
         var state = try Fixtures.threeWorkspaces()
         _ = state.noteFocusedDisplay(1)
         for id in [UInt32(1), 2, 3] {
-            _ = state.assignNewWindow(window(id), now: Fixtures.t0)
+            _ = state.assignNewWindow(window(id, pid: Int32(100 + id)), now: Fixtures.t0)
             _ = state.noteFocus(w(id), now: Fixtures.t0)
         }
         _ = state.noteFocus(w(2), now: Fixtures.t0)

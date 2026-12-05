@@ -38,6 +38,7 @@ final class DemoContent {
     ]
 
     private var windows: [WindowID: FakeWindow] = [:]
+    private var appNames: [pid_t: String] = [:]
     /// Layers showing a window's content; each is redrawn at its own pixel size on every tick.
     private var sinks: [WindowID: NSHashTable<CALayer>] = [:]
     private var timer: Timer?
@@ -97,9 +98,12 @@ final class DemoContent {
     func title(for id: WindowID) -> String? { windows[id]?.title }
 
     func appName(for pid: pid_t) -> String? {
+        if let cached = appNames[pid] { return cached }
         guard let bundle = Self.apps.values.first(where: { $0.pid == pid })?.bundle else { return nil }
-        return NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundle)
+        let name = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundle)
             .map { FileManager.default.displayName(atPath: $0.path).replacingOccurrences(of: ".app", with: "") }
+        if let name { appNames[pid] = name }
+        return name
     }
 
     func icon(for pid: pid_t) -> NSImage? {

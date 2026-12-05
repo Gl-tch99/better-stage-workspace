@@ -78,11 +78,18 @@ final class Coordinator: WindowTrackerDelegate {
     /// Global hotkeys are off while the settings record a shortcut.
     var shortcutsPaused = false
     var saveScheduled = false
+    /// Confirmed by the frontmost app's AX notification, separately from a pending focus request.
+    var observedFocus: WindowID?
     var uiRefreshScheduled = false
+    var focusRefreshScheduled = false
     var trackingStarted = false
     var permissionTimer: Timer?
     /// Small pre-rendered app icons; dropped once an app has no managed windows left.
     var iconCache: [pid_t: CGImage] = [:]
+    var appNameCache: [pid_t: String] = [:]
+    var cachedHotkeys: [WorkspaceID: String] = [:]
+    var cachedNotices: [PanelState.Notice] = []
+    var cachedSplits: (workspace: WorkspaceID, splits: [BSPSplit])?
 
     /// Called after every UI refresh, e.g. to update the status item.
     var onChange: (() -> Void)?
@@ -110,6 +117,8 @@ final class Coordinator: WindowTrackerDelegate {
         setUpStage()
         stage.appearance.startObserving()
         applyTheme()
+        rebuildHotkeyCache()
+        refreshNotices()
         registerHotkeys()
         supervisor.displays = { [weak self] in self?.screenFrames ?? [] }
         supervisor.onRefusal = { [weak self] id, size in self?.windowRefusedCell(id, size: size) }
@@ -124,6 +133,7 @@ final class Coordinator: WindowTrackerDelegate {
                                                           object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.dimmer.invalidate()
+                self?.refreshNotices()
                 self?.refreshUI(animated: false)
             }
         }
@@ -171,6 +181,7 @@ final class Coordinator: WindowTrackerDelegate {
                     MainActor.assumeIsolated {
                         guard let self, Permissions.hasAccessibility else { return }
                         self.permissionTimer?.invalidate()
+                        self.refreshNotices()
                         self.startTracking()
                     }
                 }
@@ -241,7 +252,7 @@ final class Coordinator: WindowTrackerDelegate {
                 guard let window = old.windows[id] else { continue }
                 fresh.adoptExistingWindow(
                     WindowDescriptor(id: id, pid: window.pid, bundleID: window.bundleID, frame: window.frame),
-                    workspaceHint: hint, floating: window.isFloating, hasFloatFrame: window.hasFloatFrame)
+                    workspaceHint: hint, floating: window.isFloating, hasFloatFrame: hint != nil ? window.hasFloatFrame : nil)
                 fresh.setMinimized(id, window.isMinimized)
                 fresh.setFullscreen(id, window.isFullscreen)
                 if window.isAppHidden { fresh.setAppHidden(pid: window.pid, true) }
@@ -257,6 +268,7 @@ final class Coordinator: WindowTrackerDelegate {
         }
         state = fresh
         applyTheme()
+        rebuildHotkeyCache()
         registerHotkeys()
         refreshSettings()
         // SwiftUI views follow the language on their own (see `L10n`); the settings window's
@@ -318,6 +330,7 @@ final class Coordinator: WindowTrackerDelegate {
 
     /// `completion` runs once the windows are placed.
     func commit(_ transition: Transition, completion: (() -> Void)? = nil) {
+        cachedSplits = nil
         reconcileWindows(focus: transition.focusWindow, completion: completion)
         refreshUI(animated: true)
         scheduleRecoverySave()
@@ -330,20 +343,17 @@ final class Coordinator: WindowTrackerDelegate {
     func reconcileWindows(focus: WindowID?, completion: (() -> Void)? = nil) {
         let displayFrames = screenFrames
         var requests: [PlacementSupervisor.Request] = []
-        var framesByWorkspace: [WorkspaceID: [WindowID: CGRect]] = [:]
-        // Suspended windows are placed again once they return; the pointer owns a dragged window.
-        for (id, window) in state.windows where !window.isSuspended && id != interaction?.window {
-            guard let element = tracker.element(for: id) else { continue }
-            let frames = framesByWorkspace[window.workspace] ?? state.placedFrames(in: window.workspace)
-            framesByWorkspace[window.workspace] = frames
-            let frame = frames[id] ?? window.frame
-            if state.isVisible(id) {
-                requests.append(.init(id: id, pid: window.pid, element: element, target: .shown(frame),
-                                      followup: state.isTiled(id) ? .check : .report))
+        let plan = state.placementPlan(excluding: interaction?.window)
+        requests.reserveCapacity(plan.count)
+        for entry in plan {
+            guard let element = tracker.element(for: entry.id) else { continue }
+            if entry.isVisible {
+                requests.append(.init(id: entry.id, pid: entry.pid, element: element, target: .shown(entry.frame),
+                                      followup: entry.isTiled ? .check : .report))
             } else {
-                let display = state.displayOf(workspace: window.workspace)?.frame ?? displayFrames.first ?? .zero
-                let origin = ParkingGeometry.parkedOrigin(windowSize: frame.size, display: display, allDisplays: displayFrames)
-                requests.append(.init(id: id, pid: window.pid, element: element, target: .parked(origin), followup: .check))
+                let display = entry.display.flatMap { state.display($0)?.frame } ?? displayFrames.first ?? .zero
+                let origin = ParkingGeometry.parkedOrigin(windowSize: entry.frame.size, display: display, allDisplays: displayFrames)
+                requests.append(.init(id: entry.id, pid: entry.pid, element: element, target: .parked(origin), followup: .check))
             }
         }
         var focusTarget: WindowPlacer.Focus?
@@ -436,6 +446,7 @@ final class Coordinator: WindowTrackerDelegate {
     /// Drops what is kept about a window that is no longer managed.
     func forget(_ id: WindowID) {
         supervisor.forget(id)
+        if observedFocus == id { observedFocus = nil }
         userTouched.remove(id)
         if interaction?.window == id {
             interactionTimer?.invalidate()
@@ -447,7 +458,10 @@ final class Coordinator: WindowTrackerDelegate {
     }
 
     func dropIcon(ifUnusedBy pid: pid_t?) {
-        if let pid, !state.windows.values.contains(where: { $0.pid == pid }) { iconCache[pid] = nil }
+        if let pid, !state.windows.values.contains(where: { $0.pid == pid }) {
+            iconCache[pid] = nil
+            appNameCache[pid] = nil
+        }
     }
 
     /// A window that is not managed came onto the main display (dragged over, restored there, or
@@ -476,16 +490,21 @@ final class Coordinator: WindowTrackerDelegate {
     }
 
     func trackerWindowFocused(_ id: WindowID) {
+        observedFocus = id
         let transition = state.noteFocus(id, now: Date())
         if transition.layoutChanged {
             commit(transition)
         } else {
             // Focus order is the preview stacking order.
-            scheduleUIRefresh()
+            scheduleFocusRefresh()
         }
     }
 
-    func trackerFocusLeftManagedWindows() {}
+    func trackerFocusLeftManagedWindows() {
+        guard observedFocus != nil else { return }
+        observedFocus = nil
+        scheduleFocusRefresh()
+    }
 
     func trackerWindowFrameChanged(_ id: WindowID) {
         // Our own placements echo back while they run.
@@ -775,6 +794,8 @@ final class Coordinator: WindowTrackerDelegate {
         screens = Displays.current()
         state.updateDisplays(Self.managed(screens))
         dimmer.invalidate()
+        cachedSplits = nil
+        refreshNotices()
         // Parking spots depend on the display arrangement; re-park everything hidden.
         supervisor.invalidateParked()
         // Windows on a display that just became the main one; those macOS moves over from a
@@ -799,11 +820,23 @@ final class Coordinator: WindowTrackerDelegate {
     // MARK: UI
 
     func scheduleUIRefresh() {
+        focusRefreshScheduled = false
         guard !uiRefreshScheduled else { return }
         uiRefreshScheduled = true
         DispatchQueue.main.async { [weak self] in
-            self?.uiRefreshScheduled = false
-            self?.refreshUI(animated: true)
+            guard let self else { return }
+            self.uiRefreshScheduled = false
+            self.refreshUI(animated: true)
+        }
+    }
+
+    func scheduleFocusRefresh() {
+        guard !uiRefreshScheduled, !focusRefreshScheduled else { return }
+        focusRefreshScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.focusRefreshScheduled else { return }
+            self.focusRefreshScheduled = false
+            self.refreshFocusOnly()
         }
     }
 
@@ -826,8 +859,14 @@ final class Coordinator: WindowTrackerDelegate {
     }
 
     func appName(for pid: pid_t) -> String {
-        demo?.appName(for: pid) ?? tracker.application(for: pid)?.localizedName
-            ?? NSRunningApplication(processIdentifier: pid)?.localizedName ?? tr("Window", "窗口")
+        if let cached = appNameCache[pid] { return cached }
+        let resolved = demo?.appName(for: pid) ?? tracker.application(for: pid)?.localizedName
+            ?? NSRunningApplication(processIdentifier: pid)?.localizedName
+        if let resolved {
+            appNameCache[pid] = resolved
+            return resolved
+        }
+        return tr("Window", "窗口")
     }
 
     func title(of id: WindowID) -> String? {

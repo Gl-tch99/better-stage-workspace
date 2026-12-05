@@ -26,8 +26,9 @@ struct WorkspaceCard: Identifiable, Equatable {
     /// Windows floating above a tiling layout.
     var floatingCount: Int = 0
 
-    var windowCount: Int { slots.count }
-    var isEmpty: Bool { slots.isEmpty }
+    /// Includes documents sharing another window's pane, which do not have a preview slot.
+    var windowCount: Int = 0
+    var isEmpty: Bool { windowCount == 0 }
     func summary(current: Bool) -> String {
         let windows = isEmpty ? tr("Empty", "空工作区") : tr(windowCount == 1 ? "1 window" : "\(windowCount) windows", "\(windowCount) 个窗口")
         return windows + " · " + layout.title + (current ? tr(" · current", " · 当前") : "")

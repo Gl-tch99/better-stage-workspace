@@ -84,24 +84,36 @@ struct ClassicBackdropView: NSViewRepresentable {
     var cornerRadius: CGFloat = 0
     var appearance: NSAppearance?
 
+    private static var maskCache: [CGFloat: NSImage] = [:]
+
+    final class Coordinator {
+        var cornerRadius: CGFloat = -1
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
     func makeNSView(context: Context) -> NSVisualEffectView {
         let view = NSVisualEffectView()
         view.blendingMode = .behindWindow
         view.state = .active
         view.material = material
         view.appearance = appearance
-        view.maskImage = cornerRadius > 0 ? Self.maskImage(cornerRadius: cornerRadius) : nil
+        context.coordinator.cornerRadius = cornerRadius
+        view.maskImage = cornerRadius > 0 ? Self.cachedMaskImage(cornerRadius: cornerRadius) : nil
         return view
     }
 
     func updateNSView(_ view: NSVisualEffectView, context: Context) {
         if view.material != material { view.material = material }
         if view.appearance !== appearance { view.appearance = appearance }
-        let wantedMask = cornerRadius > 0 ? Self.maskImage(cornerRadius: cornerRadius) : nil
-        if (view.maskImage == nil) != (wantedMask == nil) { view.maskImage = wantedMask }
+        if context.coordinator.cornerRadius != cornerRadius {
+            context.coordinator.cornerRadius = cornerRadius
+            view.maskImage = cornerRadius > 0 ? Self.cachedMaskImage(cornerRadius: cornerRadius) : nil
+        }
     }
 
-    private static func maskImage(cornerRadius: CGFloat) -> NSImage {
+    static func cachedMaskImage(cornerRadius: CGFloat) -> NSImage {
+        if let cached = maskCache[cornerRadius] { return cached }
         let side = cornerRadius * 2 + 4
         let image = NSImage(size: CGSize(width: side, height: side), flipped: false) { rect in
             NSColor.black.setFill()
@@ -110,6 +122,7 @@ struct ClassicBackdropView: NSViewRepresentable {
         }
         image.capInsets = NSEdgeInsets(top: cornerRadius, left: cornerRadius, bottom: cornerRadius, right: cornerRadius)
         image.resizingMode = .stretch
+        maskCache[cornerRadius] = image
         return image
     }
 }

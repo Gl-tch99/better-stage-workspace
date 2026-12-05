@@ -44,7 +44,7 @@ public enum OverviewKey: String, Codable, Sendable, CaseIterable {
 /// Everything about the screen that is not a window: the outer gap and the shelf of workspace
 /// cards.
 public struct StageSettings: Equatable, Sendable {
-    /// Spacing between the visible frame's edges and the window area.
+    /// Outer spacing used by the shelf and workspace, before the glass's additional content padding.
     public var gap: Double
     /// The shelf stays on screen below the menu bar, and the window area starts below it.
     /// Otherwise it only drops down on demand and takes no room.
@@ -77,10 +77,30 @@ public enum StageGeometry {
         return CGRect(x: v.minX + g, y: v.minY + g, width: v.width - 2 * g, height: s.shelfHeight)
     }
 
-    /// The window area: the visible frame inside the outer gap, below the shelf when it is pinned.
+    /// Persistent taskbar at the bottom of the workspace, in AX (top-left) coordinates.
+    public static func taskbarFrame(visibleFrame v: CGRect) -> CGRect {
+        let height = min(44, v.height)
+        return CGRect(x: v.minX, y: v.maxY - height, width: v.width, height: height)
+    }
+
+    /// The extent of the glass between the optional shelf and the taskbar.
+    public static func workspaceGlassFrame(visibleFrame v: CGRect, settings s: StageSettings) -> CGRect {
+        let gap = max(0, s.gap)
+        let exposedGlass = min(16, (gap * 0.85).rounded(.down))
+        let bottom = taskbarFrame(visibleFrame: v).minY
+        let shelfBottom = s.shelfPinned ? shelfFrame(visibleFrame: v, settings: s).maxY : v.minY
+        let top = max(v.minY, min(shelfBottom, bottom - 1))
+        let bounds = CGRect(x: v.minX, y: top, width: max(1, v.width), height: max(1, bottom - top))
+        return insetKeepingOnePoint(bounds, by: gap - exposedGlass)
+    }
+
+    /// Fixed content padding inside the workspace glass, independent of the outer gap.
     public static func availableFrame(visibleFrame v: CGRect, settings s: StageSettings) -> CGRect {
-        let g = s.gap, top = s.shelfPinned ? s.shelfHeight + g : 0
-        return CGRect(x: v.minX + g, y: v.minY + g + top, width: v.width - 2 * g, height: v.height - 2 * g - top)
+        insetKeepingOnePoint(workspaceGlassFrame(visibleFrame: v, settings: s), by: 12)
+    }
+
+    private static func insetKeepingOnePoint(_ frame: CGRect, by inset: CGFloat) -> CGRect {
+        frame.insetBy(dx: min(inset, (frame.width - 1) / 2), dy: min(inset, (frame.height - 1) / 2))
     }
 
     /// The window the pinned shelf steps behind so that windows over it can be clicked: dialogs,
@@ -206,9 +226,8 @@ public enum FrameMath {
     /// - Zoomed, filled and tiled windows (every edge on an edge or midline of the visible frame,
     ///   tile margins included) are mapped onto the same lines of the available area, so "fill"
     ///   covers exactly the window area and halves stay halves.
-    /// - Frames already inside the available area are left alone. Elsewhere only the top is
-    ///   enforced, where the shelf drops down: a window moved above it is shifted down, one resized
-    ///   into it is trimmed.
+    /// - Frames crossing the shelf or taskbar move back inside. Resizing against either edge trims
+    ///   the dragged edge when enough room remains.
     public static func fit(_ frame: CGRect, visible v: CGRect, available a: CGRect,
                            previous: CGRect? = nil, tolerance t: CGFloat = 24) -> CGRect {
         func snap(_ value: CGFloat, _ lines: [(CGFloat, CGFloat)]) -> CGFloat? {
@@ -231,6 +250,11 @@ public enum FrameMath {
             let kept = min(frame.maxY, a.maxY) - a.minY
             if resized, kept >= minimumTrim { r.size.height = kept }
             r.origin.y = a.minY
+        }
+        if r.maxY > a.maxY {
+            let kept = a.maxY - r.minY
+            if resized, kept >= minimumTrim { r.size.height = kept }
+            r.origin.y = a.maxY - r.height
         }
         return r
     }

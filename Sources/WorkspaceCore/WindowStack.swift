@@ -49,13 +49,24 @@ public struct WindowStack: Equatable, Sendable, Codable {
         windows.removeAll { $0 == id }
     }
 
+    /// Changes the window on a card while keeping its place in the deck.
+    mutating func replace(_ id: WindowID, with replacement: WindowID) {
+        guard let index = windows.firstIndex(of: id), !contains(replacement) else { return }
+        windows[index] = replacement
+    }
+
     public mutating func swap(_ a: WindowID, _ b: WindowID) {
         guard let i = windows.firstIndex(of: a), let j = windows.firstIndex(of: b) else { return }
         windows.swapAt(i, j)
     }
 
     public mutating func prune(keeping ids: Set<WindowID>) {
-        windows.removeAll { !ids.contains($0) }
+        remapWindows { ids.contains($0) ? $0 : nil }
+    }
+
+    /// Updates saved cards in place and drops cards without a replacement.
+    mutating func remapWindows(_ transform: (WindowID) -> WindowID?) {
+        windows = windows.compactMap(transform)
     }
 
     // MARK: Flipping

@@ -3,22 +3,30 @@ import Foundation
 import Testing
 @testable import WorkspaceCore
 
-private func window(_ id: UInt32, pid: Int32 = 100, bundle: String? = "com.example.editor", title: String? = nil,
+private func window(_ id: UInt32, pid: Int32? = nil, bundle: String? = "com.example.editor", title: String? = nil,
                     resizable: Bool = true, frame: CGRect = CGRect(x: 400, y: 100, width: 600, height: 400)) -> WindowDescriptor {
-    WindowDescriptor(id: WindowID(id), pid: pid, bundleID: bundle, frame: frame, title: title, isResizable: resizable)
+    WindowDescriptor(id: WindowID(id), pid: pid ?? Int32(100 + id), bundleID: bundle, frame: frame, title: title, isResizable: resizable)
 }
 
 private func w(_ n: UInt32) -> WindowID { WindowID(n) }
 
-/// Window area of the laptop: its visible frame (224, 30, 1376, 970) inside the 12 pt outer gap.
-private let area = CGRect(x: 236, y: 42, width: 1352, height: 946)
+/// Displays for the tiling and drag tests, whose inputs and expected cells use absolute
+/// coordinates. The laptop's visible frame leaves the area below after the 14 pt total
+/// edge inset and the 44 pt taskbar reservation.
+private let tilingDisplays = [
+    DisplayInfo(id: 1, name: "Built-in", frame: CGRect(x: 0, y: 0, width: 1620, height: 1020),
+                visibleFrame: CGRect(x: 222, y: 28, width: 1380, height: 974), isMain: true),
+    DisplayInfo(id: 2, name: "Studio Display", frame: Fixtures.external.frame.offsetBy(dx: 20, dy: 0),
+                visibleFrame: Fixtures.external.visibleFrame.offsetBy(dx: 20, dy: 0), isMain: false),
+]
+private let area = CGRect(x: 236, y: 42, width: 1352, height: 902)
 /// Halves with the default 8 pt inner gap.
-private let leftHalf = CGRect(x: 236, y: 42, width: 672, height: 946)
-private let rightHalf = CGRect(x: 916, y: 42, width: 672, height: 946)
+private let leftHalf = CGRect(x: 236, y: 42, width: 672, height: 902)
+private let rightHalf = CGRect(x: 916, y: 42, width: 672, height: 902)
 
 /// "代码" active on the laptop with windows 1 (left) and 2 (right, focused).
 private func tiledPair(extra: String = "") throws -> WorkspaceState {
-    var state = try Fixtures.threeWorkspaces(extra: extra)
+    var state = try Fixtures.threeWorkspaces(displays: tilingDisplays, extra: extra)
     _ = state.noteFocusedDisplay(1)
     _ = state.assignNewWindow(window(1), now: Fixtures.t0)
     _ = state.noteFocus(w(1), now: Fixtures.t0)
@@ -38,6 +46,30 @@ struct TilingTests {
         #expect(state.windows[w(1)]?.frame == CGRect(x: 400, y: 100, width: 600, height: 400))
     }
 
+    @Test func selectingASiblingKeepsTheResizedSplit() throws {
+        var state = try tiledPair()
+        _ = state.perform(.resize(.grow), now: Fixtures.t0)
+        let appCell = try #require(state.placedFrame(of: w(1)))
+        let otherCell = try #require(state.placedFrame(of: w(2)))
+        #expect(appCell != leftHalf)
+        _ = state.assignNewWindow(window(3, pid: 101), now: Fixtures.t0)
+        _ = state.noteFocus(w(3), now: Fixtures.t0)
+        #expect(!state.isVisible(w(1)))
+        #expect(state.isVisible(w(3)))
+        #expect(state.placedFrame(of: w(3)) == appCell)
+        #expect(state.placedFrame(of: w(2)) == otherCell)
+
+        let selection = state.focusWindow(w(1))
+        #expect(selection.focusWindow == w(1))
+        #expect(selection.layoutChanged)
+        #expect(state.focusedWindow == w(1))
+        #expect(state.isVisible(w(1)) && state.isVisible(w(2)))
+        #expect(!state.isVisible(w(3)))
+        #expect(state.placedFrame(of: w(1)) == appCell)
+        #expect(state.placedFrame(of: w(2)) == otherCell)
+        #expect(Set(state.windows.keys) == [w(1), w(2), w(3)])
+    }
+
     @Test func closingATiledWindowGivesItsSpaceBack() throws {
         var state = try tiledPair()
         _ = state.removeWindow(w(2), now: Fixtures.t0)
@@ -45,17 +77,31 @@ struct TilingTests {
         #expect(state.focusedWindow == w(1))
     }
 
+    @Test func closingTheActiveSiblingRestoresTheOtherWindowInTheSameCell() throws {
+        var state = try tiledPair()
+        _ = state.assignNewWindow(window(3, pid: 101), now: Fixtures.t0)
+        _ = state.noteFocus(w(3), now: Fixtures.t0)
+        #expect(state.placedFrame(of: w(3)) == leftHalf)
+
+        _ = state.removeWindow(w(3), now: Fixtures.t0)
+        #expect(state.windows[w(3)] == nil)
+        #expect(state.isVisible(w(1)) && state.isVisible(w(2)))
+        #expect(state.placedFrame(of: w(1)) == leftHalf)
+        #expect(state.placedFrame(of: w(2)) == rightHalf)
+    }
+
     @Test func floatRulesAndFixedSizeWindowsFloatAboveTheTree() throws {
         var state = try tiledPair(extra: #""floatRules": [ { "bundleId": "com.apple.systempreferences" }, { "bundleId": "com.example.chat", "title": "huddle" } ],"#)
         let settings = CGRect(x: 600, y: 200, width: 500, height: 400)
         _ = state.assignNewWindow(window(3, bundle: "com.apple.systempreferences", frame: settings), now: Fixtures.t0)
         _ = state.assignNewWindow(window(4, bundle: "com.example.chat", title: "Team Huddle"), now: Fixtures.t0)
-        _ = state.assignNewWindow(window(5, bundle: "com.example.chat", title: "General"), now: Fixtures.t0)
+        _ = state.assignNewWindow(window(5, pid: 104, bundle: "com.example.chat", title: "General"), now: Fixtures.t0)
         _ = state.assignNewWindow(window(6, bundle: "com.example.calculator", resizable: false), now: Fixtures.t0)
         #expect(state.windows[w(3)]?.isFloating == true)
         #expect(state.placedFrame(of: w(3)) == settings)
         #expect(state.windows[w(4)]?.isFloating == true)
         #expect(state.windows[w(5)]?.isFloating == false)
+        #expect(state.isVisible(w(4)) && state.isVisible(w(5)))
         #expect(state.windows[w(6)]?.isFloating == true)
         #expect(state.workspace(state.id("代码"))?.tree.windows.sorted() == [w(1), w(2), w(5)])
     }
@@ -145,7 +191,7 @@ struct LayoutSwitchingTests {
     }
 
     @Test func windowsFoundAtStartupStayInTheirCellsWhenLeavingBSP() throws {
-        var state = try Fixtures.threeWorkspaces()
+        var state = try Fixtures.threeWorkspaces(displays: tilingDisplays)
         // Their frames at startup are leftovers of some earlier layout, not free positions the user chose.
         for id in [UInt32(1), 2, 3] {
             state.adoptExistingWindow(window(id, frame: area), workspaceHint: nil)
@@ -163,8 +209,8 @@ struct LayoutSwitchingTests {
         _ = state.assignNewWindow(window(1, frame: CGRect(x: 900, y: 100, width: 500, height: 400)), now: Fixtures.t0)
         _ = state.assignNewWindow(window(2, frame: CGRect(x: 300, y: 100, width: 500, height: 400)), now: Fixtures.t0)
         _ = state.perform(.setLayout(.bsp), now: Fixtures.t0)
-        #expect(state.placedFrame(of: w(2)) == leftHalf)
-        #expect(state.placedFrame(of: w(1)) == rightHalf)
+        #expect(state.placedFrame(of: w(2)) == CGRect(x: 238, y: 44, width: 670, height: 898))
+        #expect(state.placedFrame(of: w(1)) == CGRect(x: 916, y: 44, width: 670, height: 898))
     }
 
     @Test func aSingleWindowCanFloatAndReturn() throws {
@@ -238,8 +284,8 @@ struct TilingCommandTests {
         _ = state.perform(.balance, now: Fixtures.t0)
         #expect(state.placedFrame(of: w(2)) == rightHalf)
         _ = state.perform(.rotate, now: Fixtures.t0)
-        #expect(state.placedFrame(of: w(1)) == CGRect(x: 236, y: 42, width: 1352, height: 469))
-        #expect(state.placedFrame(of: w(2)) == CGRect(x: 236, y: 519, width: 1352, height: 469))
+        #expect(state.placedFrame(of: w(1)) == CGRect(x: 236, y: 42, width: 1352, height: 447))
+        #expect(state.placedFrame(of: w(2)) == CGRect(x: 236, y: 497, width: 1352, height: 447))
     }
 
     @Test func tilingCommandsIgnoreFloatingWindows() throws {
@@ -309,8 +355,8 @@ struct TiledMouseTests {
         #expect(target.window == w(1))
         #expect(target.zone == .side(.up))
         #expect(state.dropTiledWindow(w(3), at: CGPoint(x: 572, y: 180)) == .inserted(beside: w(1), side: .up))
-        #expect(state.placedFrame(of: w(3)) == CGRect(x: 236, y: 42, width: 672, height: 469))
-        #expect(state.placedFrame(of: w(1)) == CGRect(x: 236, y: 519, width: 672, height: 469))
+        #expect(state.placedFrame(of: w(3)) == CGRect(x: 236, y: 42, width: 672, height: 447))
+        #expect(state.placedFrame(of: w(1)) == CGRect(x: 236, y: 497, width: 672, height: 447))
         // 2 takes the whole right side again.
         #expect(state.placedFrame(of: w(2)) == rightHalf)
     }
@@ -327,12 +373,12 @@ struct TiledMouseTests {
         let ws = state.id("代码")
         let split = try #require(state.splits(in: ws).first)
         #expect(split.axis == .horizontal)
-        #expect(split.divider == CGRect(x: 908, y: 42, width: 8, height: 946))
+        #expect(split.divider == CGRect(x: 908, y: 42, width: 8, height: area.height))
         let ratio = split.ratio(at: CGPoint(x: 576, y: 500), gap: 8)
         #expect(abs(ratio - 0.25) < 0.001)
         let moved = state.setSplitRatio(in: ws, at: split.path, to: ratio)
         #expect(moved)
-        #expect(state.placedFrame(of: w(1)) == CGRect(x: 236, y: 42, width: 336, height: 946))
+        #expect(state.placedFrame(of: w(1)) == CGRect(x: 236, y: 42, width: 336, height: area.height))
         // Dragged past the end, the split stops at the smallest share.
         #expect(split.ratio(at: CGPoint(x: 0, y: 0), gap: 8) == BSPTree.ratioRange.lowerBound)
         let noSplitThere = state.setSplitRatio(in: ws, at: [true], to: 0.5)
@@ -342,14 +388,15 @@ struct TiledMouseTests {
     @Test func droppingAlongAnEdgeOfTheWindowAreaGivesTheWindowThatWholeSide() throws {
         // 1 and 2 side by side; 1 dragged down within its own half, into the band along the bottom.
         var state = try tiledPair()
-        let bottomRow = CGRect(x: 236, y: 519, width: 1352, height: 469)
-        let target = try #require(state.dropTarget(for: w(1), at: CGPoint(x: 572, y: 950)))
+        let bottomRow = CGRect(x: 236, y: 497, width: 1352, height: 447)
+        let point = CGPoint(x: 572, y: 925)
+        let target = try #require(state.dropTarget(for: w(1), at: point))
         #expect(target.window == nil)
         #expect(target.zone == .dock(.down))
         #expect(target.frame == bottomRow)
-        #expect(state.dropTiledWindow(w(1), at: CGPoint(x: 572, y: 950)) == .docked(.down))
+        #expect(state.dropTiledWindow(w(1), at: point) == .docked(.down))
         #expect(state.placedFrame(of: w(1)) == bottomRow)
-        #expect(state.placedFrame(of: w(2)) == CGRect(x: 236, y: 42, width: 1352, height: 469))
+        #expect(state.placedFrame(of: w(2)) == CGRect(x: 236, y: 42, width: 1352, height: 447))
         // From there, the left edge makes it a column beside the other one again.
         #expect(state.dropTiledWindow(w(1), at: CGPoint(x: 260, y: 500)) == .docked(.left))
         #expect(state.placedFrame(of: w(1)) == leftHalf)
@@ -371,7 +418,7 @@ struct TiledMouseTests {
 
     @Test func resizingAnEdgeReflowsTheNeighbour() throws {
         var state = try tiledPair()
-        let changed = state.resizeTiledWindow(w(1), to: CGRect(x: 236, y: 42, width: 800, height: 946))
+        let changed = state.resizeTiledWindow(w(1), to: CGRect(x: 236, y: 42, width: 800, height: area.height))
         #expect(changed)
         #expect(abs(state.placedFrame(of: w(1))!.maxX - 1036) < 0.001)
         #expect(abs(state.placedFrame(of: w(2))!.minX - 1044) < 0.001)
@@ -393,13 +440,13 @@ struct TiledMouseTests {
         // Window 3 splits window 2: 2 above 3 on the right.
         var state = try tiledPair()
         _ = state.assignNewWindow(window(3), now: Fixtures.t0)
-        #expect(state.placedFrame(of: w(3)) == CGRect(x: 916, y: 519, width: 672, height: 469))
+        #expect(state.placedFrame(of: w(3)) == CGRect(x: 916, y: 497, width: 672, height: 447))
         // Window 2 is a terminal whose height snapped 14 pt short of its cell; only its left edge is dragged.
-        let changed = state.resizeTiledWindow(w(2), to: CGRect(x: 816, y: 42, width: 772, height: 455), edges: [.left])
+        let changed = state.resizeTiledWindow(w(2), to: CGRect(x: 816, y: 42, width: 772, height: 433), edges: [.left])
         #expect(changed)
         #expect(abs(state.placedFrame(of: w(1))!.maxX - 808) < 0.001)
         #expect(abs(state.placedFrame(of: w(3))!.minX - 816) < 0.001)
-        #expect(state.placedFrame(of: w(3))?.minY == 519)
+        #expect(state.placedFrame(of: w(3))?.minY == 497)
     }
 
     @Test func aLiveEdgeDragIsMeasuredFromWhereItBegan() throws {
@@ -410,7 +457,7 @@ struct TiledMouseTests {
         let three = try #require(state.placedFrame(of: w(3)))
         let baseline = try #require(state.workspace(state.id("代码"))?.tree)
         func drag(to maxX: CGFloat) {
-            _ = state.resizeTiledWindow(w(1), to: CGRect(x: 236, y: 42, width: maxX - 236, height: 946), edges: [.right],
+            _ = state.resizeTiledWindow(w(1), to: CGRect(x: 236, y: 42, width: maxX - 236, height: area.height), edges: [.right],
                                         from: baseline)
         }
         drag(to: 1100)
@@ -426,7 +473,7 @@ struct TiledMouseTests {
     @Test func aDraggedEdgeStopsAtTheNeighboursMinimum() throws {
         var state = try tiledPair()
         state.windowRefusedCell(w(2), actualSize: CGSize(width: 900, height: 500))
-        _ = state.resizeTiledWindow(w(1), to: CGRect(x: 236, y: 42, width: 764, height: 946), edges: [.right])
+        _ = state.resizeTiledWindow(w(1), to: CGRect(x: 236, y: 42, width: 764, height: area.height), edges: [.right])
         #expect(abs(state.placedFrame(of: w(1))!.maxX - 680) < 0.001)
         #expect(abs(state.placedFrame(of: w(2))!.width - 900) < 0.001)
     }
@@ -436,7 +483,7 @@ struct TiledMouseTests {
         state.windowRefusedCell(w(2), actualSize: CGSize(width: 900, height: 500))
         state.windowRefusedCell(w(1), actualSize: CGSize(width: 600, height: 500))
         // 600 + 900 do not fit in 1344 pt: the windows overlap wherever the line is.
-        _ = state.resizeTiledWindow(w(1), to: CGRect(x: 236, y: 42, width: 464, height: 946), edges: [.right])
+        _ = state.resizeTiledWindow(w(1), to: CGRect(x: 236, y: 42, width: 464, height: area.height), edges: [.right])
         #expect(abs(state.placedFrame(of: w(1))!.maxX - 700) < 0.001)
     }
 
@@ -444,7 +491,7 @@ struct TiledMouseTests {
         var state = try tiledPair()
         state.windowRefusedCell(w(2), actualSize: CGSize(width: 900, height: 500))
         // The app lets the user make it 588 pt wide after all.
-        _ = state.resizeTiledWindow(w(2), to: CGRect(x: 1000, y: 42, width: 588, height: 946), edges: [.left])
+        _ = state.resizeTiledWindow(w(2), to: CGRect(x: 1000, y: 42, width: 588, height: area.height), edges: [.left])
         #expect(state.windows[w(2)]?.minimumSize == CGSize(width: 588, height: 0))
         #expect(abs(state.placedFrame(of: w(2))!.minX - 1000) < 0.001)
     }
@@ -466,8 +513,8 @@ struct TiledMouseTests {
         #expect(state.isTiled(w(2)))
         // Only the width did not fit; the height is not a minimum.
         #expect(state.windows[w(2)]?.minimumSize == CGSize(width: 900, height: 0))
-        #expect(state.placedFrame(of: w(2)).map { PlacementCheck.matches($0, CGRect(x: 688, y: 42, width: 900, height: 946)) } == true)
-        #expect(state.placedFrame(of: w(1)).map { PlacementCheck.matches($0, CGRect(x: 236, y: 42, width: 444, height: 946)) } == true)
+        #expect(state.placedFrame(of: w(2)).map { PlacementCheck.matches($0, CGRect(x: 688, y: 42, width: 900, height: area.height)) } == true)
+        #expect(state.placedFrame(of: w(1)).map { PlacementCheck.matches($0, CGRect(x: 236, y: 42, width: 444, height: area.height)) } == true)
         // Refusing a cell that already is as large as it gets changes nothing.
         let again = state.windowRefusedCell(w(2), actualSize: CGSize(width: 900, height: 500))
         #expect(!again)
@@ -485,14 +532,14 @@ struct TiledMouseTests {
     @Test func newWindowsTakeHalfOfTheCellTheySplit() throws {
         var state = try tiledPair()
         _ = state.assignNewWindow(window(3), now: Fixtures.t0)
-        state.windowRefusedCell(w(2), actualSize: CGSize(width: 800, height: 469))
-        #expect(state.placedFrame(of: w(2)).map { PlacementCheck.matches($0, CGRect(x: 788, y: 42, width: 800, height: 469)) } == true)
+        state.windowRefusedCell(w(2), actualSize: CGSize(width: 800, height: 447))
+        #expect(state.placedFrame(of: w(2)).map { PlacementCheck.matches($0, CGRect(x: 788, y: 42, width: 800, height: 447)) } == true)
         _ = state.noteFocus(w(2), now: Fixtures.t0)
         _ = state.assignNewWindow(window(4), now: Fixtures.t0)
         // Window 2 sits in a vertical split, so window 4 splits it side by side, both at half its
         // width; its minimum is only honoured again once the app refuses the smaller cell.
-        #expect(state.placedFrame(of: w(2)).map { PlacementCheck.matches($0, CGRect(x: 788, y: 42, width: 396, height: 469)) } == true)
-        #expect(state.placedFrame(of: w(4)).map { PlacementCheck.matches($0, CGRect(x: 1192, y: 42, width: 396, height: 469)) } == true)
+        #expect(state.placedFrame(of: w(2)).map { PlacementCheck.matches($0, CGRect(x: 788, y: 42, width: 396, height: 447)) } == true)
+        #expect(state.placedFrame(of: w(4)).map { PlacementCheck.matches($0, CGRect(x: 1192, y: 42, width: 396, height: 447)) } == true)
     }
 
     @Test func aStackCardRefusingTheAreaStaysInTheStack() throws {
@@ -515,6 +562,26 @@ struct SuspendedWindowTests {
         return state
     }
 
+    @Test func minimizingTheActiveSiblingKeepsTheAppSlotAndRestoringAllowsSelection() throws {
+        var state = try tiledPair()
+        _ = state.assignNewWindow(window(3, pid: 101), now: Fixtures.t0)
+        _ = state.noteFocus(w(3), now: Fixtures.t0)
+        #expect(!state.isVisible(w(1)))
+
+        state.setMinimized(w(3), true)
+        #expect(state.isVisible(w(1)))
+        #expect(!state.isVisible(w(3)))
+        #expect(state.placedFrame(of: w(1)) == leftHalf)
+        #expect(state.placedFrame(of: w(2)) == rightHalf)
+
+        state.setMinimized(w(3), false)
+        #expect([w(1), w(3)].filter { state.isVisible($0) }.count == 1)
+        #expect(state.focusWindow(w(3)).focusWindow == w(3))
+        #expect(!state.isVisible(w(1)) && state.isVisible(w(3)))
+        #expect(state.placedFrame(of: w(3)) == leftHalf)
+        #expect(state.placedFrame(of: w(2)) == rightHalf)
+    }
+
     @Test func windowsOfAHiddenAppGiveTheirCellBackUntilShown() throws {
         var state = try threeWindows()
         state.setAppHidden(pid: 200, true)
@@ -531,14 +598,14 @@ struct SuspendedWindowTests {
         var state = try threeWindows()
         _ = state.noteFocus(w(3), now: Fixtures.t0)
         _ = state.noteFocus(w(2), now: Fixtures.t0)
-        #expect(state.windowsToDim() == [w(3)])
+        #expect(state.windowsToDim() == [w(1), w(3)])
         _ = state.noteFocus(w(3), now: Fixtures.t0)
         _ = state.switchTo(state.workspaces[1].id, now: Fixtures.t0)
         state.setAppHidden(pid: 200, true)
         // Coming back focuses a window that is on screen, not the hidden one used last.
         let transition = state.switchTo(state.id("代码"), now: Fixtures.t0)
         #expect(transition.focusWindow == w(2))
-        #expect(state.windowsToDim().isEmpty)
+        #expect(state.windowsToDim() == [w(1)])
         #expect(state.previewOrder(of: state.id("代码")).first == w(3))
     }
 
@@ -586,6 +653,88 @@ struct RestoreLayoutTests {
 
         state.restoreLayout(of: state.id("代码"), mode: .float, tree: tree)
         #expect(state.workspace(state.id("代码"))?.layout == .float)
+    }
+
+    @Test func restoreLayoutKeepsSavedPaneDocumentOverFirstSiblingInBSPAndStack() throws {
+        // [P2-3]: AX may enumerate doc A before saved doc B for the same app PID.
+        for mode in [LayoutMode.bsp, LayoutMode.stack] {
+            var state = try Fixtures.threeWorkspaces()
+            _ = state.noteFocusedDisplay(1)
+            let wsID = state.id("代码")
+            let f = CGRect(x: 100, y: 100, width: 500, height: 400)
+            // Adopt doc A first, then doc B, both with pid 42; also another app w(3) with pid 99.
+            state.adoptExistingWindow(window(1, pid: 42, frame: f), workspaceHint: wsID)
+            state.adoptExistingWindow(window(2, pid: 42, frame: f), workspaceHint: wsID)
+            state.adoptExistingWindow(window(3, pid: 99, frame: f), workspaceHint: wsID)
+
+            var savedTree = BSPTree()
+            var savedStack = WindowStack()
+            let area = try #require(state.area(of: wsID))
+            if mode == .bsp {
+                savedTree.insert(w(2), splitting: nil, in: area, gap: 8)
+                savedTree.insert(w(3), splitting: w(2), in: area, gap: 8)
+            } else {
+                savedStack.insert(w(3))
+                savedStack.insert(w(2))
+            }
+
+            state.restoreLayout(of: wsID, mode: mode, tree: savedTree, stack: savedStack)
+            let ws = try #require(state.workspace(wsID))
+            if mode == .bsp {
+                #expect(Set(ws.tree.windows) == [w(2), w(3)])
+                #expect(!ws.tree.windows.contains(w(1)))
+            } else {
+                #expect(Set(ws.stack.windows) == [w(2), w(3)])
+                #expect(!ws.stack.windows.contains(w(1)))
+            }
+            #expect(state.isVisible(w(2)))
+            #expect(!state.isVisible(w(1)))
+        }
+    }
+
+    @Test func settingsRebuildPreservesUnfloatedTiledFramesOnFloatSwitch() throws {
+        // [P2-4]: Workspace defaults to .float in config, switches to .bsp, opens overlapping apps,
+        // rebuilds state (like Coordinator.applySettings), then switches back to .float.
+        let data = Data(#"{"workspaces":[{"name":"FreeDefault","layout":"free"}]}"#.utf8)
+        let config = try ConfigLoader.resolve(data: data).config
+        var old = WorkspaceState(config: config, displays: [Fixtures.laptop])
+        _ = old.noteFocusedDisplay(1)
+        let wsID = old.id("FreeDefault")
+        _ = old.perform(.setLayout(.bsp), now: Fixtures.t0)
+
+        let sameInitial = CGRect(x: 120, y: 120, width: 520, height: 420)
+        _ = old.assignNewWindow(window(1, pid: 101, frame: sameInitial), now: Fixtures.t0)
+        _ = old.assignNewWindow(window(2, pid: 102, frame: sameInitial), now: Fixtures.t0)
+        let tiledBefore = old.placedFrames(in: wsID)
+        #expect(tiledBefore[w(1)] != tiledBefore[w(2)])
+        #expect(old.windows[w(1)]?.hasFloatFrame == false)
+        #expect(old.windows[w(2)]?.hasFloatFrame == false)
+
+        // Mimic Coordinator.applySettings rebuild.
+        var fresh = WorkspaceState(config: config, displays: [Fixtures.laptop])
+        let oldWS = try #require(old.workspace(wsID))
+        let hint = fresh.workspaces.first { $0.index == oldWS.index }?.id
+        for id in oldWS.windowOrder {
+            guard let win = old.windows[id] else { continue }
+            fresh.adoptExistingWindow(
+                WindowDescriptor(id: id, pid: win.pid, bundleID: win.bundleID, frame: win.frame),
+                workspaceHint: hint, floating: win.isFloating, hasFloatFrame: hint != nil ? win.hasFloatFrame : nil
+            )
+        }
+        if let hint {
+            fresh.restoreLayout(of: hint, mode: oldWS.layout, tree: oldWS.tree, stack: oldWS.stack)
+        }
+        _ = fresh.switchTo(try #require(hint), now: Fixtures.t0)
+        #expect(fresh.windows[w(1)]?.hasFloatFrame == false)
+        #expect(fresh.windows[w(2)]?.hasFloatFrame == false)
+
+        // Switching back to .float must retain distinct tiled positions instead of overlapping initial frames.
+        _ = fresh.perform(.setLayout(.float), now: Fixtures.t0)
+        let f1 = try #require(fresh.windows[w(1)]?.frame)
+        let f2 = try #require(fresh.windows[w(2)]?.frame)
+        #expect(f1 != f2)
+        #expect(f1 == tiledBefore[w(1)])
+        #expect(f2 == tiledBefore[w(2)])
     }
 }
 

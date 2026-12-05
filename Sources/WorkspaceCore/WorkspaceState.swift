@@ -7,7 +7,8 @@ import Foundation
 ///
 /// All methods are pure state transitions. The platform layer reads `isVisible(_:)` and
 /// `placedFrame(of:)` to show or park windows and acts on the returned `Transition` for focus changes.
-/// In stack layout the focused window is the front card: whatever gets focus comes to the front.
+/// Each workspace gives an ordinary app one pane per running process. Its most recently selected
+/// eligible window represents the app; explicit floating windows stay independent.
 public struct WorkspaceState: Sendable {
     /// How long focus notifications that contradict our own action are treated as echoes.
     public static let echoWindow: TimeInterval = 0.6
@@ -17,6 +18,7 @@ public struct WorkspaceState: Sendable {
     static let fallbackArea = CGRect(x: 0, y: 0, width: 1600, height: 1000)
 
     public private(set) var workspaces: [Workspace]
+    private var workspaceIndex: [WorkspaceID: Int] = [:]
     public private(set) var displays: [DisplayInfo]
     public private(set) var activeWorkspace: [DisplayID: WorkspaceID] = [:]
     public private(set) var previousWorkspace: [DisplayID: WorkspaceID] = [:]
@@ -46,13 +48,18 @@ public struct WorkspaceState: Sendable {
         layout = config.layout
         dim = config.dim
         self.displays = []
+        rebuildWorkspaceIndex()
         updateDisplays(displays)
+    }
+
+    private mutating func rebuildWorkspaceIndex() {
+        workspaceIndex = Dictionary(uniqueKeysWithValues: workspaces.enumerated().map { ($1.id, $0) })
     }
 
     // MARK: Queries
 
     public func workspace(_ id: WorkspaceID) -> Workspace? {
-        workspaces.first { $0.id == id }
+        workspaceIndex[id].map { workspaces[$0] }
     }
 
     public func workspaces(on display: DisplayID) -> [Workspace] {
@@ -77,10 +84,17 @@ public struct WorkspaceState: Sendable {
         activeWorkspace.values.contains(workspace)
     }
 
-    /// On screen: in an active workspace and not a card behind the front one.
+    /// On screen in an active workspace: a floating window, or an ordinary pane shown by its layout.
     public func isVisible(_ window: WindowID) -> Bool {
-        guard let managed = windows[window], isActive(managed.workspace) else { return false }
-        return !isBehindFront(window)
+        guard let managed = windows[window], !managed.isSuspended, isActive(managed.workspace),
+              let ws = workspace(managed.workspace) else { return false }
+        return isPaneWindow(managed, in: ws) && !isBehindFront(window)
+    }
+
+    private func isPaneWindow(_ window: ManagedWindow, in ws: Workspace) -> Bool {
+        if window.isFloating { return true }
+        if ws.layout.isTiling { return ws.tiles(window.id) }
+        return representative(for: window.pid, in: ws) == window.id
     }
 
     /// A card of a deck-layout workspace other than its front one. It is parked like the windows
@@ -135,13 +149,31 @@ public struct WorkspaceState: Sendable {
 
     /// Back-to-front stacking for previews. Suspended (minimized, hidden or full-screen) windows go
     /// behind everything: they have no cell and show only a last frame or icon, which must not cover
-    /// live content. Tiled windows come next, floating ones last, each group oldest focus first.
+    /// Shown windows and deck cards come next, each group oldest focus first and floating windows last.
     public func previewOrder(of workspace: WorkspaceID) -> [WindowID] {
         guard let ws = self.workspace(workspace) else { return [] }
-        let backToFront = Array(ws.windowOrder.reversed())
-        let suspended = backToFront.filter { windows[$0]?.isSuspended == true }
-        let shown = backToFront.filter { windows[$0]?.isSuspended == false }
-        return suspended + shown.filter(isTiled) + shown.filter { !isTiled($0) }
+        let reps = ws.layout == .float ? paneRepresentatives(in: ws) : [:]
+        let tiledIDs: Set<WindowID> = switch ws.layout {
+        case .bsp: Set(ws.tree.windows)
+        case .stack: Set(ws.stack.windows)
+        case .float: []
+        }
+        var suspended: [WindowID] = []
+        var tiled: [WindowID] = []
+        var floating: [WindowID] = []
+        for id in ws.windowOrder.reversed() {
+            guard let window = windows[id] else { continue }
+            if window.isSuspended {
+                suspended.append(id)
+            } else if window.isFloating {
+                floating.append(id)
+            } else if ws.layout.isTiling {
+                if tiledIDs.contains(id) { tiled.append(id) }
+            } else if reps[window.pid] == id {
+                floating.append(id)
+            }
+        }
+        return suspended + tiled + floating
     }
 
     /// Windows to dim: on each display, those of apps other than the one in front there — the
@@ -152,11 +184,99 @@ public struct WorkspaceState: Sendable {
         var result: Set<WindowID> = []
         for (display, active) in activeWorkspace {
             guard let ws = workspace(active) else { continue }
-            let shown = ws.windowOrder.filter { windows[$0]?.isSuspended == false && isVisible($0) }
-            let keep = display == focusedDisplay ? focusedPID : shown.first.flatMap { windows[$0]?.pid }
-            result.formUnion(shown.filter { windows[$0]?.pid != keep })
+            let reps = ws.layout == .float ? paneRepresentatives(in: ws) : [:]
+            let bspSet = ws.layout == .bsp ? Set(ws.tree.windows) : []
+            var shown: [(id: WindowID, pid: Int32)] = []
+            for id in ws.windowOrder {
+                guard let window = windows[id], !window.isSuspended else { continue }
+                let visible: Bool
+                if window.isFloating {
+                    visible = true
+                } else {
+                    switch ws.layout {
+                    case .bsp: visible = bspSet.contains(id)
+                    case .stack: visible = ws.stack.front == id
+                    case .float: visible = reps[window.pid] == id
+                    }
+                }
+                if visible { shown.append((id, window.pid)) }
+            }
+            let keep = display == focusedDisplay ? focusedPID : shown.first?.pid
+            for entry in shown where entry.pid != keep { result.insert(entry.id) }
         }
         return result
+    }
+
+    public struct PlacementEntry: Equatable, Sendable {
+        public let id: WindowID
+        public let pid: Int32
+        public let workspace: WorkspaceID
+        public let display: DisplayID?
+        public let frame: CGRect
+        public let isVisible: Bool
+        public let isTiled: Bool
+    }
+
+    /// Single-pass placement plan for every non-suspended window (optionally excluding a dragged window).
+    public func placementPlan(excluding excluded: WindowID? = nil) -> [PlacementEntry] {
+        var areaByDisplay: [DisplayID: CGRect] = [:]
+        for d in displays {
+            areaByDisplay[d.id] = StageGeometry.availableFrame(visibleFrame: d.visibleFrame, settings: stage)
+        }
+        let activeSet = Set(activeWorkspace.values)
+        let gap = CGFloat(layout.innerGap)
+
+        struct WSContext {
+            let ws: Workspace
+            let active: Bool
+            let frames: [WindowID: CGRect]
+            let tiledSet: Set<WindowID>
+            let reps: [Int32: WindowID]
+        }
+
+        var contexts: [WorkspaceID: WSContext] = [:]
+        contexts.reserveCapacity(workspaces.count)
+        for ws in workspaces {
+            let active = activeSet.contains(ws.id)
+            let frames: [WindowID: CGRect]
+            let tiledSet: Set<WindowID>
+            if let d = ws.display, let area = areaByDisplay[d] {
+                switch ws.layout {
+                case .bsp:
+                    frames = ws.tree.frames(in: area, gap: gap)
+                    tiledSet = Set(ws.tree.windows)
+                case .stack:
+                    frames = ws.stack.frames(in: area, gap: gap)
+                    tiledSet = Set(ws.stack.windows)
+                case .float:
+                    frames = [:]
+                    tiledSet = []
+                }
+            } else {
+                frames = [:]
+                switch ws.layout {
+                case .bsp: tiledSet = Set(ws.tree.windows)
+                case .stack: tiledSet = Set(ws.stack.windows)
+                case .float: tiledSet = []
+                }
+            }
+            let reps = active && ws.layout == .float ? paneRepresentatives(in: ws) : [:]
+            contexts[ws.id] = WSContext(ws: ws, active: active, frames: frames, tiledSet: tiledSet, reps: reps)
+        }
+
+        var plan: [PlacementEntry] = []
+        plan.reserveCapacity(windows.count)
+        for (id, window) in windows where !window.isSuspended && id != excluded {
+            guard let ctx = contexts[window.workspace] else { continue }
+            let tiled = ctx.ws.layout.isTiling && ctx.tiledSet.contains(id)
+            let pane = window.isFloating || (ctx.ws.layout.isTiling ? tiled : ctx.reps[window.pid] == id)
+            let behind = ctx.ws.layout == .stack && tiled && ctx.ws.stack.front != id
+            let visible = ctx.active && pane && !behind
+            let frame = ctx.frames[id] ?? window.frame
+            plan.append(PlacementEntry(id: id, pid: window.pid, workspace: ctx.ws.id, display: ctx.ws.display,
+                                       frame: frame, isVisible: visible, isTiled: tiled))
+        }
+        return plan
     }
 
     /// True for windows placed by their workspace's BSP tree or stack.
@@ -228,6 +348,10 @@ public struct WorkspaceState: Sendable {
     /// Activates the workspace on the display it belongs to and moves keyboard focus there.
     /// Never moves the workspace to another display.
     public mutating func switchTo(_ id: WorkspaceID, now: Date) -> Transition {
+        switchTo(id, focusing: nil, now: now)
+    }
+
+    private mutating func switchTo(_ id: WorkspaceID, focusing preferred: WindowID?, now: Date) -> Transition {
         guard let ws = workspace(id), let d = ws.display else { return .none }
         let changed = activeWorkspace[d] != id
         if changed {
@@ -236,10 +360,15 @@ public struct WorkspaceState: Sendable {
             programmaticUntil = now.addingTimeInterval(Self.echoWindow)
         }
         focusedDisplay = d
-        let target = ws.windowOrder.first { windows[$0]?.isSuspended == false }
-        if let target { focusedWindow = target }
-        let revealed = reveal(target)
-        return Transition(layoutChanged: changed || revealed, focusWindow: target, focusDisplay: d)
+        let target = preferred.flatMap { windows[$0]?.isSuspended == false ? $0 : nil }
+            ?? ws.windowOrder.first { windows[$0]?.isSuspended == false }
+        guard let target else {
+            focusedWindow = nil
+            return Transition(layoutChanged: changed, focusDisplay: d)
+        }
+        var transition = focusWindow(target)
+        transition.layoutChanged = transition.layoutChanged || changed
+        return transition
     }
 
     private mutating func switchRelative(by offset: Int, now: Date) -> Transition {
@@ -265,32 +394,26 @@ public struct WorkspaceState: Sendable {
         let source = window.workspace
         let sourceDisplay = workspace(source)?.display
 
-        untile(id, from: source)
-        removeFromOrder(id, in: source)
-        insertInOrder(id, in: target, atFront: true)
+        detach(window)
         windows[id]?.workspace = target
-        tile(id)
         if let sourceDisplay, sourceDisplay != targetDisplay,
            let from = availableFrame(for: sourceDisplay), let to = availableFrame(for: targetDisplay) {
             windows[id]?.frame = FrameMath.remap(window.frame, from: from, to: to)
         }
+        joinPane(id, in: target, atFront: true)
         echoUntil[id] = now.addingTimeInterval(Self.echoWindow)
-        reveal(id)
 
         guard focusedWindow == id else { return Transition(layoutChanged: true) }
-        let next = nextFocus(in: source)
-        focusedWindow = next
-        reveal(next)
+        focusedWindow = nil
+        let next = isActive(source) ? nextFocus(in: source) : nil
+        if let next { _ = focusWindow(next) }
         return Transition(layoutChanged: true, focusWindow: next, focusDisplay: sourceDisplay)
     }
 
     /// Sends the focused window to another workspace, then switches there and focuses it.
     public mutating func moveFocusedWindowAndFollow(to target: WorkspaceID, now: Date) -> Transition {
         guard let id = focusedWindow, moveFocusedWindow(to: target, now: now) != .none else { return .none }
-        echoUntil[id] = nil
-        var transition = switchTo(target, now: now)
-        focusedWindow = id
-        transition.focusWindow = id
+        var transition = switchTo(target, focusing: id, now: now)
         transition.layoutChanged = true
         return transition
     }
@@ -304,14 +427,10 @@ public struct WorkspaceState: Sendable {
         let route = descriptor.bundleID.flatMap { appRules[$0] }.flatMap { workspace($0.workspace) != nil ? $0 : nil }
         guard let target = route?.workspace ?? operationWorkspace else { return .none }
         insert(descriptor, into: target, atFront: true, floating: shouldFloat(descriptor))
-        reveal(descriptor.id)
 
         guard !isActive(target) else { return Transition(layoutChanged: isTiled(descriptor.id)) }
         if route?.follow == true {
-            var transition = switchTo(target, now: now)
-            focusedWindow = descriptor.id
-            transition.focusWindow = descriptor.id
-            return transition
+            return switchTo(target, focusing: descriptor.id, now: now)
         }
         // Routed away: keep the user here and hand focus back to the current workspace.
         echoUntil[descriptor.id] = now.addingTimeInterval(Self.echoWindow)
@@ -335,28 +454,39 @@ public struct WorkspaceState: Sendable {
 
     public mutating func removeWindow(_ id: WindowID, now: Date) -> Transition {
         guard let window = windows[id] else { return .none }
-        untile(id, from: window.workspace)
+        let changed = detach(window)
         windows[id] = nil
-        removeFromOrder(id, in: window.workspace)
         echoUntil[id] = nil
         // The app usually focuses one of its remaining windows, possibly a parked one.
         programmaticUntil = now.addingTimeInterval(Self.echoWindow)
-        guard focusedWindow == id else { return .none }
+        guard focusedWindow == id else { return Transition(layoutChanged: changed) }
         focusedWindow = nil
-        let next = isActive(window.workspace) ? nextFocus(in: window.workspace) : nil
-        focusedWindow = next
-        return Transition(layoutChanged: reveal(next), focusWindow: next)
+        guard let next = isActive(window.workspace) ? nextFocus(in: window.workspace) : nil else {
+            return Transition(layoutChanged: changed)
+        }
+        var transition = focusWindow(next)
+        transition.layoutChanged = transition.layoutChanged || changed
+        return transition
     }
 
     /// The window left the managed display. It is forgotten without moving focus: the user is
     /// still working with it over there.
     public mutating func releaseWindow(_ id: WindowID) {
         guard let window = windows[id] else { return }
-        untile(id, from: window.workspace)
+        detach(window)
         windows[id] = nil
-        removeFromOrder(id, in: window.workspace)
         echoUntil[id] = nil
         if focusedWindow == id { focusedWindow = nil }
+    }
+
+    /// Selects a window of an active workspace and brings its pane into view. A parked ordinary
+    /// sibling takes over its app's pane, and a selected deck card comes to the front.
+    public mutating func focusWindow(_ id: WindowID) -> Transition {
+        guard let window = windows[id], !window.isSuspended, let ws = workspace(window.workspace),
+              let d = ws.display, activeWorkspace[d] == ws.id else { return .none }
+        echoUntil[id] = nil
+        let changed = selectWindow(window, in: ws, on: d)
+        return Transition(layoutChanged: changed, focusWindow: id, focusDisplay: d)
     }
 
     /// Focus notification from the system (click, Dock, ⌘Tab, app-internal changes).
@@ -370,12 +500,7 @@ public struct WorkspaceState: Sendable {
         let active = activeWorkspace[d] == ws.id
         if !active, now < programmaticUntil { return .none }
 
-        focusedWindow = id
-        focusedDisplay = d
-        removeFromOrder(id, in: ws.id)
-        insertInOrder(id, in: ws.id, atFront: true)
-        // Focus on a card behind the front one (⌘Tab, the Dock) brings it to the front.
-        let revealed = reveal(id)
+        let revealed = selectWindow(window, in: ws, on: d)
         guard !active else { return Transition(layoutChanged: revealed, focusDisplay: d) }
         previousWorkspace[d] = activeWorkspace[d]
         activeWorkspace[d] = ws.id
@@ -389,27 +514,32 @@ public struct WorkspaceState: Sendable {
         return .none
     }
 
-    /// Minimized windows leave the tree and are inserted again when restored.
+    /// Minimized windows give up their pane while they are suspended.
     public mutating func setMinimized(_ id: WindowID, _ minimized: Bool) {
-        guard windows[id] != nil else { return }
-        windows[id]?.isMinimized = minimized
-        retile(id)
+        setSuspension(id, \.isMinimized, to: minimized)
     }
 
-    /// Windows of a hidden app (⌘H) leave the tree like minimized ones and are inserted again
-    /// when the app is shown, instead of leaving empty cells behind.
+    /// Updates the whole app before resolving its panes, so hiding and showing use focus order.
     public mutating func setAppHidden(pid: Int32, _ hidden: Bool) {
-        for id in windows.keys.sorted() where windows[id]?.pid == pid {
-            windows[id]?.isAppHidden = hidden
-            retile(id)
+        for ws in workspaces {
+            let members = ws.windowOrder.filter { windows[$0]?.pid == pid }
+            guard !members.isEmpty else { continue }
+            let previous = representative(for: pid, in: ws)
+            for id in members { windows[id]?.isAppHidden = hidden }
+            updatePane(for: pid, in: ws.id, replacing: previous)
         }
     }
 
-    /// Native full screen takes a window to a Space of its own; its cell is given back meanwhile.
+    /// Native full screen takes a window to a Space of its own; it gives up its pane meanwhile.
     public mutating func setFullscreen(_ id: WindowID, _ fullscreen: Bool) {
-        guard windows[id] != nil else { return }
-        windows[id]?.isFullscreen = fullscreen
-        retile(id)
+        setSuspension(id, \.isFullscreen, to: fullscreen)
+    }
+
+    private mutating func setSuspension(_ id: WindowID, _ flag: WritableKeyPath<ManagedWindow, Bool>, to value: Bool) {
+        guard let window = windows[id], window[keyPath: flag] != value, let ws = workspace(window.workspace) else { return }
+        let previous = representative(for: window.pid, in: ws)
+        windows[id]?[keyPath: flag] = value
+        updatePane(for: window.pid, in: ws.id, replacing: previous)
     }
 
     /// Records a user move/resize of a visible window. Returns the corrected frame when the window
@@ -417,13 +547,17 @@ public struct WorkspaceState: Sendable {
     /// `constrain: false` stores the frame as is, for apps that refuse the corrected size.
     @discardableResult
     public mutating func updateFrame(_ id: WindowID, to frame: CGRect, constrain: Bool = true) -> CGRect? {
-        guard let window = windows[id], let d = workspace(window.workspace)?.display,
+        guard let window = windows[id], let ws = workspace(window.workspace), let d = ws.display,
               let info = display(d), let available = availableFrame(for: d) else { return nil }
         let accepted = constrain
             ? FrameMath.fit(frame, visible: info.visibleFrame, available: available, previous: window.frame)
             : frame
-        windows[id]?.frame = accepted
-        windows[id]?.hasFloatFrame = true
+        if window.isFloating {
+            windows[id]?.frame = accepted
+            windows[id]?.hasFloatFrame = true
+        } else {
+            setFreeFrame(accepted, for: window.pid, in: ws)
+        }
         return accepted == frame ? nil : accepted
     }
 
@@ -444,12 +578,7 @@ public struct WorkspaceState: Sendable {
     public mutating func setLayout(_ mode: LayoutMode) -> Transition {
         guard let id = operationWorkspace, let ws = workspace(id), ws.layout != mode else { return .none }
         let placed = placedFrames(in: id)
-        if mode == .float {
-            for (window, frame) in tiledFrames(in: id) where windows[window]?.hasFloatFrame == false {
-                windows[window]?.frame = frame
-                windows[window]?.hasFloatFrame = true
-            }
-        }
+        if mode == .float { prepareFreeFrames(in: ws, using: tiledFrames(in: id)) }
         modify(id) { $0.layout = mode }
         rebuildTiling(of: id, order: placed)
         if let focused = focusedWindow, windows[focused]?.workspace == id { reveal(focused) }
@@ -458,11 +587,14 @@ public struct WorkspaceState: Sendable {
 
     /// Floats the focused window above the tiled ones, centred on its cell, or tiles it again.
     public mutating func toggleFloat() -> Transition {
-        guard let id = focusedWindow, let window = windows[id], isActive(window.workspace),
+        guard let id = focusedWindow, let window = windows[id], !window.isSuspended, isActive(window.workspace),
               let ws = workspace(window.workspace), ws.layout.isTiling else { return .none }
         if window.isFloating {
+            let previous = representative(for: window.pid, in: ws)
+            inheritFreeFrame(of: window, in: ws)
             windows[id]?.isFloating = false
-            tile(id)
+            insertInOrder(id, in: ws.id, atFront: true)
+            updatePane(for: window.pid, in: ws.id, replacing: previous)
             reveal(id)
         } else {
             guard let cell = tiledFrames(in: ws.id)[id], let area = area(of: ws.id) else { return .none }
@@ -488,11 +620,11 @@ public struct WorkspaceState: Sendable {
 
     private mutating func float(_ id: WindowID, centeredOn cell: CGRect, size: CGSize, in area: CGRect) {
         guard let window = windows[id] else { return }
-        untile(id, from: window.workspace)
         windows[id]?.isFloating = true
         windows[id]?.hasFloatFrame = true
         windows[id]?.frame = FrameMath.clamp(CGRect(x: cell.midX - size.width / 2, y: cell.midY - size.height / 2,
                                                     width: size.width, height: size.height), to: area)
+        updatePane(for: window.pid, in: window.workspace, replacing: id)
     }
 
     /// Moves keyboard focus to the nearest window in a direction, in any layout. In stack layout
@@ -505,10 +637,9 @@ public struct WorkspaceState: Sendable {
             var target: WindowID?
             modify(wsID) { target = $0.stack.flip(by: direction == .up ? 1 : -1) }
             guard let target else { return .none }
-            focusedWindow = target
-            removeFromOrder(target, in: wsID)
-            insertInOrder(target, in: wsID, atFront: true)
-            return Transition(layoutChanged: true, focusWindow: target, focusDisplay: ws.display)
+            var transition = focusWindow(target)
+            transition.layoutChanged = true
+            return transition
         }
         let frames = placedFrames(in: wsID).filter { windows[$0.key]?.isSuspended == false && isVisible($0.key) }
         let target: WindowID?
@@ -518,23 +649,17 @@ public struct WorkspaceState: Sendable {
             target = ws.windowOrder.first { frames[$0] != nil }
         }
         guard let target else { return .none }
-        focusedWindow = target
-        removeFromOrder(target, in: wsID)
-        insertInOrder(target, in: wsID, atFront: true)
-        return Transition(focusWindow: target, focusDisplay: ws.display)
+        return focusWindow(target)
     }
 
     /// Brings a card of a stack-layout workspace to the front and focuses it, as when its edge is
     /// clicked in the band above the front card.
     public mutating func bringToFront(_ id: WindowID) -> Transition {
         guard let window = windows[id], let ws = workspace(window.workspace), ws.layout == .stack,
-              ws.stack.contains(id), let d = ws.display else { return .none }
-        focusedWindow = id
-        focusedDisplay = d
-        removeFromOrder(id, in: ws.id)
-        insertInOrder(id, in: ws.id, atFront: true)
-        reveal(id)
-        return Transition(layoutChanged: true, focusWindow: id, focusDisplay: d)
+              ws.stack.contains(id), isActive(ws.id) else { return .none }
+        var transition = focusWindow(id)
+        transition.layoutChanged = true
+        return transition
     }
 
     /// The focused window, when it is tiled in an active BSP workspace.
@@ -684,20 +809,62 @@ public struct WorkspaceState: Sendable {
         return self.workspace(workspace)?.tree != before
     }
 
-    /// Applies a saved layout. Windows that are gone or elsewhere are dropped from the tree and
-    /// stack, and tiling windows missing from them are added.
+    /// Applies a saved layout, keeping one slot per ordinary app in each tiling structure.
     public mutating func restoreLayout(of id: WorkspaceID, mode: LayoutMode, tree: BSPTree,
                                        stack: WindowStack = WindowStack()) {
         guard let ws = workspace(id) else { return }
-        let members = Set(ws.windowOrder.filter(wantsTile))
+        var representatives = Dictionary(uniqueKeysWithValues: paneWindows(in: ws).compactMap { winID in
+            windows[winID].map { ($0.pid, winID) }
+        })
+        let preferredSaved = mode == .stack ? (stack.windows + tree.windows) : (tree.windows + stack.windows)
+        var restoredPIDs: Set<Int32> = []
+        for savedID in preferredSaved {
+            guard let window = windows[savedID], window.workspace == id,
+                  !window.isFloating, !window.isSuspended,
+                  restoredPIDs.insert(window.pid).inserted else { continue }
+            representatives[window.pid] = savedID
+        }
+        if !restoredPIDs.isEmpty {
+            let snapshotWindows = windows
+            modify(id) { workspace in
+                for pid in restoredPIDs {
+                    guard let chosen = representatives[pid],
+                          let chosenIndex = workspace.windowOrder.firstIndex(of: chosen),
+                          let firstIndex = workspace.windowOrder.firstIndex(where: { winID in
+                              guard let window = snapshotWindows[winID] else { return false }
+                              return window.pid == pid && !window.isFloating && !window.isSuspended
+                          }),
+                          chosenIndex != firstIndex else { continue }
+                    workspace.windowOrder.remove(at: chosenIndex)
+                    workspace.windowOrder.insert(chosen, at: firstIndex)
+                }
+            }
+        }
+        var treeSlots = savedSlots(tree.windows, in: id, representatives: representatives)
+        var stackSlots = savedSlots(stack.windows, in: id, representatives: representatives)
         modify(id) {
             $0.layout = mode
             $0.tree = tree
-            $0.tree.prune(keeping: members)
+            $0.tree.remapWindows { treeSlots.removeValue(forKey: $0) }
             $0.stack = stack
-            $0.stack.prune(keeping: members)
+            $0.stack.remapWindows { stackSlots.removeValue(forKey: $0) }
         }
+        if mode == .float, let updated = workspace(id) { prepareFreeFrames(in: updated) }
         rebuildTiling(of: id)
+    }
+
+    /// Keeps a saved slot for the selected window when possible, otherwise the first sibling slot.
+    private func savedSlots(_ ids: [WindowID], in workspace: WorkspaceID,
+                            representatives: [Int32: WindowID]) -> [WindowID: WindowID] {
+        let saved = Set(ids)
+        var remaining = representatives
+        var slots: [WindowID: WindowID] = [:]
+        for id in ids {
+            guard let window = windows[id], window.workspace == workspace, !window.isFloating,
+                  let selected = remaining[window.pid], id == selected || !saved.contains(selected) else { continue }
+            slots[id] = remaining.removeValue(forKey: window.pid)
+        }
+        return slots
     }
 
     // MARK: Displays
@@ -742,6 +909,7 @@ public struct WorkspaceState: Sendable {
                 ws.display = d
                 ws.layout = layout.defaultMode
                 workspaces.append(ws)
+                workspaceIndex[ws.id] = workspaces.count - 1
             }
         }
 
@@ -760,7 +928,7 @@ public struct WorkspaceState: Sendable {
 
     /// Assigns a workspace to a display and maps its windows into the new available area.
     private mutating func relocate(_ id: WorkspaceID, to display: DisplayID, previousArea: CGRect? = nil) {
-        guard let i = workspaces.firstIndex(where: { $0.id == id }) else { return }
+        guard let i = workspaceIndex[id] else { return }
         let from = previousArea ?? workspaces[i].display.flatMap { availableFrame(for: $0) }
         workspaces[i].display = display
         guard let to = availableFrame(for: display) else { return }
@@ -789,43 +957,108 @@ public struct WorkspaceState: Sendable {
         managed.isFloating = floating
         managed.hasFloatFrame = hasFloatFrame ?? (floating || workspace(target)?.layout == .float)
         windows[descriptor.id] = managed
-        insertInOrder(descriptor.id, in: target, atFront: atFront)
-        tile(descriptor.id)
+        joinPane(descriptor.id, in: target, atFront: atFront, seedFreeFrame: hasFloatFrame != false)
+    }
+
+    private mutating func joinPane(_ id: WindowID, in workspace: WorkspaceID, atFront: Bool, seedFreeFrame: Bool = true) {
+        guard let window = windows[id], let ws = self.workspace(workspace) else { return }
+        let previous = representative(for: window.pid, in: ws)
+        let joinedSibling = !window.isFloating && inheritFreeFrame(of: window, in: ws)
+        // A new or moved ordinary sibling waits for selection when the process already has a pane.
+        insertInOrder(id, in: workspace, atFront: atFront && !joinedSibling)
+        updatePane(for: window.pid, in: workspace, replacing: previous, seedFreeFrame: seedFreeFrame)
+    }
+
+    /// Removes membership before assigning the app's existing pane to its next eligible sibling.
+    @discardableResult
+    private mutating func detach(_ window: ManagedWindow) -> Bool {
+        guard let ws = workspace(window.workspace) else { return false }
+        let previous = representative(for: window.pid, in: ws)
+        removeFromOrder(window.id, in: ws.id)
+        return updatePane(for: window.pid, in: ws.id, replacing: previous)
+    }
+
+    /// Keeps the ordinary pane's free frame when a sibling joins it. Floating exceptions have
+    /// independent frames and can seed a pane when they return to tiling as its only member.
+    @discardableResult
+    private mutating func inheritFreeFrame(of window: ManagedWindow, in ws: Workspace) -> Bool {
+        guard let siblingID = ws.windowOrder.first(where: { id in
+            id != window.id && windows[id]?.pid == window.pid && windows[id]?.isFloating == false
+        }), let sibling = windows[siblingID] else { return false }
+        windows[window.id]?.hasFloatFrame = sibling.hasFloatFrame
+        if sibling.hasFloatFrame { windows[window.id]?.frame = sibling.frame }
+        return true
+    }
+
+    private mutating func setFreeFrame(_ frame: CGRect, for pid: Int32, in ws: Workspace) {
+        for id in ws.windowOrder where windows[id]?.pid == pid && windows[id]?.isFloating == false {
+            windows[id]?.frame = frame
+            windows[id]?.hasFloatFrame = true
+        }
+    }
+
+    private mutating func prepareFreeFrames(in ws: Workspace, using tiled: [WindowID: CGRect] = [:]) {
+        for id in paneWindows(in: ws) {
+            guard let window = windows[id], !window.hasFloatFrame else { continue }
+            setFreeFrame(tiled[id] ?? window.frame, for: window.pid, in: ws)
+        }
     }
 
     // MARK: Tiling helpers
 
     private mutating func modify(_ id: WorkspaceID, _ body: (inout Workspace) -> Void) {
-        guard let i = workspaces.firstIndex(where: { $0.id == id }) else { return }
+        guard let i = workspaceIndex[id] else { return }
         body(&workspaces[i])
     }
 
-    /// Whether the window belongs in a BSP tree or stack right now.
-    private func wantsTile(_ id: WindowID) -> Bool {
-        guard let window = windows[id] else { return false }
-        return !window.isFloating && !window.isSuspended
-    }
-
-    /// Puts the window into its tree or stack or takes it out, after one of the reasons changed.
-    private mutating func retile(_ id: WindowID) {
-        guard let window = windows[id] else { return }
-        if wantsTile(id) { tile(id) } else { untile(id, from: window.workspace) }
-    }
-
-    /// Adds the window to its tiling workspace: splitting the BSP cell of the most recently
-    /// focused tiled window, or on top of the stack.
-    private mutating func tile(_ id: WindowID) {
-        guard wantsTile(id), let window = windows[id], let ws = workspace(window.workspace), ws.layout.isTiling,
-              !ws.tiles(id) else { return }
-        insertTiled(id, in: ws.id, nextTo: ws.windowOrder.first { $0 != id && ws.tiles($0) })
-    }
-
-    /// Out of both the tree and the stack, whichever the workspace uses now.
-    private mutating func untile(_ id: WindowID, from workspace: WorkspaceID) {
-        modify(workspace) {
-            $0.tree.remove(id)
-            $0.stack.remove(id)
+    private func paneRepresentatives(in ws: Workspace) -> [Int32: WindowID] {
+        var reps: [Int32: WindowID] = [:]
+        for id in ws.windowOrder {
+            guard let window = windows[id], !window.isFloating, !window.isSuspended, reps[window.pid] == nil else { continue }
+            reps[window.pid] = id
         }
+        return reps
+    }
+
+    private func representative(for pid: Int32, in ws: Workspace) -> WindowID? {
+        ws.windowOrder.first { id in
+            guard let window = windows[id], window.pid == pid else { return false }
+            return !window.isFloating && !window.isSuspended
+        }
+    }
+
+    private func paneWindows(in ws: Workspace) -> [WindowID] {
+        var seen: Set<Int32> = []
+        return ws.windowOrder.filter { id in
+            guard let window = windows[id], !window.isFloating, !window.isSuspended else { return false }
+            return seen.insert(window.pid).inserted
+        }
+    }
+
+    /// Updates both saved tiling structures so changing layouts keeps the app's old slots.
+    @discardableResult
+    private mutating func updatePane(for pid: Int32, in workspace: WorkspaceID, replacing previous: WindowID?,
+                                     seedFreeFrame: Bool = true) -> Bool {
+        guard let ws = self.workspace(workspace) else { return false }
+        let next = representative(for: pid, in: ws)
+        guard next != previous else { return false }
+        if let previous {
+            modify(workspace) {
+                if let next {
+                    $0.tree.replace(previous, with: next)
+                    $0.stack.replace(previous, with: next)
+                } else {
+                    $0.tree.remove(previous)
+                    $0.stack.remove(previous)
+                }
+            }
+        } else if let next, ws.layout.isTiling {
+            insertTiled(next, in: ws.id, nextTo: ws.windowOrder.first(where: ws.tiles))
+        }
+        if seedFreeFrame, ws.layout == .float, let next, let window = windows[next], !window.hasFloatFrame {
+            setFreeFrame(window.frame, for: pid, in: ws)
+        }
+        return true
     }
 
     private mutating func insertTiled(_ id: WindowID, in workspace: WorkspaceID, nextTo target: WindowID?) {
@@ -859,12 +1092,7 @@ public struct WorkspaceState: Sendable {
     /// they go on top in that order, the first one in front.
     private mutating func rebuildTiling(of id: WorkspaceID, order: [WindowID: CGRect] = [:]) {
         guard let ws = workspace(id), ws.layout.isTiling else { return }
-        let eligible = ws.windowOrder.filter(wantsTile)
-        modify(id) {
-            $0.tree.prune(keeping: Set(eligible))
-            $0.stack.prune(keeping: Set(eligible))
-        }
-        var missing = eligible.filter { workspace(id)?.tiles($0) == false }.sorted { a, b in
+        var missing = paneWindows(in: ws).filter { !ws.tiles($0) }.sorted { a, b in
             let fa = order[a] ?? windows[a]?.frame ?? .zero, fb = order[b] ?? windows[b]?.frame ?? .zero
             return (fa.minX, fa.minY, a.rawValue) < (fb.minX, fb.minY, b.rawValue)
         }
@@ -877,11 +1105,21 @@ public struct WorkspaceState: Sendable {
         }
     }
 
-    /// Brings the window into view in a layout that hides some of its tiled windows: in stack
-    /// layout it comes to the front. True when that changed what is on screen.
+    /// Records selection, changes the app's representative, and shows its deck card if needed.
+    private mutating func selectWindow(_ window: ManagedWindow, in ws: Workspace, on display: DisplayID) -> Bool {
+        let previous = representative(for: window.pid, in: ws)
+        focusedWindow = window.id
+        focusedDisplay = display
+        insertInOrder(window.id, in: ws.id, atFront: true)
+        let replaced = updatePane(for: window.pid, in: ws.id, replacing: previous)
+        let revealed = reveal(window.id)
+        return replaced || revealed
+    }
+
+    /// Brings the representative's card to the front of a deck.
     @discardableResult
-    private mutating func reveal(_ id: WindowID?) -> Bool {
-        guard let id, let window = windows[id], workspace(window.workspace)?.layout == .stack else { return false }
+    private mutating func reveal(_ id: WindowID) -> Bool {
+        guard let window = windows[id], workspace(window.workspace)?.layout == .stack else { return false }
         var moved = false
         modify(window.workspace) { moved = $0.stack.bringToFront(id) }
         return moved
@@ -896,13 +1134,13 @@ public struct WorkspaceState: Sendable {
     }
 
     private mutating func insertInOrder(_ window: WindowID, in id: WorkspaceID, atFront: Bool) {
-        guard let i = workspaces.firstIndex(where: { $0.id == id }) else { return }
+        guard let i = workspaceIndex[id] else { return }
         workspaces[i].windowOrder.removeAll { $0 == window }
         if atFront { workspaces[i].windowOrder.insert(window, at: 0) } else { workspaces[i].windowOrder.append(window) }
     }
 
     private mutating func removeFromOrder(_ window: WindowID, in id: WorkspaceID) {
-        guard let i = workspaces.firstIndex(where: { $0.id == id }) else { return }
+        guard let i = workspaceIndex[id] else { return }
         workspaces[i].windowOrder.removeAll { $0 == window }
     }
 }

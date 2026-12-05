@@ -16,6 +16,7 @@ final class StageSurfaces {
     let splitHandle = SplitHandleController()
     let flyer: FlyController
     let deckBand: DeckBandController
+    let workspaceSurface: WorkspaceSurfaceController
     let settings = SettingsWindowController()
     let onboarding = OnboardingController()
     let modifiers = ModifierWatcher()
@@ -44,6 +45,7 @@ final class StageSurfaces {
         dropZones = DropZonesController(appearance: appearance)
         flyer = FlyController(appearance: appearance)
         deckBand = DeckBandController(appearance: appearance)
+        workspaceSurface = WorkspaceSurfaceController(appearance: appearance)
     }
 }
 
@@ -55,8 +57,17 @@ extension Coordinator {
         ui.appearance.onChange = { [weak ui] in
             ui?.fan.updateAppearance()
             ui?.splitHandle.updateAppearance()
+            ui?.workspaceSurface.updateAppearance()
+            ui?.demoDesktop?.updateAppearance()
         }
         ui.model.icon = { [weak self] pid in self?.icon(for: pid) }
+        let surface = ui.workspaceSurface.model
+        surface.icon = ui.model.icon
+        surface.title = { [weak self] id in self?.title(of: id) }
+        surface.select = { [weak self] id in self?.selectTaskWindow(id) }
+        surface.setLayout = { [weak self] mode in self?.perform(.setLayout(mode)) }
+        surface.switchWorkspace = { [weak self] id in self?.select(id) }
+        surface.openOverview = { [weak self] in self?.openOverview() }
         ui.shelf.shelf.onSelect = { [weak self] id in
             self?.stage.shelf.hide()
             self?.select(id)
@@ -68,7 +79,13 @@ extension Coordinator {
             self.stage.shelf.pointerOnMarks(inside)
         }
         ui.menuBar.onPanelVisibilityChange = { [weak self] in
-            if self?.stage.menuBar.isPanelShown == true { self?.stage.shelf.hide() }
+            guard let self else { return }
+            if self.stage.menuBar.isPanelShown {
+                self.stage.shelf.hide()
+                self.refreshNotices()
+                let panel = self.stage.menuBar.panel
+                if panel.notices != self.cachedNotices { panel.notices = self.cachedNotices }
+            }
         }
         ui.menuBar.actions = MenuBarActions(
             select: { [weak self] id in self?.select(id) },
@@ -119,7 +136,10 @@ extension Coordinator {
                 self?.refreshSettings()
             })
         ui.settings.model.isDemo = demo != nil
-        if demo != nil { ui.settings.level = NSWindow.Level(rawValue: StageLevel.shelf.rawValue - 1) }
+        if demo != nil {
+            ui.settings.level = NSWindow.Level(rawValue: StageLevel.shelf.rawValue - 1)
+            ui.splitHandle.level = NSWindow.Level(rawValue: StageLevel.demoDesktop.rawValue + 1)
+        }
 
         ui.modifiers.onChange = { [weak self] held in self?.modifiersChanged(held) }
         ui.modifiers.onKeyDown = { [weak self] in
@@ -133,7 +153,8 @@ extension Coordinator {
         }
 
         if let demo {
-            ui.demoDesktop = DemoDesktop(demo: demo)
+            ui.demoDesktop = DemoDesktop(demo: demo, appearance: ui.appearance)
+            ui.demoDesktop?.onSelect = surface.select
             if let main = state.mainDisplay {
                 WallpaperCache.image(for: main, maxPixels: 2880) { [weak self] image in
                     guard let self else { return }
@@ -150,21 +171,36 @@ extension Coordinator {
         if let monitor = stage.mouseMonitor { NSEvent.removeMonitor(monitor) }
         stage.transientKeys.unregisterAll()
         stage.shelf.close()
+        stage.workspaceSurface.close()
         stage.demoDesktop?.close()
     }
 
     // MARK: Refresh
 
+    func rebuildHotkeyCache() {
+        var hotkeys: [WorkspaceID: String] = [:]
+        for binding in config.hotkeys {
+            if case .switchTo(let id) = binding.command, hotkeys[id] == nil {
+                hotkeys[id] = binding.combo.description
+            }
+        }
+        cachedHotkeys = hotkeys
+    }
+
+    func refreshNotices() {
+        cachedNotices = currentNotices()
+    }
+
     /// Cards, shelf, menu bar and demo desktop follow the state.
     func refreshStage(animated: Bool) {
-        guard let main = state.mainDisplay, let display = state.display(main), let area = state.availableFrame(for: main) else { return }
+        guard let main = state.mainDisplay, let display = state.display(main), let area = state.availableFrame(for: main) else {
+            stage.workspaceSurface.close()
+            return
+        }
         let ui = stage
         let workspaces = state.workspaces(on: main).sorted { $0.index < $1.index }
         let cards = workspaces.map { card(for: $0, in: area) }
-        var hotkeys: [WorkspaceID: String] = [:]
-        for binding in config.hotkeys {
-            if case .switchTo(let id) = binding.command, hotkeys[id] == nil { hotkeys[id] = binding.combo.description }
-        }
+        let hotkeys = cachedHotkeys
         ui.model.update(cards: cards, activeID: state.activeWorkspace[main], previousID: state.previousWorkspace[main],
                         hotkeys: hotkeys, animation: animated ? Motion.select : nil)
 
@@ -173,12 +209,24 @@ extension Coordinator {
         }
 
         let active = state.activeWorkspace[main]
+        if canShowStage, let active, let ws = state.workspace(active) {
+            let focus = demo == nil ? observedFocus : state.focusedWindow
+            let summaries = cards.map {
+                WorkspaceSummary(id: $0.id, index: $0.index, name: $0.label, color: $0.color,
+                                 layout: $0.layout, windowCount: $0.windowCount, hotkey: hotkeys[$0.id],
+                                 isActive: $0.id == active)
+            }
+            let content = WorkspaceSurfaceModel.Content(workspace: ws, windows: state.windows, focus: focus,
+                                                        appName: appName(for:), workspaces: summaries)
+            ui.workspaceSurface.show(content, visibleFrame: display.visibleFrame, settings: state.stage, demo: demo != nil)
+        } else {
+            ui.workspaceSurface.close()
+        }
         let marks = cards.map { MarksView.Mark(color: $0.color, isActive: $0.id == active, isEmpty: $0.isEmpty) }
         let layout = active.flatMap(state.workspace)?.layout
         ui.menuBar.update(marks, label: cards.first { $0.id == active }?.label ?? "", layout: layout)
         let panel = ui.menuBar.panel
-        let notices = currentNotices()
-        if panel.notices != notices { panel.notices = notices }
+        if panel.notices != cachedNotices { panel.notices = cachedNotices }
         if panel.currentLayout != layout { panel.currentLayout = layout }
         if panel.dimEnabled != config.dim.enabled { panel.dimEnabled = config.dim.enabled }
         if panel.warningCount != warnings.count { panel.warningCount = warnings.count }
@@ -186,8 +234,9 @@ extension Coordinator {
         if panel.canFan != canFan { panel.canFan = canFan }
 
         if let desktop = ui.demoDesktop, let active, let ws = state.workspace(active) {
-            desktop.show(slots: slots(for: ws, in: area, onScreen: true), screen: display.frame, area: area, wallpaper: ui.wallpaper,
-                         corner: 14, animated: animated)
+            let glassFrame = StageGeometry.workspaceGlassFrame(visibleFrame: display.visibleFrame, settings: state.stage)
+            desktop.show(slots: slots(for: ws, in: area, onScreen: true), screen: display.frame, area: area,
+                         glassFrame: glassFrame, wallpaper: ui.wallpaper, tint: ws.color, corner: 14, animated: animated)
         }
 
         // The edges of the cards behind a deck's front window, in the band above it.
@@ -203,12 +252,70 @@ extension Coordinator {
         }
     }
 
+    /// Lightweight focus-only update: skips rebuilding cards/slots/menuBar/demoDesktop unless preview surfaces are open.
+    func refreshFocusOnly() {
+        let ui = stage
+        if ui.overview.isOpen || ui.shelf.isVisible || ui.menuBar.isPanelShown {
+            refreshUI(animated: true)
+            return
+        }
+        guard let main = state.mainDisplay, let display = state.display(main),
+              canShowStage, let active = state.activeWorkspace[main], let ws = state.workspace(active) else {
+            ui.workspaceSurface.close()
+            updateDimming()
+            onChange?()
+            return
+        }
+        if ws.name == nil {
+            let front = ws.windowOrder.first { state.windows[$0]?.isSuspended == false }
+            let expectedLabel = front.flatMap { state.windows[$0] }.map { appName(for: $0.pid) }
+                ?? tr("Workspace \(ws.index)", "工作区 \(ws.index)")
+            if ui.model.card(active)?.label != expectedLabel {
+                refreshUI(animated: true)
+                return
+            }
+        }
+        let focus = demo == nil ? observedFocus : state.focusedWindow
+        let member = focus.flatMap { state.windows[$0] }
+        let focusedPID = (member?.workspace == active && member?.isSuspended == false) ? member?.pid : nil
+        let focusedWin = focusedPID == nil ? nil : focus
+        if !ui.workspaceSurface.fastUpdateFocus(workspace: active, focusedPID: focusedPID,
+                                                focusedWindow: focusedWin, expectedMemberCount: ws.windowOrder.count) {
+            let hotkeys = cachedHotkeys
+            let summaries = ui.model.cards.map {
+                WorkspaceSummary(id: $0.id, index: $0.index, name: $0.label, color: $0.color,
+                                 layout: $0.layout, windowCount: $0.windowCount, hotkey: hotkeys[$0.id],
+                                 isActive: $0.id == active)
+            }
+            let content = WorkspaceSurfaceModel.Content(workspace: ws, windows: state.windows, focus: focus,
+                                                        appName: appName(for:), workspaces: summaries)
+            ui.workspaceSurface.show(content, visibleFrame: display.visibleFrame, settings: state.stage, demo: demo != nil)
+        }
+        updateDimming()
+        onChange?()
+    }
+
+    /// Restore a hidden or minimized document before asking the normal placement path to focus it.
+    func selectTaskWindow(_ id: WindowID) {
+        guard let window = state.windows[id], state.isActive(window.workspace), !window.isFullscreen else { return }
+        if window.isAppHidden {
+            guard tracker.application(for: window.pid)?.unhide() == true else { return }
+            state.setAppHidden(pid: window.pid, false)
+        }
+        if window.isMinimized {
+            guard tracker.element(for: id)?.setBool(kAXMinimizedAttribute, false) == true else { return }
+            supervisor.invalidate(id)
+            state.setMinimized(id, false)
+        }
+        commit(state.focusWindow(id))
+    }
+
     func card(for ws: Workspace, in area: CGRect) -> WorkspaceCard {
         let slots = slots(for: ws, in: area, onScreen: false)
         let front = ws.windowOrder.first { state.windows[$0]?.isSuspended == false }
         let label = ws.name ?? front.flatMap { state.windows[$0] }.map { appName(for: $0.pid) } ?? tr("Workspace \(ws.index)", "工作区 \(ws.index)")
         return WorkspaceCard(id: ws.id, index: ws.index, label: label, isNamed: ws.name != nil, color: ws.color, layout: ws.layout,
-                             slots: slots, floatingCount: state.floatingWindows(in: ws.id).count)
+                             slots: slots, floatingCount: state.floatingWindows(in: ws.id).count, windowCount: ws.windowOrder.count)
     }
 
     /// The windows of a workspace, back to front. On screen a deck shows only its front card, the
@@ -234,7 +341,8 @@ extension Coordinator {
             order.insert(contentsOf: behind.reversed() + [front], at: firstFloating)
         }
         return order.compactMap { id -> SlotModel? in
-            guard let window = state.windows[id], let f = frames[id] else { return nil }
+            guard let window = state.windows[id], let f = frames[id],
+                  !onScreen || (!window.isSuspended && state.isVisible(id)) else { return nil }
             let rect = CGRect(x: (f.minX - area.minX) / area.width, y: (f.minY - area.minY) / area.height,
                               width: f.width / area.width, height: f.height / area.height)
             return SlotModel(id: id, rect: rect, pid: window.pid, shade: shades[id] ?? 0)
@@ -413,7 +521,8 @@ extension Coordinator {
 
     func toast(_ text: String, symbol: String? = nil) {
         guard let main = state.mainDisplay, let display = state.display(main) else { return }
-        stage.toast.show(text, symbol: symbol, centeredOn: display.visibleFrame.midX, bottom: display.visibleFrame.maxY)
+        let taskbarTop = StageGeometry.taskbarFrame(visibleFrame: display.visibleFrame).minY
+        stage.toast.show(text, symbol: symbol, centeredOn: display.visibleFrame.midX, bottom: taskbarTop - 8)
     }
 
     // MARK: Dragging windows
@@ -514,13 +623,22 @@ extension Coordinator {
         let handle = stage.splitHandle
         guard !handle.isDragging else { return }
         guard NSEvent.pressedMouseButtons == 0, !stage.overview.isOpen, !stage.fan.isOpen,
-              let active = state.operationDisplay.flatMap({ state.activeWorkspace[$0] }) else {
+              let active = state.operationDisplay.flatMap({ state.activeWorkspace[$0] }),
+              state.workspace(active)?.layout == .bsp else {
             // Not on every move: each call would schedule the hide anew.
             if handle.split != nil { handle.hide(after: 0.2) }
             return
         }
+        let splits: [BSPSplit]
+        if let cachedSplits, cachedSplits.workspace == active {
+            splits = cachedSplits.splits
+        } else {
+            let computed = state.splits(in: active)
+            cachedSplits = (active, computed)
+            splits = computed
+        }
         let point = ScreenSpace.toAX(NSEvent.mouseLocation)
-        if let split = state.splits(in: active).first(where: { $0.divider.insetBy(dx: -3, dy: -3).contains(point) }) {
+        if let split = splits.first(where: { $0.divider.insetBy(dx: -3, dy: -3).contains(point) }) {
             handle.show(split)
         } else if let shown = handle.split, !shown.divider.insetBy(dx: -10, dy: -10).contains(point) {
             handle.hide(after: 0.25)
@@ -532,6 +650,7 @@ extension Coordinator {
         let ratio = split.ratio(at: point, gap: CGFloat(state.layout.innerGap))
         if splitBaseline == nil { splitBaseline = state.workspace(active)?.tree }
         guard state.setSplitRatio(in: active, at: split.path, to: ratio, from: splitBaseline) else { return }
+        cachedSplits = nil
         if let moved = state.splits(in: active).first(where: { $0.path == split.path }) { stage.splitHandle.follow(moved) }
         reflowWorkspace(active)
         refreshUI(animated: false)

@@ -120,7 +120,7 @@ private struct DeckEdgeView: View {
         }
         .padding(.horizontal, 12)
         .frame(height: WindowStack.peekHeight)
-        .opacity(hovering || isNearest ? 1 : max(0.90 - 0.06 * Double(depth - 2), 0.72))
+        .opacity(hovering || isNearest ? 1 : max(0.92 - 0.05 * Double(depth - 2), 0.80))
     }
 }
 

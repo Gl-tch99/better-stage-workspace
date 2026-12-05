@@ -44,15 +44,35 @@ final class WindowPlacer: @unchecked Sendable {
         guard !operations.isEmpty || focus != nil else { return }
         let stamped = stamp(operations)
         queue.async {
-            let shows = stamped.filter { if case .show = $0.operation.action { true } else { false } }
-            let parks = stamped.filter { if case .park = $0.operation.action { true } else { false } }
-            var answered = self.runGrouped(shows)
+            let rawShows = stamped.filter { if case .show = $0.operation.action { true } else { false } }
+            let rawParks = stamped.filter { if case .park = $0.operation.action { true } else { false } }
+            let claimedShows = rawShows.filter(self.claim)
+            let rawParkPIDs = Set(rawParks.map(\.operation.pid))
+            let keptSuspended = Collector<[pid_t: AXUIElement?]>([:])
+
+            var answered = self.runGrouped(claimedShows) { pid in
+                let app = self.suspendEnhancedAnimation(for: pid)
+                if rawParkPIDs.contains(pid) {
+                    keptSuspended.update { $0[pid] = app }
+                    return nil
+                }
+                return app
+            }
             if let focus {
                 focus.app.setBool(kAXFrontmostAttribute, true)
                 focus.window.setBool(kAXMainAttribute, true)
                 focus.window.raise()
             }
-            answered.formUnion(self.runGrouped(parks))
+            let claimedParks = rawParks.filter(self.claim)
+            let claimedParkPIDs = Set(claimedParks.map(\.operation.pid))
+            answered.formUnion(self.runGrouped(claimedParks) { pid in
+                if let cached = keptSuspended.value[pid] { return cached }
+                return self.suspendEnhancedAnimation(for: pid)
+            })
+            let leftover = keptSuspended.value.compactMap { pid, app in
+                claimedParkPIDs.contains(pid) ? nil : app
+            }
+            if !leftover.isEmpty { self.restoreEnhancedAnimations(leftover) }
             if let completion { DispatchQueue.main.async { MainActor.assumeIsolated { completion(answered) } } }
         }
     }
@@ -76,7 +96,10 @@ final class WindowPlacer: @unchecked Sendable {
     /// Synchronous variant used while quitting.
     func applyNow(_ operations: [Operation]) {
         let stamped = stamp(operations)
-        queue.sync { _ = runGrouped(stamped) }
+        queue.sync {
+            let claimed = stamped.filter(claim)
+            _ = runGrouped(claimed) { suspendEnhancedAnimation(for: $0) }
+        }
     }
 
     private func stamp(_ operations: [Operation]) -> [Stamped] {
@@ -99,20 +122,38 @@ final class WindowPlacer: @unchecked Sendable {
     }
 
     /// Returns the windows whose app answered.
-    private func runGrouped(_ operations: [Stamped]) -> Set<WindowID> {
-        let groups = Array(Dictionary(grouping: operations.filter(claim), by: \.operation.pid).values)
+    private func runGrouped(_ operations: [Stamped], begin: (pid_t) -> AXUIElement?) -> Set<WindowID> {
+        let groups = Array(Dictionary(grouping: operations, by: \.operation.pid).values)
         guard !groups.isEmpty else { return [] }
         let answered = Collector<Set<WindowID>>([])
         DispatchQueue.concurrentPerform(iterations: groups.count) { i in
-            Self.withoutAnimations(of: groups[i][0].operation.pid) {
-                for stamped in groups[i] {
-                    // A timeout means the app is busy: its other windows would only time out too.
-                    guard Self.perform(stamped.operation) else { break }
-                    answered.update { $0.insert(stamped.operation.id) }
-                }
+            let pid = groups[i][0].operation.pid
+            let enhanced = begin(pid)
+            defer {
+                if let enhanced { enhanced.setBool(Self.enhancedUserInterface, true) }
+            }
+            for stamped in groups[i] {
+                // A timeout means the app is busy: its other windows would only time out too.
+                guard Self.perform(stamped.operation) else { break }
+                answered.update { $0.insert(stamped.operation.id) }
             }
         }
         return answered.value
+    }
+
+    private func suspendEnhancedAnimation(for pid: pid_t) -> AXUIElement? {
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.75)
+        guard app.bool(Self.enhancedUserInterface) == true else { return nil }
+        app.setBool(Self.enhancedUserInterface, false)
+        return app
+    }
+
+    private func restoreEnhancedAnimations(_ apps: [AXUIElement]) {
+        guard !apps.isEmpty else { return }
+        DispatchQueue.concurrentPerform(iterations: apps.count) { i in
+            apps[i].setBool(Self.enhancedUserInterface, true)
+        }
     }
 
     /// Returns false when the app did not answer in time.
@@ -134,18 +175,6 @@ final class WindowPlacer: @unchecked Sendable {
     }
 
     private static let enhancedUserInterface = "AXEnhancedUserInterface"
-
-    /// With enhanced accessibility on (VoiceOver and other assistive apps turn it on) apps animate
-    /// AX frame changes and drop requests that arrive meanwhile; yabai, Rectangle and AeroSpace
-    /// switch it off while they place windows.
-    private static func withoutAnimations(of pid: pid_t, _ body: () -> Void) {
-        let app = AXUIElementCreateApplication(pid)
-        AXUIElementSetMessagingTimeout(app, 0.75)
-        let enhanced = app.bool(enhancedUserInterface) == true
-        if enhanced { app.setBool(enhancedUserInterface, false) }
-        body()
-        if enhanced { app.setBool(enhancedUserInterface, true) }
-    }
 }
 
 /// A value filled in from concurrent iterations.

@@ -341,13 +341,42 @@ struct DragMoveWindowTests {
     }
 }
 
+@Suite("Window selection by app")
+struct WindowSelectionTests {
+    @Test func freeLayoutSelectionIsIndependentAcrossWorkspaces() throws {
+        var state = try Fixtures.threeWorkspaces(layout: "free")
+        let first = WindowID(1)
+        let sibling = WindowID(2)
+        let otherApp = WindowID(3)
+        let otherWorkspace = WindowID(4)
+        _ = state.noteFocusedDisplay(1)
+        _ = state.assignNewWindow(window(1), now: Fixtures.t0)
+        _ = state.assignNewWindow(window(2), now: Fixtures.t0)
+        _ = state.assignNewWindow(window(3, pid: 200), now: Fixtures.t0)
+        _ = state.noteFocus(sibling, now: Fixtures.t0)
+        _ = state.noteFocusedDisplay(2)
+        let externalFrame = CGRect(x: 2000, y: 100, width: 600, height: 400)
+        _ = state.assignNewWindow(window(4, frame: externalFrame), now: Fixtures.t0)
+        _ = state.noteFocus(otherWorkspace, now: Fixtures.t0)
+        #expect(!state.isVisible(first) && state.isVisible(sibling))
+        #expect(state.isVisible(otherApp) && state.isVisible(otherWorkspace))
+
+        let selection = state.focusWindow(first)
+        #expect(selection.focusWindow == first)
+        #expect(selection.layoutChanged)
+        #expect(state.focusedDisplay == 1)
+        #expect(state.isVisible(first) && !state.isVisible(sibling))
+        #expect(state.isVisible(otherApp) && state.isVisible(otherWorkspace))
+        #expect(state.placedFrame(of: otherWorkspace) == externalFrame)
+    }
+}
+
 @Suite("Window area")
 struct ReservedAreaTests {
-    /// Laptop visible frame is (224, 30, 1376, 970); the 12 pt outer gap on every side leaves
-    /// (236, 42, 1352, 946). Free layout, so frames are the user's own.
-    let main = CGRect(x: 236, y: 42, width: 1352, height: 946)
+    /// Laptop window area with the default gaps and taskbar reservation.
+    let main = CGRect(x: 238, y: 44, width: 1348, height: 898)
 
-    @Test func nothingIsReservedBesideTheWindowsAndTheShelfDropsDownOverThem() throws {
+    @Test func theUnpinnedShelfDropsDownOverTheWindowArea() throws {
         let state = try Fixtures.threeWorkspaces(layout: "free")
         #expect(try #require(state.availableFrame(for: 1)) == main)
         let shelf = try #require(state.shelfFrame(for: 1))
@@ -360,7 +389,7 @@ struct ReservedAreaTests {
         let shelf = try #require(state.shelfFrame(for: 1))
         let available = try #require(state.availableFrame(for: 1))
         #expect(shelf == CGRect(x: 236, y: 42, width: 1352, height: 120))
-        #expect(available == CGRect(x: 236, y: 174, width: 1352, height: 814))
+        #expect(available == CGRect(x: 238, y: 176, width: 1348, height: 766))
         #expect(!shelf.intersects(available))
     }
 
@@ -368,7 +397,7 @@ struct ReservedAreaTests {
         var state = try Fixtures.threeWorkspaces(layout: "free")
         _ = state.noteFocusedDisplay(1)
         _ = state.assignNewWindow(window(1, frame: CGRect(x: 1300, y: 50, width: 900, height: 2000)), now: Fixtures.t0)
-        _ = state.assignNewWindow(window(2, frame: CGRect(x: 0, y: 200, width: 500, height: 300)), now: Fixtures.t0)
+        _ = state.assignNewWindow(window(2, pid: 200, frame: CGRect(x: 0, y: 200, width: 500, height: 300)), now: Fixtures.t0)
         for id in [WindowID(1), WindowID(2)] {
             let frame = try #require(state.windows[id]?.frame)
             #expect(main.contains(frame))
@@ -391,30 +420,35 @@ struct ReservedAreaTests {
         #expect(state.windows[WindowID(1)]?.frame == main)
     }
 
-    @Test func movesInsideTheMainAreaAreAcceptedAsIs() throws {
+    @Test func movesInsideTheMainAreaAreAcceptedAndTheTaskbarStaysClear() throws {
         var state = try Fixtures.threeWorkspaces(layout: "free")
         _ = state.noteFocusedDisplay(1)
         _ = state.assignNewWindow(window(1), now: Fixtures.t0)
-        let inside = CGRect(x: 400, y: 50, width: 300, height: 300)
+        let inside = CGRect(x: 400, y: main.minY + 8, width: 300, height: 300)
         #expect(state.updateFrame(WindowID(1), to: inside) == nil)
         #expect(state.windows[WindowID(1)]?.frame == inside)
-        // Hanging off the edges is the user's choice; only the top is protected.
+        // Moving into the taskbar keeps the window's size and pushes it back up.
         let offBottom = CGRect(x: 900, y: 800, width: 300, height: 300)
-        #expect(state.updateFrame(WindowID(1), to: offBottom) == nil)
+        let corrected = CGRect(x: offBottom.minX, y: main.maxY - offBottom.height,
+                               width: offBottom.width, height: offBottom.height)
+        #expect(state.updateFrame(WindowID(1), to: offBottom) == corrected)
+        let stored = try #require(state.windows[WindowID(1)]?.frame)
+        #expect(stored == corrected)
+        #expect(main.contains(stored))
     }
 
-    @Test func onlyTheTopIsProtected() throws {
+    @Test func thePinnedShelfConstrainsTopEdgeMovesAndResizes() throws {
         var state = try Fixtures.threeWorkspaces(layout: "free", extra: #""shelf": { "pinned": true },"#)
         _ = state.noteFocusedDisplay(1)
         _ = state.assignNewWindow(window(1), now: Fixtures.t0)
-        // The pinned shelf ends at y 146; window area starts at 158.
+        // The pinned shelf ends at y 146; the window area starts at y 160.
         _ = state.updateFrame(WindowID(1), to: CGRect(x: 400, y: 300, width: 300, height: 300))
         // Same size, moved up into the shelf: keep the size, push it back down.
         #expect(state.updateFrame(WindowID(1), to: CGRect(x: 400, y: 100, width: 300, height: 300))
-                == CGRect(x: 400, y: 158, width: 300, height: 300))
+                == CGRect(x: 400, y: 160, width: 300, height: 300))
         // Top edge dragged into the shelf: keep the bottom edge.
         #expect(state.updateFrame(WindowID(1), to: CGRect(x: 400, y: 120, width: 300, height: 480))
-                == CGRect(x: 400, y: 158, width: 300, height: 442))
+                == CGRect(x: 400, y: 160, width: 300, height: 440))
         // Off the left edge is the user's choice.
         #expect(state.updateFrame(WindowID(1), to: CGRect(x: 100, y: 300, width: 300, height: 300)) == nil)
     }
@@ -427,5 +461,28 @@ struct ReservedAreaTests {
         let stubborn = CGRect(x: 200, y: 50, width: 1400, height: 300)
         #expect(state.updateFrame(WindowID(1), to: stubborn, constrain: false) == nil)
         #expect(state.windows[WindowID(1)]?.frame == stubborn)
+    }
+
+    @Test func placementPlanAndWorkspaceIndexMatchIndividualQueries() throws {
+        let config = try Fixtures.config(#"{"workspaces":[{"name":"T","layout":"tiles"},{"name":"D","layout":"deck"},{"name":"F","layout":"free"}]}"#)
+        var state = WorkspaceState(config: config, displays: [Fixtures.laptop])
+        let ws = state.workspaces.map(\.id)
+        for (idx, (pid, w)) in [(10, 1), (10, 2), (20, 3), (30, 4), (30, 5), (40, 6), (40, 7)].enumerated() {
+            state.adoptExistingWindow(window(UInt32(w), pid: Int32(pid)), workspaceHint: ws[idx % ws.count])
+        }
+        state.setMinimized(WindowID(5), true)
+        _ = state.switchTo(ws[1], now: Fixtures.t0)
+        state.updateDisplays([Fixtures.laptop, Fixtures.external, DisplayInfo(id: 3, name: "Third", frame: CGRect(x: 3600, y: 0, width: 1200, height: 900), visibleFrame: CGRect(x: 3600, y: 30, width: 1200, height: 870), isMain: false)])
+        for workspace in state.workspaces {
+            #expect(state.workspace(workspace.id) == workspace)
+        }
+        let plan = state.placementPlan(excluding: WindowID(2))
+        let expectedIDs = Set(state.windows.values.filter { !$0.isSuspended && $0.id != WindowID(2) }.map(\.id))
+        #expect(Set(plan.map(\.id)) == expectedIDs)
+        for entry in plan {
+            #expect(entry.isVisible == state.isVisible(entry.id))
+            #expect(entry.isTiled == state.isTiled(entry.id))
+            #expect(entry.frame == state.placedFrame(of: entry.id))
+        }
     }
 }

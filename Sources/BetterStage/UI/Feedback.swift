@@ -50,6 +50,7 @@ final class ToastController {
     }
 
     var windowNumber: Int { panel.windowNumber }
+    var frame: CGRect { panel.frame }
 
     /// Shown above `bottom`, the lower edge of the visible frame in AX coordinates, clear of the
     /// shelf and of whatever the user looks at near the top.
@@ -223,6 +224,10 @@ final class SplitHandleController {
         view.onExit = { [weak self] in self?.hide(after: 0.25) }
     }
 
+    var level: NSWindow.Level {
+        get { panel.level }
+        set { panel.level = newValue }
+    }
     var isDragging: Bool { view.dragging }
 
     func updateAppearance() { view.updateAppearance() }
@@ -378,6 +383,7 @@ final class FlyController {
     }
 
     var windowNumber: Int { panel.windowNumber }
+    var frame: CGRect { panel.frame }
 
     /// All rectangles in AX coordinates.
     func fly(icon: CGImage?, from start: CGRect, to end: CGRect, screen: CGRect, completion: @escaping () -> Void) {
