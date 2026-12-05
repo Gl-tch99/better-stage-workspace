@@ -48,8 +48,11 @@ Out of the box, only **hold `⌥`** (Overview) is active; everything else works 
 
 - Switch to a workspace, next/previous, or back to the previous one
 - Move the focused window to a workspace (optionally following it) or toggle float
-- Focus or swap with an adjacent window (in Deck, `↑ ↓` cycles cards)
+- Switch directly to the previous or next app in Deck. Each app has one card, even with several documents open.
+- Focus or swap with an adjacent window (in Deck, the up/down focus commands cycle cards)
 - Cycle or set layouts; adjust split ratio by ±5%, balance all splits, or rotate a subtree 90°
+
+With the deck fanned out, keep `⌃⌥` held and press `↑` or `↓` to highlight a card. Release either modifier to focus it, or press `Esc` to cancel. If you opened the deck from the menu, use plain arrows and press `Return` to confirm.
 
 Swap, resize, balance, and rotate apply to **Tiles** only. The 1-second hold delay prevents other apps' `⌥` or `⌃⌥` shortcuts from triggering overlays.
 

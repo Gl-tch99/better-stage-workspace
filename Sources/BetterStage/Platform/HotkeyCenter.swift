@@ -2,12 +2,12 @@ import Carbon.HIToolbox
 import WorkspaceCore
 
 /// Global hotkeys through Carbon `RegisterEventHotKey`, which needs no extra permission and
-/// consumes the key event so the focused app never sees it. Each center has its own signature,
-/// so the configured hotkeys and the keys that only exist while the overview or the deck fan is
-/// open never answer for each other.
+/// consumes the key event so the focused app never sees it. A separate signature identifies
+/// the overview’s temporary shortcuts.
 @MainActor
 final class HotkeyCenter {
-    private var refs: [EventHotKeyRef] = []
+    private var registrations: [KeyCombo: (ref: EventHotKeyRef, id: UInt32)] = [:]
+    private var nextID: UInt32 = 0
     private var actions: [UInt32: () -> Void] = [:]
     private var handler: EventHandlerRef?
     private let signature: OSType
@@ -16,26 +16,31 @@ final class HotkeyCenter {
         self.signature = signature
     }
 
-    /// Registers bindings and returns human-readable failures (usually conflicts with other apps).
-    func register(_ bindings: [HotkeyBinding], onCommand: @escaping (Command) -> Void) -> [String] {
-        register(bindings.map { binding in (binding.combo, { onCommand(binding.command) }) })
-    }
-
+    /// Keep each chord registered once, even when its action changes while the deck is open.
     @discardableResult
-    func register(_ bindings: [(KeyCombo, () -> Void)]) -> [String] {
-        unregisterAll()
+    func register(_ bindings: [KeyCombo: () -> Void]) -> [String] {
+        for (combo, entry) in registrations where bindings[combo] == nil {
+            UnregisterEventHotKey(entry.ref)
+            registrations[combo] = nil
+            actions[entry.id] = nil
+        }
         installHandlerIfNeeded()
 
         var failures: [String] = []
-        for (offset, (combo, action)) in bindings.enumerated() {
+        for (combo, action) in bindings {
+            if let existing = registrations[combo] {
+                actions[existing.id] = action
+                continue
+            }
             guard let keyCode = KeyCombo.virtualKeyCode(for: combo.key) else { continue }
-            let id = UInt32(offset + 1)
+            nextID &+= 1
+            let id = nextID
             var ref: EventHotKeyRef?
             let status = RegisterEventHotKey(keyCode, carbonModifiers(combo.modifiers),
                                              EventHotKeyID(signature: signature, id: id),
                                              GetApplicationEventTarget(), 0, &ref)
             if status == noErr, let ref {
-                refs.append(ref)
+                registrations[combo] = (ref, id)
                 actions[id] = action
             } else {
                 failures.append(tr("Could not register shortcut \(combo) (may be in use by another app)",
@@ -46,9 +51,11 @@ final class HotkeyCenter {
     }
 
     func unregisterAll() {
-        refs.forEach { UnregisterEventHotKey($0) }
-        refs.removeAll()
+        registrations.values.forEach { UnregisterEventHotKey($0.ref) }
+        registrations.removeAll()
         actions.removeAll()
+        if let handler { RemoveEventHandler(handler) }
+        handler = nil
     }
 
     private func installHandlerIfNeeded() {

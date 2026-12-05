@@ -334,6 +334,8 @@ public struct WorkspaceState: Sendable {
             return switchTo(previous, now: now)
         case .moveWindow(let id): return moveFocusedWindow(to: id, now: now)
         case .moveWindowAndFollow(let id): return moveFocusedWindowAndFollow(to: id, now: now)
+        case .nextDeckApp: return flipDeck(by: 1)
+        case .previousDeckApp: return flipDeck(by: -1)
         case .focus(let direction): return focus(direction)
         case .swap(let direction): return swapFocused(direction)
         case .resize(let step): return adjustFocusedSplit(by: step == .grow ? Self.resizeStep : -Self.resizeStep)
@@ -634,12 +636,7 @@ public struct WorkspaceState: Sendable {
         guard let wsID = operationWorkspace, let ws = workspace(wsID) else { return .none }
         if ws.layout == .stack, let current = focusedWindow, ws.stack.contains(current) {
             guard direction == .up || direction == .down else { return .none }
-            var target: WindowID?
-            modify(wsID) { target = $0.stack.flip(by: direction == .up ? 1 : -1) }
-            guard let target else { return .none }
-            var transition = focusWindow(target)
-            transition.layoutChanged = true
-            return transition
+            return flipDeck(by: direction == .up ? 1 : -1)
         }
         let frames = placedFrames(in: wsID).filter { windows[$0.key]?.isSuspended == false && isVisible($0.key) }
         let target: WindowID?
@@ -650,6 +647,16 @@ public struct WorkspaceState: Sendable {
         }
         guard let target else { return .none }
         return focusWindow(target)
+    }
+
+    private mutating func flipDeck(by step: Int) -> Transition {
+        guard let id = operationWorkspace, workspace(id)?.layout == .stack else { return .none }
+        var target: WindowID?
+        modify(id) { target = $0.stack.flip(by: step) }
+        guard let target else { return .none }
+        var transition = focusWindow(target)
+        transition.layoutChanged = true
+        return transition
     }
 
     /// Brings a card of a stack-layout workspace to the front and focuses it, as when its edge is

@@ -102,6 +102,20 @@ final class StackE2ETests {
         #expect(windows.map { state.isVisible($0.id) } == [false, false, true])
     }
 
+    @Test func deckAppCommandsFocusTheFrontWindowOfTheChosenProcess() async throws {
+        try await open(3)
+        for (command, index) in [(Command.nextDeckApp, 1), (.nextDeckApp, 0), (.previousDeckApp, 1)] {
+            let expected = windows[index]
+            let transition = state.perform(command, now: Date())
+            try #require(transition.focusWindow == expected.id)
+            try await reconcileAndSettle(focus: expected)
+            try await until {
+                NSWorkspace.shared.frontmostApplication?.processIdentifier == expected.host.pid &&
+                    expected.host.app.element(kAXFocusedWindowAttribute).map { CFEqual($0, expected.window.element) } == true
+            }
+        }
+    }
+
     @Test func twoDocumentsOfOneAppTradeFocusInTheSamePane() async throws {
         _ = state.setLayout(.bsp)
         try await open(2)

@@ -20,14 +20,15 @@ final class StageSurfaces {
     let settings = SettingsWindowController()
     let onboarding = OnboardingController()
     let modifiers = ModifierWatcher()
-    /// Keys that exist only while the overview or the deck fan is open.
+    /// Keys that exist only while the overview is open.
     let transientKeys = HotkeyCenter(signature: OSType(0x4253_5454)) // "BSTT"
     var demoDesktop: DemoDesktop?
 
     var overviewTimer: DispatchWorkItem?
     var fanTimer: DispatchWorkItem?
     /// The fan was opened by holding ⌃⌥, so letting go chooses; opened from the panel it waits for a click.
-    var fanHeldByKeys = false
+    var fanHeldByKeys: Bool { fan.fan.heldByKeys }
+    var fanWorkspace: WorkspaceID?
     /// A window is being dragged over the shelf.
     var shelfDrop = false
     var freeDrag: (window: WindowID, timer: Timer)?
@@ -370,6 +371,7 @@ extension Coordinator {
         guard !shortcutsPaused else { return }
         switch held {
         case .option:
+            ui.fanTimer?.cancel()
             // Letting go of ⌃ first ends a fan held with ⌃⌥.
             if ui.fan.isOpen, ui.fanHeldByKeys {
                 commitFan()
@@ -385,14 +387,14 @@ extension Coordinator {
             guard state.stage.fanDeckOnHold, !ui.overview.isOpen, !ui.fan.isOpen, let active = state.operationDisplay.flatMap({ state.activeWorkspace[$0] }),
                   state.deck(of: active).count > 1 else { return }
             ui.fanTimer?.cancel()
-            let work = DispatchWorkItem { [weak self] in self?.openFan() }
+            let work = DispatchWorkItem { [weak self] in self?.openFan(heldByKeys: true) }
             ui.fanTimer = work
             DispatchQueue.main.asyncAfter(deadline: .now() + state.stage.holdDelay, execute: work)
-        case .none, .other:
+        case .none, .other, .controlOptionWithOtherModifiers:
             ui.overviewTimer?.cancel()
             ui.fanTimer?.cancel()
             if held == .none, ui.overview.isOpen { commitOverview() }
-            if ui.fan.isOpen, ui.fanHeldByKeys { commitFan() }
+            if held != .controlOptionWithOtherModifiers, ui.fan.isOpen, ui.fanHeldByKeys { commitFan() }
         }
     }
 
@@ -406,12 +408,12 @@ extension Coordinator {
         stage.overview.open(on: screen, selecting: state.activeWorkspace[main])
         let step = { [weak self] (offset: Int) in self?.stepOverview(by: offset) }
         stage.transientKeys.register([
-            (KeyCombo(key: "left", modifiers: [.option]), { step(-1) }),
-            (KeyCombo(key: "right", modifiers: [.option]), { step(1) }),
-            (KeyCombo(key: "up", modifiers: [.option]), { step(-1) }),
-            (KeyCombo(key: "down", modifiers: [.option]), { step(1) }),
-            (KeyCombo(key: "escape", modifiers: [.option]), { [weak self] in self?.closeOverview() }),
-            (KeyCombo(key: "return", modifiers: [.option]), { [weak self] in self?.commitOverview() }),
+            KeyCombo(key: "left", modifiers: [.option]): { step(-1) },
+            KeyCombo(key: "right", modifiers: [.option]): { step(1) },
+            KeyCombo(key: "up", modifiers: [.option]): { step(-1) },
+            KeyCombo(key: "down", modifiers: [.option]): { step(1) },
+            KeyCombo(key: "escape", modifiers: [.option]): { [weak self] in self?.closeOverview() },
+            KeyCombo(key: "return", modifiers: [.option]): { [weak self] in self?.commitOverview() },
         ])
     }
 
@@ -434,36 +436,32 @@ extension Coordinator {
         if let target { select(target) }
     }
 
-    func openFan() {
+    func openFan(heldByKeys: Bool = false) {
         guard let main = state.mainDisplay, let screen = state.display(main)?.frame, let area = state.availableFrame(for: main),
               let active = state.activeWorkspace[main], !stage.fan.isOpen else { return }
         let deck = state.deck(of: active)
         guard deck.count > 1 else { return }
-        stage.fanHeldByKeys = state.stage.fanDeckOnHold && stage.modifiers.held == .controlOption
+        stage.fanWorkspace = active
         let cards = deck.compactMap { id -> FanModel.Card? in
             guard let window = state.windows[id] else { return nil }
             return FanModel.Card(id: id, app: appName(for: window.pid), title: title(of: id), pid: window.pid)
         }
         // The cards fan out from where the front window is, below the band.
-        stage.fan.open(cards, heldByKeys: stage.fanHeldByKeys, screen: screen, area: state.placedFrame(of: deck[0]) ?? area, icon: { [weak self] in self?.icon(for: $0) })
-        stage.transientKeys.register([
-            (KeyCombo(key: "escape", modifiers: [.control, .option]), { [weak self] in self?.cancelFan() }),
-            (KeyCombo(key: "escape", modifiers: []), { [weak self] in self?.cancelFan() }),
-            (KeyCombo(key: "return", modifiers: []), { [weak self] in self?.commitFan() }),
-            (KeyCombo(key: "left", modifiers: []), { [weak self] in self?.stage.fan.step(-1) }),
-            (KeyCombo(key: "right", modifiers: []), { [weak self] in self?.stage.fan.step(1) }),
-            (KeyCombo(key: "up", modifiers: []), { [weak self] in self?.stage.fan.step(-1) }),
-            (KeyCombo(key: "down", modifiers: []), { [weak self] in self?.stage.fan.step(1) }),
-        ])
+        stage.fan.open(cards, heldByKeys: heldByKeys, screen: screen, area: state.placedFrame(of: deck[0]) ?? area, icon: { [weak self] in self?.icon(for: $0) })
+        registerHotkeys()
     }
 
     func commitFan() {
         guard stage.fan.isOpen else { return }
         let index = stage.fan.fan.selected
-        let id = stage.fan.fan.cards.indices.contains(index) ? stage.fan.fan.cards[index].id : nil
+        let cards = stage.fan.fan.cards
+        let pid = cards.indices.contains(index) ? cards[index].pid : nil
+        // An app may have changed documents while its card was highlighted.
+        let id = stage.fanWorkspace.flatMap { state.deck(of: $0).first { state.windows[$0]?.pid == pid } }
+        stage.fanWorkspace = nil
         stage.fan.close(choosing: index)
-        stage.transientKeys.unregisterAll()
-        if index != 0, let id {
+        registerHotkeys()
+        if let id {
             commit(state.bringToFront(id)) { [weak self] in self?.stage.fan.placed() }
         } else {
             stage.fan.placed()
@@ -472,14 +470,15 @@ extension Coordinator {
 
     func cancelFan() {
         guard stage.fan.isOpen else { return }
+        stage.fanWorkspace = nil
         stage.fan.close(choosing: 0)
         stage.fan.placed()
-        stage.transientKeys.unregisterAll()
+        registerHotkeys()
     }
 
     /// Commands arriving while the overview or the fan is open move their selection instead.
     /// Returns true when the command was used up.
-    func routeToOpenSurface(_ command: Command) -> Bool {
+    func routeToOpenSurface(_ command: Command, shortcut: KeyCombo?) -> Bool {
         let ui = stage
         if ui.overview.isOpen {
             switch command {
@@ -492,12 +491,13 @@ extension Coordinator {
             return true
         }
         if case .focus(let direction) = command, !ui.fan.isOpen, direction == .up || direction == .down,
+           shortcut == KeyCombo(key: direction.rawValue, modifiers: [.control, .option]),
            state.stage.fanDeckOnHold, ui.modifiers.held == .controlOption, canShowStage,
            let active = state.operationDisplay.flatMap({ state.activeWorkspace[$0] }), state.deck(of: active).count > 1 {
             // ↑ ↓ with ⌃⌥ held fan the deck out at once and look through it; letting go picks.
             ui.overviewTimer?.cancel()
             ui.fanTimer?.cancel()
-            openFan()
+            openFan(heldByKeys: true)
             if ui.fan.isOpen {
                 ui.fan.step(direction == .up ? -1 : 1)
                 return true
@@ -505,8 +505,8 @@ extension Coordinator {
         }
         if ui.fan.isOpen {
             switch command {
-            case .focus(.up), .focus(.left): ui.fan.step(-1)
-            case .focus(.down), .focus(.right): ui.fan.step(1)
+            case .focus(.up), .focus(.left), .previousDeckApp: ui.fan.step(-1)
+            case .focus(.down), .focus(.right), .nextDeckApp: ui.fan.step(1)
             default:
                 cancelFan()
                 return false
@@ -725,6 +725,8 @@ extension Coordinator {
         case .switchTo(let id): return tr("Switch to \(name(id))", "切换到 \(name(id))")
         case .switchNext: return tr("Next workspace", "下一个工作区")
         case .switchPrevious: return tr("Previous workspace", "上一个工作区")
+        case .previousDeckApp: return tr("Previous app", "上一个程序")
+        case .nextDeckApp: return tr("Next app", "下一个程序")
         case .backAndForth: return tr("Back to previous workspace", "返回上一个工作区")
         case .moveWindow(let id): return tr("Move window to \(name(id))", "将窗口移至 \(name(id))")
         case .moveWindowAndFollow(let id): return tr("Move window to \(name(id)) and follow", "将窗口移至 \(name(id)) 并跟随")

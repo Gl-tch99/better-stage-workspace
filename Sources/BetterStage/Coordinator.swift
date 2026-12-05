@@ -299,8 +299,23 @@ final class Coordinator: WindowTrackerDelegate {
 
     func registerHotkeys() {
         guard !shortcutsPaused else { return }
-        let failures = hotkeys.register(config.hotkeys) { [weak self] command in self?.perform(command) }
-        warnings += failures
+        var bindings: [KeyCombo: () -> Void] = [:]
+        for binding in config.hotkeys {
+            bindings[binding.combo] = { [weak self] in self?.perform(binding.command, shortcut: binding.combo) }
+        }
+        if stage.fan.isOpen {
+            // The open fan owns these chords even if the user assigned them to other commands.
+            let modifiers: Set<KeyModifier> = stage.fanHeldByKeys ? [.control, .option] : []
+            for (key, step) in [("up", -1), ("down", 1), ("left", -1), ("right", 1)] {
+                bindings[KeyCombo(key: key, modifiers: modifiers)] = { [weak self] in self?.stage.fan.step(step) }
+            }
+            bindings[KeyCombo(key: "escape", modifiers: modifiers)] = { [weak self] in self?.cancelFan() }
+            if !stage.fanHeldByKeys {
+                bindings[KeyCombo(key: "return", modifiers: [])] = { [weak self] in self?.commitFan() }
+            }
+        }
+        let failures = hotkeys.register(bindings)
+        warnings += failures.filter { !warnings.contains($0) }
     }
 
     /// While the settings record a shortcut, its keys must reach them instead of running a command.
@@ -312,15 +327,14 @@ final class Coordinator: WindowTrackerDelegate {
         if paused {
             hotkeys.unregisterAll()
         } else {
-            // Failures were reported when the shortcuts were last registered.
-            _ = hotkeys.register(config.hotkeys) { [weak self] command in self?.perform(command) }
+            registerHotkeys()
         }
     }
 
     // MARK: Commands
 
-    func perform(_ command: Command) {
-        guard !routeToOpenSurface(command) else { return }
+    func perform(_ command: Command, shortcut: KeyCombo? = nil) {
+        guard !routeToOpenSurface(command, shortcut: shortcut) else { return }
         commit(state.perform(command, now: Date()))
     }
 

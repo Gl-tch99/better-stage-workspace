@@ -94,6 +94,7 @@ final class SettingsModel {
         hotkeySections = [
             section(tr("Switching", "切换"), ids.map(Command.switchTo) + [.switchNext, .switchPrevious, .backAndForth]),
             section(tr("Moving windows", "移动窗口"), ids.map(Command.moveWindow) + ids.map(Command.moveWindowAndFollow) + [.toggleFloat]),
+            section(tr("Deck", "牌组"), [.previousDeckApp, .nextDeckApp]),
             section(tr("Focus and swap", "焦点与交换"), Direction.allCases.map(Command.focus) + Direction.allCases.map(Command.swap)),
             section(tr("Layout", "布局"), [.toggleLayout] + LayoutMode.allCases.map(Command.setLayout)
                     + [.resize(.grow), .resize(.shrink), .balance, .rotate]),

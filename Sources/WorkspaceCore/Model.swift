@@ -174,6 +174,8 @@ public enum Command: Hashable, Sendable {
     case switchNext
     case switchPrevious
     case backAndForth
+    case nextDeckApp
+    case previousDeckApp
     case moveWindow(WorkspaceID)
     case moveWindowAndFollow(WorkspaceID)
     case focus(Direction)

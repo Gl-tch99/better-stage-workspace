@@ -89,6 +89,37 @@ struct StackLayoutTests {
         }
     }
 
+    @Test func deckAppCommandsCycleTheActiveDocumentOfEachApp() throws {
+        var state = try stacked(3)
+        _ = state.assignNewWindow(window(4, pid: 103), now: Fixtures.t0)
+        _ = state.focusWindow(w(4))
+        #expect(deck(state) == [w(4), w(2), w(1)])
+        for expected in [w(2), w(1), w(4)] {
+            #expect(state.perform(.nextDeckApp, now: Fixtures.t0).focusWindow == expected)
+            #expect(deck(state).first == expected)
+        }
+        for expected in [w(1), w(2), w(4)] {
+            #expect(state.perform(.previousDeckApp, now: Fixtures.t0).focusWindow == expected)
+            #expect(deck(state).first == expected)
+        }
+    }
+
+    @Test func deckAppCommandsNeedAtLeastTwoCardsAndDeckLayout() throws {
+        var state = try stacked(1)
+        for command in [Command.nextDeckApp, .previousDeckApp] {
+            #expect(state.perform(command, now: Fixtures.t0) == .none)
+        }
+        _ = state.assignNewWindow(window(2, pid: 102), now: Fixtures.t0)
+        for layout in [LayoutMode.bsp, .float] {
+            _ = state.setLayout(layout)
+            let focused = state.focusedWindow
+            for command in [Command.nextDeckApp, .previousDeckApp] {
+                #expect(state.perform(command, now: Fixtures.t0) == .none)
+                #expect(state.focusedWindow == focused)
+            }
+        }
+    }
+
     @Test func aSingleCardDoesNotFlip() throws {
         var state = try stacked(1)
         #expect(state.perform(.focus(.up), now: Fixtures.t0) == .none)
