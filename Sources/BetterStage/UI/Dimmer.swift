@@ -239,14 +239,28 @@ final class Dimmer {
         overlay.collectionBehavior = [.transient, .ignoresCycle, .fullScreenNone, .moveToActiveSpace]
         overlay.isReleasedWhenClosed = false
         overlay.animationBehavior = .none
-        let view = NSView()
+        let view = DimOverlayView()
         view.wantsLayer = true
-        view.layer?.backgroundColor = NSColor.black.cgColor
+        view.updateFill()
         // Close to the corner radius of macOS 26 windows.
         view.layer?.cornerRadius = Self.maxCornerRadius
         view.layer?.cornerCurve = .continuous
         overlay.contentView = view
         return overlay
+    }
+}
+
+private final class DimOverlayView: NSView {
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateFill()
+    }
+
+    func updateFill() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            let isDark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            layer?.backgroundColor = (isDark ? NSColor.black : NSColor.systemGray).cgColor
+        }
     }
 }
 

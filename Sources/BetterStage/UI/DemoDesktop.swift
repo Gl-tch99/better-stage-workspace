@@ -150,7 +150,7 @@ final class DemoDesktop {
 
     init(demo: DemoContent, appearance: StageAppearance) {
         windowsLayer = DemoWindowsLayer(demo: demo)
-        glass = WorkspaceGlassView(appearance: appearance, blendingMode: .withinWindow)
+        glass = WorkspaceGlassView(appearance: appearance)
         window = OverlayPanel(level: StageLevel.demoDesktop)
         window.isOpaque = true
 
