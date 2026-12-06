@@ -1303,7 +1303,7 @@ private final class WorkspaceBackdropView: NSView {
     private var lastReduced: Bool?
 
     init(appearance: StageAppearance) {
-        glass = WorkspaceGlassView(appearance: appearance, blendingMode: .behindWindow)
+        glass = WorkspaceGlassView(appearance: appearance)
         super.init(frame: .zero)
         wantsLayer = true
         addSubview(glass)
