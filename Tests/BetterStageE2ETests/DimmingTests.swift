@@ -59,6 +59,53 @@ struct DimmerTests {
         #expect(abs((dimmer.overlayWindow(for: WindowID(10))?.alphaValue ?? 0) - 0.45) < 0.001)
     }
 
+    @Test func overlayRecolorsAcrossAppearanceChangesAndPoolReuse() throws {
+        let app = NSApplication.shared
+        let previousAppearance = app.appearance
+        let dimmer = Dimmer()
+        let frame = CGRect(x: 100, y: 100, width: 160, height: 120)
+        let target = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
+        defer {
+            dimmer.removeAll()
+            target.orderOut(nil)
+            app.appearance = previousAppearance
+        }
+        app.appearance = nil
+        let systemIsDark = app.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        let matchingAppearance = try #require(NSAppearance(named: systemIsDark ? .darkAqua : .aqua))
+        let contrastingAppearance = try #require(NSAppearance(named: systemIsDark ? .aqua : .darkAqua))
+        target.orderFrontRegardless()
+        let id = WindowID(try #require(UInt32(exactly: target.windowNumber)))
+        let targets = [id: ScreenSpace.toAX(target.frame)]
+        let focus = WindowID(0)
+
+        app.appearance = contrastingAppearance
+        dimmer.amount = 0.37
+        dimmer.update(targets, focus: focus, animated: false)
+        let overlay = try #require(dimmer.overlayWindow(for: id))
+        let content = try #require(overlay.contentView)
+        func expectFill(isDark: Bool, at location: SourceLocation = #_sourceLocation) {
+            overlay.displayIfNeeded()
+            content.effectiveAppearance.performAsCurrentDrawingAppearance {
+                let color: NSColor = isDark ? .black : .systemGray
+                #expect(overlay.isVisible && content.layer?.backgroundColor == color.cgColor, sourceLocation: location)
+            }
+        }
+
+        expectFill(isDark: !systemIsDark)
+        app.appearance = matchingAppearance
+        expectFill(isDark: systemIsDark)
+        dimmer.update([:], focus: focus, animated: false)
+        #expect(dimmer.pooledOverlayCount == 1 && !overlay.isVisible)
+        app.appearance = contrastingAppearance
+        dimmer.update(targets, focus: focus, animated: false)
+        expectFill(isDark: !systemIsDark)
+        #expect(dimmer.overlayWindow(for: id) === overlay && dimmer.createdOverlayCount == 1)
+        #expect(abs(overlay.alphaValue - 0.37) < 0.001)
+        app.appearance = nil
+        expectFill(isDark: systemIsDark)
+    }
+
     @Test func overlayWindowPropertiesAndUnclampedFrame() throws {
         _ = NSApplication.shared
         let dimmer = Dimmer()
