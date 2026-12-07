@@ -1,23 +1,18 @@
 import Foundation
 import WorkspaceCore
 
-/// The settings, kept in the app's user defaults; `--demo` keeps them in memory instead.
 @MainActor
 enum SettingsStore {
     private static let key = "settings"
-
-    /// Set by `--demo`: the settings changed instead of the stored ones.
     static var demo: StoredSettings?
 
-    static func load() -> ConfigLoadResult {
-        ConfigLoader.resolve(current)
-    }
+    static func load() -> ConfigLoadResult { ConfigLoader.resolve(current) }
 
-    /// Changes the settings and saves them.
     static func update(_ change: (inout StoredSettings) -> Void) {
         var settings = current
         change(&settings)
-        if demo != nil { demo = settings } else { save(settings) }
+        if demo != nil { demo = settings }
+        else if let data = try? JSONEncoder().encode(settings) { UserDefaults.standard.set(data, forKey: key) }
     }
 
     private static var current: StoredSettings {
@@ -25,10 +20,5 @@ enum SettingsStore {
         guard let data = UserDefaults.standard.data(forKey: key),
               let settings = try? JSONDecoder().decode(StoredSettings.self, from: data) else { return StoredSettings() }
         return settings
-    }
-
-    private static func save(_ settings: StoredSettings) {
-        guard let data = try? JSONEncoder().encode(settings) else { return }
-        UserDefaults.standard.set(data, forKey: key)
     }
 }
