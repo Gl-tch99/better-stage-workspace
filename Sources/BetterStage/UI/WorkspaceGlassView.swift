@@ -1,32 +1,21 @@
 import AppKit
 import WorkspaceCore
 
-/// A frosted workspace surface behind the app windows. The live desktop samples
-/// behind its panel, while the demo samples its wallpaper within the same window.
 @MainActor
 final class WorkspaceGlassView: NSView {
     private static let cornerRadius: CGFloat = 28
-    private let effect = NSGlassEffectView()
-    private let tint = NSView()
-    private let sheen = CAGradientLayer()
-    private let stageAppearance: StageAppearance
+    private let effect = NSGlassEffectView(), tint = NSView(), sheen = CAGradientLayer(), stageAppearance: StageAppearance
     private var workspaceColor: StageColor?
 
     init(appearance: StageAppearance) {
         stageAppearance = appearance
         super.init(frame: .zero)
-        wantsLayer = true
-        layer?.masksToBounds = true
-        layer?.cornerCurve = .continuous
+        wantsLayer = true; layer?.masksToBounds = true; layer?.cornerCurve = .continuous
         effect.style = .regular
-        sheen.startPoint = CGPoint(x: 0.2, y: 1)
-        sheen.endPoint = CGPoint(x: 0.8, y: 0)
-        tint.layer = sheen
-        tint.wantsLayer = true
+        sheen.startPoint = CGPoint(x: 0.2, y: 1); sheen.endPoint = CGPoint(x: 0.8, y: 0)
+        tint.layer = sheen; tint.wantsLayer = true
         for view in [effect, tint] {
-            view.frame = bounds
-            view.autoresizingMask = [.width, .height]
-            addSubview(view)
+            view.frame = bounds; view.autoresizingMask = [.width, .height]; addSubview(view)
         }
         setAccessibilityElement(false)
     }
@@ -38,13 +27,9 @@ final class WorkspaceGlassView: NSView {
         if self.frame != frame {
             self.frame = frame
             let radius = min(Self.cornerRadius, min(frame.width, frame.height) / 2)
-            effect.cornerRadius = radius
-            layer?.cornerRadius = radius
+            effect.cornerRadius = radius; layer?.cornerRadius = radius
         }
-        if workspaceColor != color {
-            workspaceColor = color
-            updateAppearance()
-        }
+        if workspaceColor != color { workspaceColor = color; updateAppearance() }
     }
 
     func updateAppearance() {

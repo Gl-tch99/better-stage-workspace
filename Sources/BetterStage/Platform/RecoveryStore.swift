@@ -1,31 +1,20 @@
 import Foundation
 import WorkspaceCore
 
-/// Remembers logical frames, membership and layouts of managed windows so parked windows can be
-/// brought back after a crash, and so a restart keeps windows in their workspaces, BSP cells and stacks
-/// while the owning apps keep running (window IDs do not survive an app relaunch).
 struct RecoveryStore {
     struct Entry: Codable, Sendable {
-        let windowID: UInt32
-        let pid: Int32
-        let workspaceIndex: Int
-        let x, y, width, height: Double
+        let windowID: UInt32, pid: Int32, workspaceIndex: Int, x: Double, y: Double, width: Double, height: Double
         var floating: Bool?
         var frame: CGRect { CGRect(x: x, y: y, width: width, height: height) }
     }
 
     struct LayoutEntry: Codable, Sendable {
-        let workspaceIndex: Int
-        let layout: LayoutMode
-        let tree: BSPTree
-        /// Absent in files written before the stack layout.
+        let workspaceIndex: Int, layout: LayoutMode, tree: BSPTree
         var stack: WindowStack?
     }
 
     struct Snapshot: Codable, Sendable {
-        var windows: [Entry] = []
-        var layouts: [LayoutEntry] = []
-
+        var windows: [Entry] = [], layouts: [LayoutEntry] = []
         func entry(for id: WindowID) -> Entry? { windows.first { $0.windowID == id.rawValue } }
     }
 
@@ -38,72 +27,44 @@ struct RecoveryStore {
         return RecoveryStore(url: base.appendingPathComponent("recovery.json"))
     }()
 
-    /// Also reads the window list written by versions before layouts were saved.
     func load() -> Snapshot {
         guard let data = try? Data(contentsOf: url) else { return Snapshot() }
-        if let snapshot = try? JSONDecoder().decode(Snapshot.self, from: data) { return snapshot }
+        if let s = try? JSONDecoder().decode(Snapshot.self, from: data) { return s }
         if let entries = try? JSONDecoder().decode([Entry].self, from: data) { return Snapshot(windows: entries) }
         return Snapshot()
     }
 
-    /// Writes run in order on one background queue, so disk latency never stalls the UI.
     private static let queue = DispatchQueue(label: "dev.betterstage.recovery", qos: .utility)
-    /// Bytes last written per file, touched only on `queue`; unchanged snapshots are not rewritten.
     nonisolated(unsafe) private static var written: [URL: Data] = [:]
 
-    /// Saves in the background; used while running.
     func saveLater(_ state: WorkspaceState) {
-        let snapshot = capture(state)
-        let url = url
-        Self.queue.async { Self.encodeAndWrite(snapshot, to: url) }
+        let snap = capture(state), url = url
+        Self.queue.async { Self.encodeAndWrite(snap, to: url) }
     }
 
-    /// Saves before returning, after any pending background save; used while quitting.
     func save(_ state: WorkspaceState) {
-        let snapshot = capture(state)
-        let url = url
-        Self.queue.sync { Self.encodeAndWrite(snapshot, to: url) }
+        let snap = capture(state), url = url
+        Self.queue.sync { Self.encodeAndWrite(snap, to: url) }
     }
 
     func capture(_ state: WorkspaceState) -> Snapshot {
         var snapshot = Snapshot()
         snapshot.windows.reserveCapacity(state.windows.count)
-        for window in state.windows.values {
-            guard let ws = state.workspace(window.workspace) else { continue }
-            snapshot.windows.append(Entry(
-                windowID: window.id.rawValue, pid: window.pid, workspaceIndex: ws.index,
-                x: window.frame.minX, y: window.frame.minY,
-                width: window.frame.width, height: window.frame.height,
-                floating: window.isFloating
-            ))
+        let wsIndex = Dictionary(uniqueKeysWithValues: state.workspaces.map { ($0.id, $0.index) })
+        for w in state.windows.values {
+            guard let index = wsIndex[w.workspace] else { continue }
+            snapshot.windows.append(Entry(windowID: w.id.rawValue, pid: w.pid, workspaceIndex: index,
+                                          x: w.frame.minX, y: w.frame.minY, width: w.frame.width, height: w.frame.height,
+                                          floating: w.isFloating))
         }
-        snapshot.layouts = state.workspaces.map {
-            LayoutEntry(workspaceIndex: $0.index, layout: $0.layout, tree: $0.tree, stack: $0.stack)
-        }
+        snapshot.layouts = state.workspaces.map { LayoutEntry(workspaceIndex: $0.index, layout: $0.layout, tree: $0.tree, stack: $0.stack) }
         return snapshot
     }
 
     private static func encodeAndWrite(_ snapshot: Snapshot, to url: URL) {
         var ordered = snapshot
-        // Stable order, so an unchanged state encodes to the same bytes.
         ordered.windows.sort { $0.windowID < $1.windowID }
-        guard let data = try? JSONEncoder().encode(ordered) else { return }
-        write(data, to: url)
-    }
-
-    private static func write(_ data: Data, to url: URL) {
-        guard written[url] != data else { return }
-        do {
-            try data.write(to: url, options: .atomic)
-            written[url] = data
-        } catch {}
-    }
-
-    func clear() {
-        let url = url
-        Self.queue.sync {
-            Self.written[url] = nil
-            try? FileManager.default.removeItem(at: url)
-        }
+        guard let data = try? JSONEncoder().encode(ordered), written[url] != data else { return }
+        if (try? data.write(to: url, options: .atomic)) != nil { written[url] = data }
     }
 }

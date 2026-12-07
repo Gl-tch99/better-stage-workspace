@@ -1,18 +1,8 @@
 public enum KeyModifier: String, Hashable, Sendable, CaseIterable, Comparable {
     case control, option, shift, command
-
-    public static func < (lhs: KeyModifier, rhs: KeyModifier) -> Bool {
-        allCases.firstIndex(of: lhs)! < allCases.firstIndex(of: rhs)!
-    }
-
-    public var symbol: String {
-        switch self {
-        case .control: "⌃"
-        case .option: "⌥"
-        case .shift: "⇧"
-        case .command: "⌘"
-        }
-    }
+    public static func < (lhs: Self, rhs: Self) -> Bool { allCases.firstIndex(of: lhs)! < allCases.firstIndex(of: rhs)! }
+    public var symbol: String { ["⌃", "⌥", "⇧", "⌘"][Self.allCases.firstIndex(of: self)!] }
+    var storageName: String { ["ctrl", "alt", "shift", "cmd"][Self.allCases.firstIndex(of: self)!] }
 }
 
 public struct KeyCombo: Hashable, Sendable, CustomStringConvertible {
@@ -24,53 +14,39 @@ public struct KeyCombo: Hashable, Sendable, CustomStringConvertible {
         self.modifiers = modifiers
     }
 
-    /// Parses strings such as `alt+1`, `cmd+shift+left` or `⌥⇧tab`. At least one modifier is required
-    /// so a global hotkey never swallows plain typing.
+    /// Parses strings such as `alt+1`, `cmd+shift+left` or `⌥⇧tab`. Requires >= 1 modifier.
     public init?(parsing text: String) {
-        var remaining = text.lowercased().replacingOccurrences(of: " ", with: "")
-        var modifiers = Set<KeyModifier>()
-        let symbols: [Character: KeyModifier] = ["⌃": .control, "⌥": .option, "⇧": .shift, "⌘": .command]
-        while let first = remaining.first, let modifier = symbols[first] {
-            modifiers.insert(modifier)
-            remaining.removeFirst()
-            if remaining.first == "+" { remaining.removeFirst() }
+        var s = text.lowercased().replacingOccurrences(of: " ", with: "")
+        var mods = Set<KeyModifier>()
+        let glyphs: [Character: KeyModifier] = ["⌃": .control, "⌥": .option, "⇧": .shift, "⌘": .command]
+        while let ch = s.first, let mod = glyphs[ch] {
+            mods.insert(mod)
+            s.removeFirst()
+            if s.first == "+" { s.removeFirst() }
         }
-        var parts = remaining.split(separator: "+", omittingEmptySubsequences: false).map(String.init)
-        // A trailing "+" key itself would be ambiguous; "=" is the supported spelling.
+        var parts = s.split(separator: "+", omittingEmptySubsequences: false).map(String.init)
         guard let key = parts.popLast(), !key.isEmpty else { return nil }
         for part in parts {
             switch part {
-            case "ctrl", "control": modifiers.insert(.control)
-            case "alt", "opt", "option": modifiers.insert(.option)
-            case "shift": modifiers.insert(.shift)
-            case "cmd", "command": modifiers.insert(.command)
+            case "ctrl", "control": mods.insert(.control)
+            case "alt", "opt", "option": mods.insert(.option)
+            case "shift": mods.insert(.shift)
+            case "cmd", "command": mods.insert(.command)
             default: return nil
             }
         }
-        guard !modifiers.isEmpty, Self.virtualKeyCode(for: key) != nil else { return nil }
-        self.init(key: key, modifiers: modifiers)
+        guard !mods.isEmpty, Self.virtualKeyCode(for: key) != nil else { return nil }
+        self.init(key: key, modifiers: mods)
     }
 
-    /// A key pressed with modifiers, by its Carbon virtual key code; nil for a key without a name
-    /// or without modifiers.
     public init?(keyCode: UInt32, modifiers: Set<KeyModifier>) {
         guard !modifiers.isEmpty, let key = Self.keyCodes.first(where: { $0.value == keyCode })?.key else { return nil }
         self.init(key: key, modifiers: modifiers)
     }
 
-    /// The combo as `init(parsing:)` reads it, e.g. `ctrl+alt+left`.
-    public var storageText: String {
-        let names: [KeyModifier: String] = [.control: "ctrl", .option: "alt", .shift: "shift", .command: "cmd"]
-        return (modifiers.sorted().compactMap { names[$0] } + [key]).joined(separator: "+")
-    }
-
-    public var description: String {
-        modifiers.sorted().map(\.symbol).joined() + (Self.displayNames[key] ?? key.uppercased())
-    }
-
+    public var storageText: String { (modifiers.sorted().map(\.storageName) + [key]).joined(separator: "+") }
+    public var description: String { modifiers.sorted().map(\.symbol).joined() + (Self.displayNames[key] ?? key.uppercased()) }
     public static var supportedKeys: [String] { Array(keyCodes.keys) }
-
-    /// Carbon virtual key codes (kVK_*) for the ANSI layout.
     public static func virtualKeyCode(for key: String) -> UInt32? { keyCodes[key] }
 
     private static let keyCodes: [String: UInt32] = [

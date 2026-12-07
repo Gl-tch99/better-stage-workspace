@@ -1,30 +1,22 @@
 import AppKit
 import ApplicationServices
-import CoreGraphics
 
 enum Permissions {
     static var hasAccessibility: Bool { AXIsProcessTrusted() }
+    @MainActor private static var asked = false
 
-    @MainActor private static var asked: Set<String> = []
-
-    /// Asked for from our own prompts only, never at launch, so the system's dialog does not show
-    /// next to ours. The first time the system asks, which also lists the app in System Settings;
-    /// after that the settings pane opens.
     @MainActor static func askForAccessibility() {
-        guard asked.insert("accessibility").inserted else {
-            return open("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
+        if asked {
+            if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+                NSWorkspace.shared.open(url)
+            }
+            return
         }
-        let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
-        _ = AXIsProcessTrustedWithOptions(options)
+        asked = true
+        _ = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary)
     }
 
-
-    /// The first version expects the system Stage Manager to be off.
     static var systemStageManagerEnabled: Bool {
         UserDefaults(suiteName: "com.apple.WindowManager")?.bool(forKey: "GloballyEnabled") ?? false
-    }
-
-    private static func open(_ string: String) {
-        if let url = URL(string: string) { NSWorkspace.shared.open(url) }
     }
 }
