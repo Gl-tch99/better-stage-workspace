@@ -102,8 +102,8 @@ private struct StageSurfaceModifier: ViewModifier {
         case .popoverPanel(let r): chrome(content, shape: RoundedRectangle(cornerRadius: r, style: .continuous), cornerRadius: r, tint: nil)
         case .fanLabel: chrome(content, shape: RoundedRectangle(cornerRadius: 16, style: .continuous), cornerRadius: 16, tint: nil)
         case .toast: chrome(content, shape: Capsule(), cornerRadius: 0, tint: nil)
-        case .overviewCard(let r, let sel, let acc): card(content, r: r, selected: sel, accent: acc, innerHi: false, shadowY: sel ? 2 : 6, classicY: sel ? 0 : 7)
-        case .deckFanCard(let r, let sel, let acc): card(content, r: r, selected: sel, accent: acc, innerHi: true, shadowY: sel ? 4 : 8, classicY: sel ? 2 : 8)
+        case .overviewCard(let r, let sel, let acc): card(content, r: r, selected: sel, accent: acc, isFan: false, shadowY: sel ? 2 : 6, classicY: sel ? 0 : 7)
+        case .deckFanCard(let r, let sel, let acc): card(content, r: r, selected: sel, accent: acc, isFan: true, shadowY: sel ? 4 : 8, classicY: sel ? 2 : 8)
         }
     }
 
@@ -129,19 +129,27 @@ private struct StageSurfaceModifier: ViewModifier {
     }
 
     @ViewBuilder
-    private func card(_ content: Content, r: CGFloat, selected: Bool, accent: Color, innerHi: Bool, shadowY: CGFloat, classicY: CGFloat) -> some View {
-        let shape = RoundedRectangle(cornerRadius: r, style: .continuous), lw: CGFloat = selected ? 2 : (increaseContrast ? 1 : 0.75)
-        let border = selected ? accent : (isDark ? Color.white.opacity(increaseContrast ? 0.30 : 0.17) : Color.black.opacity(increaseContrast ? 0.25 : 0.14))
+    private func card(_ content: Content, r: CGFloat, selected: Bool, accent: Color, isFan: Bool, shadowY: CGFloat, classicY: CGFloat) -> some View {
+        let shape = RoundedRectangle(cornerRadius: r, style: .continuous)
+        let edge = Group {
+            if isFan && selected {
+                shape.stroke(accent.opacity(increaseContrast ? 1 : 0.85), lineWidth: increaseContrast ? 12 : 8)
+                    .blur(radius: 6)
+            } else {
+                let border = selected ? accent : (isDark ? Color.white.opacity(increaseContrast ? 0.30 : 0.17) : Color.black.opacity(increaseContrast ? 0.25 : 0.14))
+                shape.strokeBorder(border, lineWidth: selected ? 2 : (increaseContrast ? 1 : 0.75))
+            }
+        }.allowsHitTesting(false)
         let selGrad = LinearGradient(colors: [accent.opacity(isDark ? 0.22 : 0.15), accent.opacity(0.05)], startPoint: .top, endPoint: .bottom)
         if !reduceTransparency && appearance.style == .glass {
-            content.glassEffect(selected ? .regular.tint(accent.opacity(0.19)) : .regular, in: .rect(cornerRadius: r)).overlay { shape.strokeBorder(border, lineWidth: lw) }
+            content.glassEffect(selected ? .regular.tint(accent.opacity(0.19)) : .regular, in: .rect(cornerRadius: r)).overlay { edge }
                 .shadow(color: selected ? accent.opacity(isDark ? 0.45 : 0.28) : .black.opacity(isDark ? 0.36 : 0.13), radius: selected ? 23 : 13, y: shadowY)
         } else {
             let fill = reduceTransparency ? (isDark ? Color(white: selected ? 0.20 : 0.15) : Color.white.opacity(selected ? 0.98 : 0.92))
                 : (isDark ? Color(white: 0.16).opacity(selected ? 0.91 : 0.76) : Color.white.opacity(selected ? 0.95 : 0.85))
             content.background { shape.fill(fill); if selected { shape.fill(selGrad) } }
-                .overlay { if !reduceTransparency && innerHi { shape.inset(by: 0.75).strokeBorder(Color.white.opacity(isDark ? 0.08 : 0.55), lineWidth: 0.75) } }
-                .overlay { shape.strokeBorder(border, lineWidth: lw) }
+                .overlay { if !reduceTransparency && isFan && !selected { shape.inset(by: 0.75).strokeBorder(Color.white.opacity(isDark ? 0.08 : 0.55), lineWidth: 0.75) } }
+                .overlay { edge }
                 .shadow(color: selected ? accent.opacity(isDark ? 0.45 : 0.28) : .black.opacity(isDark ? 0.45 : 0.16), radius: selected ? (reduceTransparency ? 23 : 25) : (reduceTransparency ? 13 : 14), y: reduceTransparency ? shadowY : classicY)
         }
     }

@@ -37,6 +37,26 @@ struct DeckBandMotionTests {
         #expect(try panelWidth(selecting: 1) == short)
     }
 
+    @Test func selectedFanCardAccentFadesAcrossItsEdge() throws {
+        let appearance = StageAppearance()
+        appearance.reduceTransparency = true
+        let view = Color.clear.frame(width: 120, height: 80)
+            .stageSurface(.deckFanCard(cornerRadius: 18, selected: true, accent: .red))
+            .padding(24).background(.black)
+            .environment(appearance).environment(\.colorScheme, .dark)
+        let renderer = ImageRenderer(content: view)
+        renderer.scale = 1
+        let bitmap = NSBitmapImageRep(cgImage: try #require(renderer.cgImage))
+        func accentStrength(at x: Int) throws -> CGFloat {
+            let color = try #require(bitmap.colorAt(x: x, y: bitmap.pixelsHigh / 2)?.usingColorSpace(.sRGB))
+            return color.redComponent - color.greenComponent
+        }
+
+        // Sample the halo outside the left edge, then cross the old two-point border.
+        #expect(try accentStrength(at: 20) > accentStrength(at: 8) + 0.08)
+        #expect(try abs(accentStrength(at: 25) - accentStrength(at: 27)) < 0.15)
+    }
+
     @Test(arguments: [1, 3])
     func exposedCardEdgesHaveRoundedCornersAndRecedeWithDepth(count: Int) throws {
         let width = 480, rowHeight = Int(WindowStack.peekHeight)
