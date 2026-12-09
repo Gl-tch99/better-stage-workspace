@@ -261,6 +261,7 @@ final class WorkspaceTaskbarView: NSView {
 
     var presentMenu: (NSMenu, NSView) -> Void = { $0.popUp(positioning: nil, at: NSPoint(x: 0, y: $1.bounds.height + 6), in: $1) }
     var scrollFadeMask: CAGradientLayer? { scrollContainer.layer?.mask as? CAGradientLayer }
+    var taskStripScrollX: CGFloat { scrollView.contentView.bounds.origin.x }
     func scrollTaskStrip(to x: CGFloat) {
         let maxX = max(0, (scrollView.documentView?.frame.width ?? 0) - scrollView.contentView.bounds.width)
         scrollView.contentView.setBoundsOrigin(NSPoint(x: min(max(0, x), maxX), y: 0)); scrollView.reflectScrolledClipView(scrollView.contentView); updateScrollFadeMask()
@@ -485,18 +486,22 @@ final class WorkspaceTaskbarView: NSView {
 
 private final class WorkspaceBackdropView: NSView {
     let glass: WorkspaceGlassView; private static let glowHeight: CGFloat = 20
-    private let gradient = CAGradientLayer(), hairline = CALayer(); private var currentColor: StageColor?, lastDark: Bool?, lastReduced: Bool?
+    private let gradient = CAGradientLayer(), hairline = CALayer(); private var currentColor: StageColor?, lastDark: Bool?, lastReduced: Bool?, lastHidden: Bool?
     init(appearance: StageAppearance) {
         glass = WorkspaceGlassView(appearance: appearance); super.init(frame: .zero); wantsLayer = true; addSubview(glass)
         gradient.startPoint = CGPoint(x: 0.5, y: 0); gradient.endPoint = CGPoint(x: 0.5, y: 1); gradient.style(keys: ["colors", "bounds", "position"]); layer?.addSublayer(gradient)
         hairline.style(); layer?.addSublayer(hairline)
     }
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
-    func update(color: StageColor, isDark: Bool, reduceTransparency: Bool, animated: Bool) {
-        guard currentColor != color || lastDark != isDark || lastReduced != reduceTransparency else { return }
-        currentColor = color; lastDark = isDark; lastReduced = reduceTransparency; CATransaction.begin()
+    func update(color: StageColor, isDark: Bool, reduceTransparency: Bool, hidden: Bool, animated: Bool) {
+        guard currentColor != color || lastDark != isDark || lastReduced != reduceTransparency || lastHidden != hidden else { return }
+        currentColor = color; lastDark = isDark; lastReduced = reduceTransparency; lastHidden = hidden; CATransaction.begin()
         if animated && !Motion.reduceMotion { CATransaction.setAnimationDuration(0.24) } else { CATransaction.setDisableActions(true) }
-        if reduceTransparency { gradient.isHidden = true; hairline.isHidden = false; hairline.backgroundColor = color.nsColor.withAlphaComponent(0.55).cgColor } else {
+        if hidden {
+            gradient.isHidden = true; hairline.isHidden = true
+        } else if reduceTransparency {
+            gradient.isHidden = true; hairline.isHidden = false; hairline.backgroundColor = color.nsColor.withAlphaComponent(0.55).cgColor
+        } else {
             hairline.isHidden = true; gradient.isHidden = false; let a: CGFloat = isDark ? 0.24 : 0.16
             gradient.colors = [color.nsColor.withAlphaComponent(a).cgColor, color.nsColor.withAlphaComponent(a * 0.35).cgColor, color.nsColor.withAlphaComponent(0).cgColor]; gradient.locations = [0, 0.45, 1]
         }
@@ -513,7 +518,7 @@ final class WorkspaceSurfaceController {
     let model = WorkspaceSurfaceModel(); private let appearance: StageAppearance
     private let backdrop = OverlayPanel(level: .init(rawValue: Int(CGWindowLevelForKey(.desktopWindow)) + 1), interactive: false)
     private let backdropView: WorkspaceBackdropView, taskbar = OverlayPanel(level: .normal); let taskbarView: WorkspaceTaskbarView
-    private var lastContent: WorkspaceSurfaceModel.Content?, isDemo = false, lastPanelRectAX = CGRect.zero, cover: UInt32?
+    private var lastContent: WorkspaceSurfaceModel.Content?, isDemo = false, isShown = false, lastPanelRectAX = CGRect.zero, cover: UInt32?
     var windowsOnScreen: () -> [ScreenWindow] = { ScreenWindows.onScreen() }
     var taskbarFrame: CGRect { taskbar.frame }
     var taskbarLevel: NSWindow.Level { taskbar.level }
@@ -537,14 +542,15 @@ final class WorkspaceSurfaceController {
     }
 
     func show(_ content: WorkspaceSurfaceModel.Content, visibleFrame: CGRect, settings: StageSettings = .init(), demo: Bool) {
-        isDemo = demo; let level: NSWindow.Level = demo ? NSWindow.Level(rawValue: StageLevel.demoDesktop.rawValue + 1) : .normal
+        isShown = true; isDemo = demo; let level: NSWindow.Level = demo ? NSWindow.Level(rawValue: StageLevel.demoDesktop.rawValue + 1) : .normal
         if taskbar.level != level { taskbar.level = level }; let changed = lastContent != content
         if changed { lastContent = content; model.content = content; taskbarView.update(content) }
         if !demo {
+            let transparent = appearance.container.isTransparent
             backdrop.place(visibleFrame); let gf = StageGeometry.workspaceGlassFrame(visibleFrame: visibleFrame, settings: settings)
             backdropView.glass.update(frame: CGRect(x: gf.minX - visibleFrame.minX, y: visibleFrame.maxY - gf.maxY, width: gf.width, height: gf.height), color: content.color)
-            backdropView.update(color: content.color, isDark: appearance.effectiveIsDark, reduceTransparency: appearance.reduceTransparency, animated: changed)
-            if !backdrop.isVisible { backdrop.orderFrontRegardless() }
+            backdropView.update(color: content.color, isDark: appearance.effectiveIsDark, reduceTransparency: appearance.reduceTransparency, hidden: transparent, animated: changed)
+            if transparent { if backdrop.isVisible { backdrop.orderOut(nil) } } else if !backdrop.isVisible { backdrop.orderFrontRegardless() }
         } else if backdrop.isVisible { backdrop.orderOut(nil) }
         let band = StageGeometry.taskbarFrame(visibleFrame: visibleFrame), m = WorkspaceTaskbarView.panelMargin
         let pw = taskbarView.fittingCapsuleWidth(maxWidth: max(210, band.width - 2 * m)) + 2 * m, ph = WorkspaceTaskbarView.capsuleHeight + 2 * m
@@ -563,8 +569,19 @@ final class WorkspaceSurfaceController {
 
     func updateAppearance() {
         taskbar.appearance = appearance.nsAppearance; taskbarView.updateAppearance()
-        if let c = lastContent { backdropView.glass.updateAppearance(); backdropView.update(color: c.color, isDark: appearance.effectiveIsDark, reduceTransparency: appearance.reduceTransparency, animated: false) }
+        updateContainerAppearance()
     }
 
-    func close() { cover = nil; taskbar.orderOut(nil); backdrop.orderOut(nil) }
+    func updateContainerAppearance() {
+        guard let c = lastContent else { return }
+        let transparent = appearance.container.isTransparent
+        backdropView.glass.updateAppearance(); backdropView.update(color: c.color, isDark: appearance.effectiveIsDark, reduceTransparency: appearance.reduceTransparency, hidden: transparent, animated: false)
+        guard isShown, !isDemo else {
+            if backdrop.isVisible { backdrop.orderOut(nil) }
+            return
+        }
+        if transparent { if backdrop.isVisible { backdrop.orderOut(nil) } } else if !backdrop.isVisible { backdrop.orderFrontRegardless() }
+    }
+
+    func close() { isShown = false; cover = nil; taskbar.orderOut(nil); backdrop.orderOut(nil) }
 }

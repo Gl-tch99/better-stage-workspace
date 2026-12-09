@@ -29,6 +29,7 @@ extension Coordinator {
     func setUpStage() {
         let ui = stage
         ui.appearance.onChange = { [weak ui] in ui?.splitHandle.updateAppearance(); ui?.workspaceSurface.updateAppearance(); ui?.demoDesktop?.updateAppearance() }
+        ui.appearance.onContainerChange = { [weak ui] in ui?.workspaceSurface.updateContainerAppearance(); ui?.demoDesktop?.updateAppearance() }
         ui.model.icon = { [weak self] in self?.icon(for: $0) }
         let s = ui.workspaceSurface.model
         s.icon = ui.model.icon; s.title = { [weak self] in self?.title(of: $0) }; s.prepareTitles = { [weak self] in self?.prepareTitlesForDisplay($0) }
@@ -62,7 +63,9 @@ extension Coordinator {
         ui.splitHandle.onDragEnded = { [weak self] in self?.splitDragEnded() }
         ui.splitHandle.onDoubleClick = { [weak self] in self?.balanceSplit($0) }
         ui.settings.actions = SettingsActions(
-            update: { [weak self] in self?.updateSettings($0) }, writeWorkspaces: { [weak self] in self?.writeWorkspaces($0) },
+            update: { [weak self] in self?.updateSettings($0) },
+            previewContainer: { [weak self] in self?.previewContainer($0) }, commitContainer: { [weak self] in self?.commitContainer($0) },
+            writeWorkspaces: { [weak self] in self?.writeWorkspaces($0) },
             writeFloatRules: { [weak self] in self?.writeFloatRules($0) }, setShortcuts: { [weak self] c, cmd in self?.setShortcuts(c, for: cmd) },
             removeAllShortcuts: { [weak self] in self?.updateSettings { $0.hotkeys = nil } }, pauseShortcuts: { [weak self] in self?.pauseShortcuts($0) },
             toggleLaunchAtLogin: { [weak self] in self?.toggleLaunchAtLogin(); self?.refreshSettings() })
@@ -436,6 +439,22 @@ extension Coordinator {
     func openSettings() { refreshSettings(); stage.settings.show() }
     func refreshSettings() { stage.settings.model.load(config, warnings: warnings) { [weak self] in self?.describe($0) ?? "" } }
     func updateSettings(_ change: (inout StoredSettings) -> Void) { SettingsStore.update(change); applySettings() }
+    func previewContainer(_ container: ContainerSettings) { stage.appearance.applyContainer(container.clamped) }
+    func commitContainer(_ container: ContainerSettings) {
+        let clamped = container.clamped
+        let previousConfigWarnings = Set(SettingsStore.load().warnings)
+        let runtimeWarnings = warnings.filter { !previousConfigWarnings.contains($0) }
+        SettingsStore.update { $0.container = .init(style: clamped.style.rawValue, opacity: clamped.opacity, blur: clamped.blur) }
+        let updatedConfigWarnings = SettingsStore.load().warnings
+        warnings = updatedConfigWarnings + runtimeWarnings.filter { !updatedConfigWarnings.contains($0) }
+        setContainerConfig(clamped)
+        stage.appearance.applyContainer(clamped)
+        stage.settings.model.containerStyle = clamped.style
+        stage.settings.model.containerOpacity = clamped.opacity
+        stage.settings.model.containerBlur = clamped.blur
+        stage.settings.model.warnings = warnings
+        stage.menuBar.panel.warningCount = warnings.count
+    }
 
     func writeWorkspaces(_ rows: [SettingsModel.WorkspaceRow]) {
         let workspaces = config.workspaces

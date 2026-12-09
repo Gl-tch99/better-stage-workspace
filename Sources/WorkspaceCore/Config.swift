@@ -41,10 +41,18 @@ public struct StoredSettings: Codable, Sendable {
         public init() {}
         public init(from decoder: Decoder) throws { self.init(); let c = try decoder.container(keyedBy: SettingKey.self); pinned = c.lenient("pinned"); height = c.lenient("height") }
     }
+    public struct Container: Codable, Sendable {
+        public var style: String?, opacity: Double?, blur: Double?
+        public init(style: String? = nil, opacity: Double? = nil, blur: Double? = nil) { self.style = style; self.opacity = opacity; self.blur = blur }
+        public init(from decoder: Decoder) throws {
+            self.init(); let c = try decoder.container(keyedBy: SettingKey.self)
+            style = c.lenient("style"); opacity = c.lenient("opacity"); blur = c.lenient("blur")
+        }
+    }
 
     public var language: String?, theme: String?, style: String?, dimInactiveWindows: Bool?, dimAmount: Double?
     public var layout: Layout?, workspaces: [WorkspaceEntry]?, appRules: [AppRule]?, floatRules: [FloatRuleEntry]?
-    public var gaps: Gaps?, shelf: Shelf?, overviewKey: String?, fanDeckOnHold: Bool?, holdDelay: Double?, hotkeys: [String: String]?
+    public var gaps: Gaps?, shelf: Shelf?, container: Container?, overviewKey: String?, fanDeckOnHold: Bool?, holdDelay: Double?, hotkeys: [String: String]?
     public init() {}
 
     public init(from decoder: Decoder) throws {
@@ -52,7 +60,7 @@ public struct StoredSettings: Codable, Sendable {
         language = c.lenient("language"); theme = c.lenient("theme"); style = c.lenient("style")
         dimInactiveWindows = c.lenient("dimInactiveWindows"); dimAmount = c.lenient("dimAmount")
         layout = c.lenient("layout"); workspaces = c.lenientArray("workspaces"); appRules = c.lenientArray("appRules")
-        floatRules = c.lenientArray("floatRules"); gaps = c.lenient("gaps"); shelf = c.lenient("shelf")
+        floatRules = c.lenientArray("floatRules"); gaps = c.lenient("gaps"); shelf = c.lenient("shelf"); container = c.lenient("container")
         overviewKey = c.lenient("overviewKey"); fanDeckOnHold = c.lenient("fanDeckOnHold"); holdDelay = c.lenient("holdDelay")
         hotkeys = c.lenientStrings("hotkeys")
     }
@@ -96,16 +104,33 @@ public struct FloatRule: Equatable, Sendable {
 public struct LayoutSettings: Equatable, Sendable { public var defaultMode: LayoutMode, innerGap: Double; public init(defaultMode: LayoutMode = .bsp, innerGap: Double = 8) { self.defaultMode = defaultMode; self.innerGap = innerGap } }
 public enum Theme: String, Sendable, CaseIterable { case system, dark, light }
 public enum InterfaceStyle: String, Sendable, CaseIterable { case classic, glass }
+public enum ContainerStyle: String, Sendable, CaseIterable { case glass, classic }
+public struct ContainerSettings: Equatable, Sendable {
+    public var style: ContainerStyle, opacity: Double, blur: Double
+    public init(style: ContainerStyle = .glass, opacity: Double = 0.16, blur: Double = 1.0) {
+        self.style = style; self.opacity = opacity; self.blur = blur
+    }
+    public var isTransparent: Bool { opacity <= 0.001 && blur <= 0.001 }
+    public var isOpaque: Bool { !isTransparent && opacity >= 0.999 }
+    public var clamped: ContainerSettings {
+        ContainerSettings(
+            style: style,
+            opacity: opacity.isFinite ? opacity.clamped(to: ConfigLoader.containerOpacityRange) : 0.16,
+            blur: blur.isFinite ? blur.clamped(to: ConfigLoader.containerBlurRange) : 1.0
+        )
+    }
+}
 public struct DimSettings: Equatable, Sendable { public var enabled: Bool, amount: Double; public init(enabled: Bool = false, amount: Double = 0.18) { self.enabled = enabled; self.amount = amount } }
 public struct HotkeyBinding: Hashable, Sendable { public let combo: KeyCombo, command: Command; public init(combo: KeyCombo, command: Command) { self.combo = combo; self.command = command } }
 public struct ResolvedConfig: Equatable, Sendable {
     public var workspaces: [WorkspaceDefinition], appRules: [String: AppRoute], floatRules: [FloatRule], hotkeys: [HotkeyBinding]
-    public var stage: StageSettings, layout: LayoutSettings, theme: Theme, style: InterfaceStyle, language: Language, dim: DimSettings
+    public var stage: StageSettings, layout: LayoutSettings, theme: Theme, style: InterfaceStyle, container: ContainerSettings, language: Language, dim: DimSettings
 }
 public struct ConfigLoadResult: Sendable { public let config: ResolvedConfig, warnings: [String]; public init(config: ResolvedConfig, warnings: [String]) { self.config = config; self.warnings = warnings } }
 
 public enum ConfigLoader {
     public static let defaultWorkspaceCount = 5, gapRange = 0.0...64.0, dimRange = 0.05...0.8, shelfHeightRange = 76.0...220.0, holdDelayRange = 0.1...2.0
+    public static let containerOpacityRange = 0.0...1.0, containerBlurRange = 0.0...1.0
     public static func resolve(data: Data) throws -> ConfigLoadResult { resolve(try JSONDecoder().decode(StoredSettings.self, from: data)) }
 
     public static func resolve(_ file: StoredSettings) -> ConfigLoadResult {
@@ -159,8 +184,14 @@ public enum ConfigLoader {
         stage.holdDelay = clamp(file.holdDelay, holdDelayRange, stage.holdDelay); stage.gap = clamp(file.gaps?.outer, gapRange, stage.gap)
         layout.innerGap = clamp(file.gaps?.inner, gapRange, layout.innerGap)
         var dim = DimSettings(); if let e = file.dimInactiveWindows { dim.enabled = e }; dim.amount = clamp(file.dimAmount, dimRange, dim.amount)
+        let containerStyle = parse(file.container?.style, ContainerStyle.init(rawValue:)) { t("Container style \"\($0)\" is invalid; expected glass or classic. Using glass", "容器效果“\($0)”无效，可选 glass、classic，已使用液态玻璃") } ?? .glass
+        let container = ContainerSettings(
+            style: containerStyle,
+            opacity: clamp(file.container?.opacity, containerOpacityRange, 0.16),
+            blur: clamp(file.container?.blur, containerBlurRange, 1.0)
+        )
         return ConfigLoadResult(config: ResolvedConfig(workspaces: defs, appRules: rules, floatRules: floatRules, hotkeys: hotkeys,
-                                                       stage: stage, layout: layout, theme: theme, style: style, language: language, dim: dim), warnings: warnings)
+                                                       stage: stage, layout: layout, theme: theme, style: style, container: container, language: language, dim: dim), warnings: warnings)
     }
 
     static func workspace(_ ref: String, in defs: [WorkspaceDefinition]) -> WorkspaceID? {

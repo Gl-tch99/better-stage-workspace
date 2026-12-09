@@ -21,6 +21,11 @@ private final class DemoWallpaperLayer: CALayer {
         if self.image !== image { self.image = image; imageLayer.contents = image }
         CATransaction.commit()
     }
+    func setGlowVisible(_ visible: Bool) {
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        tintLayer.isHidden = !visible
+        CATransaction.commit()
+    }
 }
 
 private final class DemoWindowsLayer: CALayer {
@@ -64,11 +69,11 @@ private final class DemoDesktopView: NSView { override var isFlipped: Bool { tru
 
 @MainActor final class DemoDesktop {
     var onSelect: (WindowID) -> Void = { _ in }
-    private let window: OverlayPanel, wallpaperLayer = DemoWallpaperLayer(), windowsLayer: DemoWindowsLayer, glass: WorkspaceGlassView
+    private let window: OverlayPanel, wallpaperLayer = DemoWallpaperLayer(), windowsLayer: DemoWindowsLayer, glass: WorkspaceGlassView, appearance: StageAppearance
     private var slots: [SlotModel] = [], area = CGRect.zero
 
     init(demo: DemoContent, appearance: StageAppearance) {
-        windowsLayer = DemoWindowsLayer(demo: demo); glass = WorkspaceGlassView(appearance: appearance)
+        self.appearance = appearance; windowsLayer = DemoWindowsLayer(demo: demo); glass = WorkspaceGlassView(appearance: appearance, blendingMode: .withinWindow)
         window = OverlayPanel(level: StageLevel.demoDesktop); window.isOpaque = true
         let view = DemoDesktopView(frame: .zero); view.wantsLayer = true
         let wp = FlippedLayerView(root: wallpaperLayer), wins = FlippedLayerView(root: windowsLayer)
@@ -87,12 +92,13 @@ private final class DemoDesktopView: NSView { override var isFlipped: Bool { tru
         let target = ScreenSpace.toCocoa(screen); if window.frame != target { window.setFrame(target, display: false) }
         self.slots = slots; self.area = area.offsetBy(dx: -screen.minX, dy: -screen.minY)
         wallpaperLayer.update(image: wallpaper, tint: tint, size: screen.size)
+        wallpaperLayer.setGlowVisible(!appearance.container.isTransparent)
         glass.update(frame: glassFrame.offsetBy(dx: -screen.minX, dy: -screen.minY), color: tint)
         windowsLayer.update(slots: slots, area: self.area, corner: corner, scale: window.screen?.backingScaleFactor ?? 2, animated: animated)
         if !window.isVisible { window.orderFrontRegardless() }
     }
 
-    func updateAppearance() { glass.updateAppearance() }
+    func updateAppearance() { glass.updateAppearance(); wallpaperLayer.setGlowVisible(!appearance.container.isTransparent) }
     var windowNumber: Int { window.windowNumber }
     func close() { window.orderOut(nil) }
 }

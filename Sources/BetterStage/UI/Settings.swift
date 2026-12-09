@@ -17,6 +17,9 @@ final class SettingsModel {
     var language = Language.en
     var theme = Theme.system
     var style = InterfaceStyle.classic
+    var containerStyle = ContainerStyle.glass
+    var containerOpacity = 0.16
+    var containerBlur = 1.0
     var overviewOn = true
     var fanOnHold = false
     var holdDelay = 1.0
@@ -36,6 +39,7 @@ final class SettingsModel {
 
     func load(_ config: ResolvedConfig, warnings: [String], hotkeyText: (Command) -> String) {
         language = config.language; theme = config.theme; style = config.style
+        containerStyle = config.container.style; containerOpacity = config.container.opacity; containerBlur = config.container.blur
         overviewOn = config.stage.overviewKey == .option; fanOnHold = config.stage.fanDeckOnHold; holdDelay = config.stage.holdDelay
         shelfPinned = config.stage.shelfPinned; shelfHeight = config.stage.shelfHeight
         dimEnabled = config.dim.enabled; dimAmount = config.dim.amount; outerGap = config.stage.gap; innerGap = config.layout.innerGap; defaultLayout = config.layout.defaultMode
@@ -62,6 +66,8 @@ final class SettingsModel {
 
 struct SettingsActions {
     var update: ((inout StoredSettings) -> Void) -> Void = { _ in }
+    var previewContainer: (ContainerSettings) -> Void = { _ in }
+    var commitContainer: (ContainerSettings) -> Void = { _ in }
     var writeWorkspaces: ([SettingsModel.WorkspaceRow]) -> Void = { _ in }
     var writeFloatRules: ([SettingsModel.FloatRow]) -> Void = { _ in }
     var setShortcuts: ([KeyCombo], Command) -> Void = { _, _ in }
@@ -90,11 +96,11 @@ private struct SettingsPaneView: View {
 }
 
 private struct SliderRow: View {
-    let title: String, detail: String?, value: Double, range: ClosedRange<Double>, step: Double, format: (Double) -> String, commit: (Double) -> Void
-    init(_ title: String, detail: String? = nil, value: Double, range: ClosedRange<Double>, step: Double, format: @escaping (Double) -> String, commit: @escaping (Double) -> Void) {
-        self.title = title; self.detail = detail; self.value = value; self.range = range; self.step = step; self.format = format; self.commit = commit
+    let title: String, detail: String?, value: Double, range: ClosedRange<Double>, step: Double, format: (Double) -> String, onPreview: ((Double) -> Void)?, commit: (Double) -> Void
+    init(_ title: String, detail: String? = nil, value: Double, range: ClosedRange<Double>, step: Double, format: @escaping (Double) -> String, onPreview: ((Double) -> Void)? = nil, commit: @escaping (Double) -> Void) {
+        self.title = title; self.detail = detail; self.value = value; self.range = range; self.step = step; self.format = format; self.onPreview = onPreview; self.commit = commit
     }
-    var body: some View { LabeledContent { CommitSlider(value: value, range: range, step: step, format: format, commit: commit) } label: { Text(title); if let detail { Text(detail) } } }
+    var body: some View { LabeledContent { CommitSlider(value: value, range: range, step: step, format: format, onPreview: onPreview, commit: commit) } label: { Text(title); if let detail { Text(detail) } } }
 }
 
 private struct CommitTextField: View {
@@ -107,11 +113,14 @@ private struct CommitTextField: View {
 }
 
 private struct CommitSlider: View {
-    let value: Double, range: ClosedRange<Double>, step: Double, format: (Double) -> String, commit: (Double) -> Void
+    let value: Double, range: ClosedRange<Double>, step: Double, format: (Double) -> String, onPreview: ((Double) -> Void)?, commit: (Double) -> Void
     @State private var current: Double?
     var body: some View {
         HStack(spacing: 10) {
-            Slider(value: Binding(get: { current ?? value }, set: { current = snapped($0) }), in: range) { editing in
+            Slider(value: Binding(get: { current ?? value }, set: {
+                let s = snapped($0); let prev = current ?? value; current = s
+                if s != prev { onPreview?(s) }
+            }), in: range) { editing in
                 if !editing, let current, current != value { commit(current) }
             }.frame(width: 180)
             Text(format(current ?? value)).monospacedDigit().foregroundStyle(.secondary).frame(width: 52, alignment: .trailing)
@@ -137,6 +146,31 @@ private struct GeneralPane: View {
                 Picker(tr("Interface Style", "界面风格"), selection: binding(model.style) { s in actions.update { $0.style = s.rawValue } }) {
                     Text(tr("Classic", "经典")).tag(InterfaceStyle.classic); Text(tr("Liquid Glass", "液态玻璃")).tag(InterfaceStyle.glass)
                 }
+            }
+            Section {
+                Picker(tr("Container Effect", "容器效果"), selection: binding(model.containerStyle) { s in
+                    actions.commitContainer(ContainerSettings(style: s, opacity: model.containerOpacity, blur: model.containerBlur))
+                }) {
+                    Text(tr("Liquid Glass", "液态玻璃")).tag(ContainerStyle.glass)
+                    Text(tr("Classic Frosted", "经典磨砂")).tag(ContainerStyle.classic)
+                }
+                SliderRow(
+                    tr("Opacity", "不透明度"), value: model.containerOpacity, range: ConfigLoader.containerOpacityRange, step: 0.01,
+                    format: { "\(Int(($0 * 100).rounded()))%" },
+                    onPreview: { o in actions.previewContainer(ContainerSettings(style: model.containerStyle, opacity: o, blur: model.containerBlur)) }
+                ) { o in actions.commitContainer(ContainerSettings(style: model.containerStyle, opacity: o, blur: model.containerBlur)) }
+                SliderRow(
+                    tr("Blur", "模糊强度"), value: model.containerBlur, range: ConfigLoader.containerBlurRange, step: 0.01,
+                    format: { "\(Int(($0 * 100).rounded()))%" },
+                    onPreview: { b in actions.previewContainer(ContainerSettings(style: model.containerStyle, opacity: model.containerOpacity, blur: b)) }
+                ) { b in actions.commitContainer(ContainerSettings(style: model.containerStyle, opacity: model.containerOpacity, blur: b)) }
+                    .disabled(model.containerOpacity >= 0.999)
+            } header: {
+                Text(tr("Workspace Container", "工作区容器"))
+            } footer: {
+                Text(tr("Set both opacity and blur to 0% for a fully transparent container, or opacity to 100% for fully opaque.",
+                        "不透明度与模糊均为 0% 时容器完全透明；不透明度设为 100% 时完全不透明。"))
+                    .font(.callout).foregroundStyle(.secondary)
             }
             if !model.isDemo {
                 Section { Toggle(tr("Launch at login", "登录时启动"), isOn: binding(model.launchAtLogin) { _ in actions.toggleLaunchAtLogin() }).disabled(!LoginItem.isAvailable) }

@@ -148,7 +148,8 @@ final class Coordinator: WindowTrackerDelegate {
         if langChanged { stage.settings.rebuild() }; commit(.init(layoutChanged: true))
     }
 
-    func applyTheme() { stage.appearance.apply(theme: config.theme, style: config.style) }
+    func applyTheme() { stage.appearance.apply(theme: config.theme, style: config.style, container: config.container) }
+    func setContainerConfig(_ container: ContainerSettings) { config.container = container }
 
     func toggleLaunchAtLogin() {
         guard LoginItem.isAvailable else { return }

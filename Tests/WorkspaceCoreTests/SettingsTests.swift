@@ -192,3 +192,53 @@ struct ShortcutEditingTests {
             == ["ctrl+1": "workspace 1", "ctrl+alt+b": "balance"])
     }
 }
+
+@Suite("Container settings")
+struct ContainerSettingsTests {
+    @Test func defaultsResolveWithoutWarnings() throws {
+        let result = try ConfigLoader.resolve(data: Data("{}".utf8))
+        #expect(result.warnings.isEmpty)
+        #expect(result.config.container == ContainerSettings(style: .glass, opacity: 0.16, blur: 1.0))
+        #expect(!result.config.container.isTransparent)
+        #expect(!result.config.container.isOpaque)
+    }
+
+    @Test func containerEditsSurviveEncoding() throws {
+        var settings = StoredSettings()
+        settings.container = .init(style: "classic", opacity: 0.45, blur: 0.7)
+        let decoded = try JSONDecoder().decode(StoredSettings.self, from: JSONEncoder().encode(settings))
+        let result = ConfigLoader.resolve(decoded)
+        #expect(result.warnings.isEmpty)
+        #expect(result.config.container == ContainerSettings(style: .classic, opacity: 0.45, blur: 0.7))
+    }
+
+    @Test func invalidContainerFieldsAreLenientlyHandledAndClamped() throws {
+        let malformed = #"{ "theme": "dark", "container": { "style": 9, "opacity": "high", "blur": true } }"#
+        let decoded = try JSONDecoder().decode(StoredSettings.self, from: Data(malformed.utf8))
+        #expect(decoded.theme == "dark")
+        #expect(decoded.container?.style == nil && decoded.container?.opacity == nil && decoded.container?.blur == nil)
+        #expect(ConfigLoader.resolve(decoded).config.container == ContainerSettings())
+
+        var invalid = StoredSettings()
+        invalid.container = .init(style: "neon", opacity: -0.5, blur: 2.5)
+        let res = ConfigLoader.resolve(invalid)
+        #expect(res.warnings.count == 1)
+        #expect(res.config.container == ContainerSettings(style: .glass, opacity: 0.0, blur: 1.0))
+
+        var nonFinite = StoredSettings()
+        nonFinite.container = .init(style: "CLASSIC", opacity: .nan, blur: .infinity)
+        let resNonFinite = ConfigLoader.resolve(nonFinite)
+        #expect(resNonFinite.warnings.isEmpty)
+        #expect(resNonFinite.config.container == ContainerSettings(style: .classic, opacity: 0.16, blur: 1.0))
+    }
+
+    @Test func transparentAndOpaquePredicatesAndClamped() {
+        #expect(ContainerSettings(style: .glass, opacity: 0.0, blur: 0.0).isTransparent)
+        #expect(!ContainerSettings(style: .glass, opacity: 0.0, blur: 0.0).isOpaque)
+        #expect(!ContainerSettings(style: .glass, opacity: 0.0, blur: 0.5).isTransparent)
+        #expect(!ContainerSettings(style: .glass, opacity: 0.5, blur: 0.0).isTransparent)
+        #expect(ContainerSettings(style: .classic, opacity: 1.0, blur: 1.0).isOpaque)
+        #expect(ContainerSettings(style: .classic, opacity: 1.0, blur: 0.0).isOpaque)
+        #expect(ContainerSettings(style: .glass, opacity: -1, blur: .nan).clamped == ContainerSettings(style: .glass, opacity: 0.0, blur: 1.0))
+    }
+}

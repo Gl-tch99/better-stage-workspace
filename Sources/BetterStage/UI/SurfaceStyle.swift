@@ -7,11 +7,13 @@ import WorkspaceCore
 final class StageAppearance {
     static let shared = StageAppearance()
     var style: InterfaceStyle = .classic
+    var container = ContainerSettings()
     var theme: Theme = .system
     var reduceTransparency: Bool
     var increaseContrast: Bool
     var effectiveIsDark: Bool
     @ObservationIgnored var onChange: (() -> Void)?
+    @ObservationIgnored var onContainerChange: (() -> Void)?
     @ObservationIgnored private var accessibilityObserver: NSObjectProtocol?
     @ObservationIgnored private var appearanceObserver: NSKeyValueObservation?
     @ObservationIgnored private var observing = false
@@ -29,7 +31,12 @@ final class StageAppearance {
         appearanceObserver = NSApp?.observe(\.effectiveAppearance, options: [.new]) { [weak self] _, _ in MainActor.assumeIsolated { self?.refreshSystemState() } }
         refreshSystemState()
     }
-    func apply(theme: Theme, style: InterfaceStyle) { self.theme = theme; self.style = style; NSApp?.appearance = nsAppearance; effectiveIsDark = Self.resolveIsDark(theme: theme); onChange?() }
+    func apply(theme: Theme, style: InterfaceStyle, container: ContainerSettings? = nil) {
+        self.theme = theme; self.style = style
+        if let container { self.container = container }
+        NSApp?.appearance = nsAppearance; effectiveIsDark = Self.resolveIsDark(theme: theme); onChange?()
+    }
+    func applyContainer(_ container: ContainerSettings) { self.container = container; onContainerChange?() }
     func refreshSystemState() {
         reduceTransparency = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
         increaseContrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
