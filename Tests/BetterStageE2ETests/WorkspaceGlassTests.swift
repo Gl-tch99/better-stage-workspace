@@ -40,7 +40,7 @@ struct WorkspaceGlassTests {
         #expect(glassFrame.contains(windowFrame))
     }
 
-    @Test func glassClipsToRoundedCornersAndPassesThroughHits() throws {
+    @Test func glassLeavesNativeRimUnclippedAndPassesThroughHits() throws {
         let glass = WorkspaceGlassView(appearance: StageAppearance())
         let parent = NSView(frame: CGRect(x: 0, y: 0, width: 640, height: 480))
         parent.addSubview(glass)
@@ -49,8 +49,11 @@ struct WorkspaceGlassTests {
 
         let layer = try #require(glass.layer)
         let effect = try #require(glass.subviews.compactMap { $0 as? NSGlassEffectView }.first)
-        #expect(effect.style == .regular)
-        #expect(layer.masksToBounds)
+        let glassContent = try #require(effect.contentView)
+        let contentLayer = try #require(glassContent.layer)
+        #expect(effect.style == .clear)
+        #expect(!layer.masksToBounds)
+        #expect(layer.cornerRadius == 0)
         #expect(layer.borderWidth == 0)
 
         let frameAndRadius: [(CGRect, CGFloat)] = [
@@ -63,8 +66,9 @@ struct WorkspaceGlassTests {
             glass.update(frame: frame, color: color)
             #expect(glass.frame == frame)
             #expect(effect.frame == glass.bounds)
-            #expect(layer.cornerRadius == radius)
+            #expect(layer.cornerRadius == 0)
             #expect(effect.cornerRadius == radius)
+            #expect(contentLayer.cornerRadius == radius)
         }
         #expect(glass.hitTest(CGPoint(x: fullFrame.midX, y: fullFrame.midY)) == nil)
     }
@@ -83,37 +87,44 @@ struct WorkspaceGlassTests {
         glass.update(frame: frame, color: firstColor)
 
         let effect = try #require(glass.subviews.compactMap { $0 as? NSGlassEffectView }.first)
-        let tint = try #require(glass.subviews.first { $0.layer is CAGradientLayer && $0 !== effect })
-        let sheen = try #require(tint.layer as? CAGradientLayer)
-        let initialTint = try #require(sheen.backgroundColor)
-        let initialSheen = try #require(sheen.colors)
+        let glassContent = try #require(effect.contentView)
+        let contentLayer = try #require(glassContent.layer)
+        let fallback = try #require(glass.subviews.first { $0 !== effect })
+        let fallbackLayer = try #require(fallback.layer)
+
+        let initialTint = try #require(effect.tintColor?.usingColorSpace(.sRGB))
         #expect(glass.appearance?.name == (isDark ? .darkAqua : .aqua))
         #expect(!effect.isHidden)
+        #expect(fallback.isHidden)
+        #expect(effect.style == .clear)
+        #expect(effect.alphaValue == 1.0)
         #expect(effect.frame == glass.bounds)
-        #expect(tint.frame == glass.bounds)
-        #expect(!initialSheen.isEmpty)
-        #expect(initialTint.alpha > 0)
-        #expect(initialTint.alpha < 1)
+        #expect(initialTint.alphaComponent > 0)
+        #expect(initialTint.alphaComponent < 1)
 
         glass.update(frame: frame, color: secondColor)
-        let switchedTint = try #require(sheen.backgroundColor)
-        #expect(switchedTint.copy(alpha: 1) != initialTint.copy(alpha: 1))
+        let switchedTint = try #require(effect.tintColor?.usingColorSpace(.sRGB))
+        #expect(
+            switchedTint.redComponent != initialTint.redComponent
+                || switchedTint.greenComponent != initialTint.greenComponent
+                || switchedTint.blueComponent != initialTint.blueComponent
+        )
 
         appearance.increaseContrast = true
         glass.updateAppearance()
-        let contrastTint = try #require(sheen.backgroundColor)
+        let contrastTint = try #require(effect.tintColor?.usingColorSpace(.sRGB))
         #expect(!effect.isHidden)
-        #expect(sheen.colors?.isEmpty == false)
-        #expect(contrastTint.copy(alpha: 1) == switchedTint.copy(alpha: 1))
-        #expect(contrastTint.alpha > switchedTint.alpha)
-        #expect(contrastTint.alpha < 1)
+        #expect(contentLayer.borderWidth > 0)
+        #expect(contrastTint.alphaComponent > switchedTint.alphaComponent)
+        #expect(contrastTint.alphaComponent < 1)
 
         appearance.reduceTransparency = true
         glass.updateAppearance()
-        let opaqueTint = try #require(sheen.backgroundColor)
+        let opaqueTint = try #require(fallbackLayer.backgroundColor)
         let opaqueColor = try #require(NSColor(cgColor: opaqueTint)?.usingColorSpace(.sRGB))
         #expect(effect.isHidden)
-        #expect(sheen.colors?.isEmpty ?? true)
+        #expect(!fallback.isHidden)
+        #expect(effect.tintColor == nil)
         #expect(opaqueTint.alpha == 1)
         if isDark {
             #expect(opaqueColor.greenComponent < 0.5)
@@ -122,23 +133,27 @@ struct WorkspaceGlassTests {
         }
 
         glass.update(frame: frame, color: firstColor)
-        let switchedOpaqueTint = try #require(sheen.backgroundColor)
+        let switchedOpaqueTint = try #require(fallbackLayer.backgroundColor)
         #expect(effect.isHidden)
+        #expect(!fallback.isHidden)
         #expect(switchedOpaqueTint.alpha == 1)
         #expect(switchedOpaqueTint != opaqueTint)
 
         appearance.reduceTransparency = false
         glass.updateAppearance()
-        let restoredContrastTint = try #require(sheen.backgroundColor)
+        let restoredContrastTint = try #require(effect.tintColor?.usingColorSpace(.sRGB))
         #expect(!effect.isHidden)
-        #expect(sheen.colors?.isEmpty == false)
-        #expect(restoredContrastTint.copy(alpha: 1) == initialTint.copy(alpha: 1))
-        #expect(restoredContrastTint.alpha == contrastTint.alpha)
+        #expect(fallback.isHidden)
+        #expect(abs(restoredContrastTint.redComponent - initialTint.redComponent) < 0.001)
+        #expect(abs(restoredContrastTint.greenComponent - initialTint.greenComponent) < 0.001)
+        #expect(abs(restoredContrastTint.blueComponent - initialTint.blueComponent) < 0.001)
+        #expect(abs(restoredContrastTint.alphaComponent - contrastTint.alphaComponent) < 0.001)
 
         appearance.increaseContrast = false
         glass.updateAppearance()
+        let restoredTint = try #require(effect.tintColor?.usingColorSpace(.sRGB))
         #expect(!effect.isHidden)
-        #expect(sheen.backgroundColor == initialTint)
+        #expect(abs(restoredTint.alphaComponent - initialTint.alphaComponent) < 0.001)
     }
 
     @Test func liveBackdropMapsOffsetDisplayCoordinatesAndIgnoresMouseEvents() throws {
@@ -166,86 +181,105 @@ struct WorkspaceGlassTests {
         #expect(ScreenSpace.toAX(backdrop.frame) == visibleFrame)
         #expect(glass.frame == CGRect(x: 2, y: 46, width: 636, height: 330))
         #expect(glass.hitTest(CGPoint(x: glass.frame.midX, y: glass.frame.midY)) == nil)
-        #expect(effect.style == .regular)
+        #expect(effect.style == .clear)
+        #expect(effect.alphaValue == 1.0)
         #expect(effect.frame == glass.bounds)
         #expect(!effect.isHidden)
     }
 
     @Test(arguments: [false, true])
-    func containerModesCoverTransparentGlassClassicAndOpaque(isDark: Bool) throws {
+    func containerModesCoverTransparentGlassRegularAndOpaque(isDark: Bool) throws {
         let appearance = StageAppearance()
         appearance.theme = isDark ? .dark : .light
         appearance.effectiveIsDark = isDark
         appearance.reduceTransparency = false
         appearance.increaseContrast = false
-        let glass = WorkspaceGlassView(appearance: appearance, blendingMode: .withinWindow)
+        let glass = WorkspaceGlassView(appearance: appearance)
         let frame = CGRect(x: 7, y: 51, width: 626, height: 320)
         glass.update(frame: frame, color: StageColor.default(forIndex: 1))
 
-        let glassEffect = try #require(glass.subviews.compactMap { $0 as? NSGlassEffectView }.first)
-        let classicEffect = try #require(glass.subviews.compactMap { $0 as? NSVisualEffectView }.first)
-        let tint = try #require(glass.subviews.first { $0.layer is CAGradientLayer && $0 !== glassEffect })
-        let sheen = try #require(tint.layer as? CAGradientLayer)
+        let effect = try #require(glass.subviews.compactMap { $0 as? NSGlassEffectView }.first)
+        let glassContent = try #require(effect.contentView)
+        let contentLayer = try #require(glassContent.layer)
+        let fallback = try #require(glass.subviews.first { $0 !== effect })
+        let fallbackLayer = try #require(fallback.layer)
 
-        #expect(classicEffect.blendingMode == .withinWindow)
-
-        // 1. Classic frosted translucent
-        appearance.applyContainer(ContainerSettings(style: .classic, opacity: 0.30, blur: 0.65))
+        // 1. Regular mode keeps native NSGlassEffectView(.regular) at alphaValue 1.0 with modulated veil
+        appearance.applyContainer(ContainerSettings(style: .regular, opacity: 0.30, blur: 0.65))
         glass.updateAppearance()
         #expect(!glass.isHidden)
-        #expect(glassEffect.isHidden)
-        #expect(!classicEffect.isHidden)
-        #expect(abs(classicEffect.alphaValue - 0.65) < 0.001)
-        #expect(sheen.colors?.isEmpty ?? true)
-        let classicBg = try #require(sheen.backgroundColor)
-        #expect(abs(classicBg.alpha - 0.30) < 0.01)
+        #expect(!effect.isHidden)
+        #expect(fallback.isHidden)
+        #expect(effect.style == .regular)
+        #expect(effect.alphaValue == 1.0)
+        let regularTint = try #require(effect.tintColor?.usingColorSpace(.sRGB))
+        #expect(regularTint.alphaComponent > 0.1 && regularTint.alphaComponent < 0.4)
 
-        // 2. Blur = 0% with nonzero opacity disables both effect views
+        // 2. Depth (blur) modulates neutral veil without fading NSGlassEffectView.alphaValue, and Regular > Glass veil
+        var prevGlassVeil: CGFloat = 0
+        var prevRegularVeil: CGFloat = 0
+        for blur in [0.2, 0.65, 1.0] {
+            appearance.applyContainer(ContainerSettings(style: .glass, opacity: 0.16, blur: blur))
+            glass.updateAppearance()
+            #expect(effect.style == .clear)
+            #expect(effect.alphaValue == 1.0)
+            let gVeil = try #require(contentLayer.backgroundColor).alpha
+            #expect(gVeil > prevGlassVeil)
+            prevGlassVeil = gVeil
+
+            appearance.applyContainer(ContainerSettings(style: .regular, opacity: 0.16, blur: blur))
+            glass.updateAppearance()
+            #expect(effect.style == .regular)
+            #expect(effect.alphaValue == 1.0)
+            let rVeil = try #require(contentLayer.backgroundColor).alpha
+            #expect(rVeil > prevRegularVeil)
+            #expect(rVeil > gVeil)
+            prevRegularVeil = rVeil
+        }
+
+        // 3. Blur = 0% with nonzero opacity hides glass effect and uses translucent fallback
         appearance.applyContainer(ContainerSettings(style: .glass, opacity: 0.40, blur: 0.0))
         glass.updateAppearance()
         #expect(!glass.isHidden)
-        #expect(glassEffect.isHidden)
-        #expect(classicEffect.isHidden)
-        #expect(sheen.colors?.isEmpty ?? true)
-        #expect(abs((try #require(sheen.backgroundColor)).alpha - 0.40) < 0.01)
+        #expect(effect.isHidden)
+        #expect(!fallback.isHidden)
+        #expect(abs((try #require(fallbackLayer.backgroundColor)).alpha - 0.40) < 0.01)
 
-        // 3. Pure untinted glass (opacity = 0%, blur = 100%)
+        // 4. Pure untinted glass (opacity = 0%, blur = 100%)
         appearance.applyContainer(ContainerSettings(style: .glass, opacity: 0.0, blur: 1.0))
         glass.updateAppearance()
         #expect(!glass.isHidden)
-        #expect(!glassEffect.isHidden)
-        #expect(classicEffect.isHidden)
-        #expect(sheen.colors?.isEmpty == false)
-        #expect(sheen.backgroundColor == nil)
+        #expect(!effect.isHidden)
+        #expect(fallback.isHidden)
+        #expect(effect.tintColor == nil)
+        #expect(contentLayer.backgroundColor != nil)
 
-        // 4. Fully opaque (opacity = 100%) disables both effect views and outputs solid base
+        // 5. Fully opaque (opacity = 100%) disables glass effect and outputs solid fallback
         appearance.applyContainer(ContainerSettings(style: .glass, opacity: 1.0, blur: 1.0))
         glass.updateAppearance()
         #expect(!glass.isHidden)
-        #expect(glassEffect.isHidden)
-        #expect(classicEffect.isHidden)
-        #expect(sheen.colors?.isEmpty ?? true)
-        let solidBg = try #require(sheen.backgroundColor)
+        #expect(effect.isHidden)
+        #expect(!fallback.isHidden)
+        let solidBg = try #require(fallbackLayer.backgroundColor)
         #expect(solidBg.alpha == 1.0)
 
-        // 5. Fully transparent (opacity = 0%, blur = 0%) hides container and stays transparent even with reduceTransparency
+        // 6. Fully transparent (opacity = 0%, blur = 0%) hides container and stays transparent even with reduceTransparency
         appearance.reduceTransparency = true
         appearance.applyContainer(ContainerSettings(style: .glass, opacity: 0.0, blur: 0.0))
         glass.updateAppearance()
         #expect(glass.isHidden)
-        #expect(glassEffect.isHidden)
-        #expect(classicEffect.isHidden)
-        #expect(tint.isHidden)
-        #expect(sheen.colors?.isEmpty ?? true)
-        #expect(sheen.backgroundColor == nil)
+        #expect(effect.isHidden)
+        #expect(fallback.isHidden)
+        #expect(effect.tintColor == nil)
+        #expect(fallbackLayer.backgroundColor == nil)
 
-        // 6. Reduce transparency forces opaque when not explicitly transparent
-        appearance.applyContainer(ContainerSettings(style: .classic, opacity: 0.20, blur: 0.50))
+        // 7. Reduce transparency forces opaque fallback when not explicitly transparent
+        appearance.applyContainer(ContainerSettings(style: .regular, opacity: 0.20, blur: 0.50))
         glass.updateAppearance()
         #expect(!glass.isHidden)
-        #expect(glassEffect.isHidden)
-        #expect(classicEffect.isHidden)
-        #expect((try #require(sheen.backgroundColor)).alpha == 1.0)
+        #expect(effect.isHidden)
+        #expect(!fallback.isHidden)
+        #expect((try #require(fallbackLayer.backgroundColor)).alpha == 1.0)
         #expect(glass.hitTest(CGPoint(x: frame.midX, y: frame.midY)) == nil)
     }
 
@@ -272,7 +306,7 @@ struct WorkspaceGlassTests {
         controller.updateAppearance()
         #expect(!backdrop.isVisible)
 
-        appearance.applyContainer(ContainerSettings(style: .classic, opacity: 0.25, blur: 0.8))
+        appearance.applyContainer(ContainerSettings(style: .regular, opacity: 0.25, blur: 0.8))
         controller.updateAppearance()
         #expect(backdrop.isVisible)
     }
@@ -302,18 +336,18 @@ struct WorkspaceGlassTests {
         #expect(coordinator.state.activeWorkspace[main] == ws2)
         #expect(coordinator.state.previousWorkspace[main] == ws3)
 
-        let preview = ContainerSettings(style: .classic, opacity: 0.42, blur: 0.77)
+        let preview = ContainerSettings(style: .regular, opacity: 0.42, blur: 0.77)
         coordinator.previewContainer(preview)
         #expect(coordinator.stage.appearance.container == preview)
         #expect(coordinator.config.container == ContainerSettings())
         #expect(coordinator.state.activeWorkspace[main] == ws2)
         #expect(coordinator.state.previousWorkspace[main] == ws3)
 
-        let committed = ContainerSettings(style: .classic, opacity: 0.0, blur: 0.0)
+        let committed = ContainerSettings(style: .regular, opacity: 0.0, blur: 0.0)
         coordinator.commitContainer(committed)
         #expect(coordinator.stage.appearance.container == committed)
         #expect(coordinator.config.container == committed)
-        #expect(coordinator.stage.settings.model.containerStyle == .classic)
+        #expect(coordinator.stage.settings.model.containerStyle == .regular)
         #expect(coordinator.stage.settings.model.containerOpacity == 0.0)
         #expect(coordinator.stage.settings.model.containerBlur == 0.0)
         #expect(coordinator.state.activeWorkspace[main] == ws2)
@@ -395,12 +429,12 @@ struct WorkspaceGlassTests {
         })
         let glass = try #require(backdrop.contentView?.subviews.compactMap { $0 as? WorkspaceGlassView }.first)
         let effect = try #require(glass.subviews.compactMap { $0 as? NSGlassEffectView }.first)
-        let tint = try #require(glass.subviews.first { $0.layer is CAGradientLayer && $0 !== effect })
-        let sheen = try #require(tint.layer as? CAGradientLayer)
 
+        let beforeAlpha = try #require(effect.tintColor?.usingColorSpace(.sRGB)).alphaComponent
         appearance.applyContainer(ContainerSettings(style: .glass, opacity: 0.45, blur: 0.8))
         #expect(controller.taskbarView.taskStripScrollX == 1200)
-        #expect(abs((try #require(sheen.backgroundColor)).alpha - 0.45) < 0.01)
+        let afterAlpha = try #require(effect.tintColor?.usingColorSpace(.sRGB)).alphaComponent
+        #expect(afterAlpha > beforeAlpha)
     }
 
     @Test func commitContainerClearsFixedContainerWarningWhileKeepingOtherWarnings() throws {
@@ -433,7 +467,7 @@ struct WorkspaceGlassTests {
         #expect(coordinator.warnings.count == 3)
         #expect(coordinator.stage.settings.model.warnings == coordinator.warnings)
 
-        coordinator.commitContainer(ContainerSettings(style: .classic, opacity: 0.2, blur: 0.8))
+        coordinator.commitContainer(ContainerSettings(style: .regular, opacity: 0.2, blur: 0.8))
         let reloadedWarnings = SettingsStore.load().warnings
         #expect(reloadedWarnings.count == 1)
         #expect(coordinator.warnings == reloadedWarnings + ["Runtime warning"])
@@ -448,7 +482,7 @@ struct WorkspaceGlassTests {
         cleanCoordinator.refreshSettings()
         #expect(cleanCoordinator.warnings.count == 1)
 
-        cleanCoordinator.commitContainer(ContainerSettings(style: .classic, opacity: 0.2, blur: 0.8))
+        cleanCoordinator.commitContainer(ContainerSettings(style: .regular, opacity: 0.2, blur: 0.8))
         #expect(cleanCoordinator.warnings.isEmpty)
         #expect(cleanCoordinator.stage.settings.model.warnings.isEmpty)
         #expect(cleanCoordinator.stage.menuBar.panel.warningCount == 0)

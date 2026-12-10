@@ -151,8 +151,8 @@ private struct GeneralPane: View {
                 Picker(tr("Container Effect", "容器效果"), selection: binding(model.containerStyle) { s in
                     actions.commitContainer(ContainerSettings(style: s, opacity: model.containerOpacity, blur: model.containerBlur))
                 }) {
-                    Text(tr("Liquid Glass", "液态玻璃")).tag(ContainerStyle.glass)
-                    Text(tr("Classic Frosted", "经典磨砂")).tag(ContainerStyle.classic)
+                    Text(tr("Glass", "通透玻璃")).tag(ContainerStyle.glass)
+                    Text(tr("Regular", "常规玻璃")).tag(ContainerStyle.regular)
                 }
                 SliderRow(
                     tr("Opacity", "不透明度"), value: model.containerOpacity, range: ConfigLoader.containerOpacityRange, step: 0.01,
@@ -160,7 +160,7 @@ private struct GeneralPane: View {
                     onPreview: { o in actions.previewContainer(ContainerSettings(style: model.containerStyle, opacity: o, blur: model.containerBlur)) }
                 ) { o in actions.commitContainer(ContainerSettings(style: model.containerStyle, opacity: o, blur: model.containerBlur)) }
                 SliderRow(
-                    tr("Blur", "模糊强度"), value: model.containerBlur, range: ConfigLoader.containerBlurRange, step: 0.01,
+                    tr("Depth", "质感深度"), value: model.containerBlur, range: ConfigLoader.containerBlurRange, step: 0.01,
                     format: { "\(Int(($0 * 100).rounded()))%" },
                     onPreview: { b in actions.previewContainer(ContainerSettings(style: model.containerStyle, opacity: model.containerOpacity, blur: b)) }
                 ) { b in actions.commitContainer(ContainerSettings(style: model.containerStyle, opacity: model.containerOpacity, blur: b)) }
@@ -168,8 +168,8 @@ private struct GeneralPane: View {
             } header: {
                 Text(tr("Workspace Container", "工作区容器"))
             } footer: {
-                Text(tr("Set both opacity and blur to 0% for a fully transparent container, or opacity to 100% for fully opaque.",
-                        "不透明度与模糊均为 0% 时容器完全透明；不透明度设为 100% 时完全不透明。"))
+                Text(tr("Glass uses clear refraction; Regular uses frosted glass. Set both sliders to 0% for a fully transparent container, or Opacity to 100% for fully opaque.",
+                        "通透玻璃提供清晰折射，常规玻璃提供柔和磨砂。两项均为 0% 时完全透明，不透明度为 100% 时完全不透明。"))
                     .font(.callout).foregroundStyle(.secondary)
             }
             if !model.isDemo {

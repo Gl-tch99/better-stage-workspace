@@ -69,16 +69,22 @@ private final class DemoDesktopView: NSView { override var isFlipped: Bool { tru
 
 @MainActor final class DemoDesktop {
     var onSelect: (WindowID) -> Void = { _ in }
-    private let window: OverlayPanel, wallpaperLayer = DemoWallpaperLayer(), windowsLayer: DemoWindowsLayer, glass: WorkspaceGlassView, appearance: StageAppearance
+    private let wallpaperWindow: OverlayPanel, window: OverlayPanel, wallpaperLayer = DemoWallpaperLayer(), windowsLayer: DemoWindowsLayer, glass: WorkspaceGlassView, appearance: StageAppearance
     private var slots: [SlotModel] = [], area = CGRect.zero
 
     init(demo: DemoContent, appearance: StageAppearance) {
-        self.appearance = appearance; windowsLayer = DemoWindowsLayer(demo: demo); glass = WorkspaceGlassView(appearance: appearance, blendingMode: .withinWindow)
-        window = OverlayPanel(level: StageLevel.demoDesktop); window.isOpaque = true
+        self.appearance = appearance; windowsLayer = DemoWindowsLayer(demo: demo); glass = WorkspaceGlassView(appearance: appearance)
+        wallpaperWindow = OverlayPanel(level: NSWindow.Level(rawValue: StageLevel.demoDesktop.rawValue - 1), interactive: false)
+        wallpaperWindow.isOpaque = true
+        let wp = FlippedLayerView(root: wallpaperLayer)
+        wp.autoresizingMask = [.width, .height]
+        wallpaperWindow.contentView = wp
+
+        window = OverlayPanel(level: StageLevel.demoDesktop)
         let view = DemoDesktopView(frame: .zero); view.wantsLayer = true
-        let wp = FlippedLayerView(root: wallpaperLayer), wins = FlippedLayerView(root: windowsLayer)
-        for c in [wp, wins] { c.frame = view.bounds; c.autoresizingMask = [.width, .height] }
-        view.addSubview(wp); view.addSubview(glass); view.addSubview(wins); window.contentView = view
+        let wins = FlippedLayerView(root: windowsLayer)
+        wins.frame = view.bounds; wins.autoresizingMask = [.width, .height]
+        view.addSubview(glass); view.addSubview(wins); window.contentView = view
         view.addGestureRecognizer(NSClickGestureRecognizer(target: self, action: #selector(pickPane(_:))))
     }
 
@@ -89,16 +95,20 @@ private final class DemoDesktopView: NSView { override var isFlipped: Bool { tru
     }
 
     func show(slots: [SlotModel], screen: CGRect, area: CGRect, glassFrame: CGRect, wallpaper: CGImage?, tint: StageColor, corner: CGFloat, animated: Bool) {
-        let target = ScreenSpace.toCocoa(screen); if window.frame != target { window.setFrame(target, display: false) }
+        let target = ScreenSpace.toCocoa(screen)
+        if wallpaperWindow.frame != target { wallpaperWindow.setFrame(target, display: false) }
+        if window.frame != target { window.setFrame(target, display: false) }
         self.slots = slots; self.area = area.offsetBy(dx: -screen.minX, dy: -screen.minY)
         wallpaperLayer.update(image: wallpaper, tint: tint, size: screen.size)
         wallpaperLayer.setGlowVisible(!appearance.container.isTransparent)
         glass.update(frame: glassFrame.offsetBy(dx: -screen.minX, dy: -screen.minY), color: tint)
         windowsLayer.update(slots: slots, area: self.area, corner: corner, scale: window.screen?.backingScaleFactor ?? 2, animated: animated)
+        if !wallpaperWindow.isVisible { wallpaperWindow.orderFrontRegardless() }
         if !window.isVisible { window.orderFrontRegardless() }
+        window.order(.above, relativeTo: wallpaperWindow.windowNumber)
     }
 
     func updateAppearance() { glass.updateAppearance(); wallpaperLayer.setGlowVisible(!appearance.container.isTransparent) }
     var windowNumber: Int { window.windowNumber }
-    func close() { window.orderOut(nil) }
+    func close() { window.orderOut(nil); wallpaperWindow.orderOut(nil) }
 }

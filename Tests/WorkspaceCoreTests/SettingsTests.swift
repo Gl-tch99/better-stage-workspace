@@ -205,11 +205,22 @@ struct ContainerSettingsTests {
 
     @Test func containerEditsSurviveEncoding() throws {
         var settings = StoredSettings()
-        settings.container = .init(style: "classic", opacity: 0.45, blur: 0.7)
+        settings.container = .init(style: "regular", opacity: 0.45, blur: 0.7)
         let decoded = try JSONDecoder().decode(StoredSettings.self, from: JSONEncoder().encode(settings))
         let result = ConfigLoader.resolve(decoded)
         #expect(result.warnings.isEmpty)
-        #expect(result.config.container == ContainerSettings(style: .classic, opacity: 0.45, blur: 0.7))
+        #expect(result.config.container == ContainerSettings(style: .regular, opacity: 0.45, blur: 0.7))
+    }
+
+    @Test func legacyClassicContainerMigratesToRegularWithoutWarnings() throws {
+        for raw in ["classic", "CLASSIC"] {
+            var stored = StoredSettings()
+            stored.container = .init(style: raw, opacity: 0.28, blur: 0.8)
+            let result = ConfigLoader.resolve(stored)
+            #expect(result.warnings.isEmpty)
+            #expect(result.config.container == ContainerSettings(style: .regular, opacity: 0.28, blur: 0.8))
+            #expect(result.config.container.style.rawValue == "regular")
+        }
     }
 
     @Test func invalidContainerFieldsAreLenientlyHandledAndClamped() throws {
@@ -226,10 +237,10 @@ struct ContainerSettingsTests {
         #expect(res.config.container == ContainerSettings(style: .glass, opacity: 0.0, blur: 1.0))
 
         var nonFinite = StoredSettings()
-        nonFinite.container = .init(style: "CLASSIC", opacity: .nan, blur: .infinity)
+        nonFinite.container = .init(style: "REGULAR", opacity: .nan, blur: .infinity)
         let resNonFinite = ConfigLoader.resolve(nonFinite)
         #expect(resNonFinite.warnings.isEmpty)
-        #expect(resNonFinite.config.container == ContainerSettings(style: .classic, opacity: 0.16, blur: 1.0))
+        #expect(resNonFinite.config.container == ContainerSettings(style: .regular, opacity: 0.16, blur: 1.0))
     }
 
     @Test func transparentAndOpaquePredicatesAndClamped() {
@@ -237,8 +248,8 @@ struct ContainerSettingsTests {
         #expect(!ContainerSettings(style: .glass, opacity: 0.0, blur: 0.0).isOpaque)
         #expect(!ContainerSettings(style: .glass, opacity: 0.0, blur: 0.5).isTransparent)
         #expect(!ContainerSettings(style: .glass, opacity: 0.5, blur: 0.0).isTransparent)
-        #expect(ContainerSettings(style: .classic, opacity: 1.0, blur: 1.0).isOpaque)
-        #expect(ContainerSettings(style: .classic, opacity: 1.0, blur: 0.0).isOpaque)
+        #expect(ContainerSettings(style: .regular, opacity: 1.0, blur: 1.0).isOpaque)
+        #expect(ContainerSettings(style: .regular, opacity: 1.0, blur: 0.0).isOpaque)
         #expect(ContainerSettings(style: .glass, opacity: -1, blur: .nan).clamped == ContainerSettings(style: .glass, opacity: 0.0, blur: 1.0))
     }
 }

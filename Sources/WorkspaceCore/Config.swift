@@ -104,7 +104,17 @@ public struct FloatRule: Equatable, Sendable {
 public struct LayoutSettings: Equatable, Sendable { public var defaultMode: LayoutMode, innerGap: Double; public init(defaultMode: LayoutMode = .bsp, innerGap: Double = 8) { self.defaultMode = defaultMode; self.innerGap = innerGap } }
 public enum Theme: String, Sendable, CaseIterable { case system, dark, light }
 public enum InterfaceStyle: String, Sendable, CaseIterable { case classic, glass }
-public enum ContainerStyle: String, Sendable, CaseIterable { case glass, classic }
+public enum ContainerStyle: String, Sendable, CaseIterable {
+    case glass, regular
+
+    public init?(configValue: String) {
+        switch configValue {
+        case "glass": self = .glass
+        case "regular", "classic": self = .regular
+        default: return nil
+        }
+    }
+}
 public struct ContainerSettings: Equatable, Sendable {
     public var style: ContainerStyle, opacity: Double, blur: Double
     public init(style: ContainerStyle = .glass, opacity: Double = 0.16, blur: Double = 1.0) {
@@ -184,7 +194,7 @@ public enum ConfigLoader {
         stage.holdDelay = clamp(file.holdDelay, holdDelayRange, stage.holdDelay); stage.gap = clamp(file.gaps?.outer, gapRange, stage.gap)
         layout.innerGap = clamp(file.gaps?.inner, gapRange, layout.innerGap)
         var dim = DimSettings(); if let e = file.dimInactiveWindows { dim.enabled = e }; dim.amount = clamp(file.dimAmount, dimRange, dim.amount)
-        let containerStyle = parse(file.container?.style, ContainerStyle.init(rawValue:)) { t("Container style \"\($0)\" is invalid; expected glass or classic. Using glass", "容器效果“\($0)”无效，可选 glass、classic，已使用液态玻璃") } ?? .glass
+        let containerStyle = parse(file.container?.style, ContainerStyle.init(configValue:)) { t("Container style \"\($0)\" is invalid; expected glass or regular. Using glass", "容器效果“\($0)”无效，可选 glass、regular，已使用通透玻璃") } ?? .glass
         let container = ContainerSettings(
             style: containerStyle,
             opacity: clamp(file.container?.opacity, containerOpacityRange, 0.16),

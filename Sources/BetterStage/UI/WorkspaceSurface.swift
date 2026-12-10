@@ -502,7 +502,7 @@ private final class WorkspaceBackdropView: NSView {
         } else if reduceTransparency {
             gradient.isHidden = true; hairline.isHidden = false; hairline.backgroundColor = color.nsColor.withAlphaComponent(0.55).cgColor
         } else {
-            hairline.isHidden = true; gradient.isHidden = false; let a: CGFloat = isDark ? 0.24 : 0.16
+            hairline.isHidden = true; gradient.isHidden = false; let a: CGFloat = isDark ? 0.16 : 0.10
             gradient.colors = [color.nsColor.withAlphaComponent(a).cgColor, color.nsColor.withAlphaComponent(a * 0.35).cgColor, color.nsColor.withAlphaComponent(0).cgColor]; gradient.locations = [0, 0.45, 1]
         }
         CATransaction.commit()
