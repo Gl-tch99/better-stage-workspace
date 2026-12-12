@@ -38,7 +38,9 @@ final class FanModel {
 
 struct FanLabel: View {
     let fan: FanModel; @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
     var body: some View {
+        let isDark = colorScheme == .dark
         VStack(spacing: 8) {
             ZStack {
                 ForEach(Array(fan.cards.enumerated()), id: \.element.id) { index, card in
@@ -49,12 +51,28 @@ struct FanLabel: View {
                     }.lineLimit(1).opacity(selected ? 1 : 0).offset(y: reduceMotion || selected ? 0 : (index < fan.selected ? -12 : 12)).accessibilityHidden(!selected)
                 }
             }.font(.system(size: 17)).clipped().animation(reduceMotion ? Motion.reduced : .easeOut(duration: 0.22), value: fan.selected)
-            HStack(spacing: 14) {
-                HStack(spacing: 6) { Circle().fill(fan.accent.color).frame(width: 7, height: 7); Text("\(fan.selected + 1) / \(max(1, fan.cards.count))").monospacedDigit() }
+            HStack(spacing: 12) {
+                HStack(spacing: 6) {
+                    if fan.cards.count <= 8 {
+                        HStack(spacing: 4) {
+                            ForEach(fan.cards.indices, id: \.self) { idx in
+                                Circle()
+                                    .fill(idx == fan.selected ? fan.accent.color : Color.primary.opacity(isDark ? 0.24 : 0.20))
+                                    .frame(width: idx == fan.selected ? 7 : 5, height: idx == fan.selected ? 7 : 5)
+                            }
+                        }
+                    } else {
+                        Circle().fill(fan.accent.color).frame(width: 7, height: 7)
+                    }
+                    Text("\(fan.selected + 1) / \(max(1, fan.cards.count))").monospacedDigit()
+                }
+                Rectangle().fill(.primary.opacity(isDark ? 0.16 : 0.14)).frame(width: 1, height: 11)
                 HStack(spacing: 4) { KeyCap(text: "↑", size: 10); KeyCap(text: "↓", size: 10); Text(tr("Browse", "翻看")) }
+                Rectangle().fill(.primary.opacity(isDark ? 0.16 : 0.14)).frame(width: 1, height: 11)
                 HStack(spacing: 4) { KeyCap(text: fan.heldByKeys ? "⌃⌥" : "↩", size: 10); Text(fan.heldByKeys ? tr("Release to bring to front", "松开放到最前") : tr("Bring to front", "放到最前")) }
+                Rectangle().fill(.primary.opacity(isDark ? 0.16 : 0.14)).frame(width: 1, height: 11)
                 HStack(spacing: 4) { KeyCap(text: "esc", size: 10); Text(tr("Cancel", "取消")) }
-            }.font(.system(size: 12, weight: .medium)).foregroundStyle(.primary.opacity(0.68))
+            }.font(.system(size: 12, weight: .medium)).foregroundStyle(.primary.opacity(0.72))
         }.foregroundStyle(.primary).padding(.horizontal, 18).padding(.vertical, 10).stageSurface(.fanLabel)
             .opacity(fan.isOpen ? 1 : 0).animation(Motion.fade, value: fan.isOpen).frame(maxWidth: 620).padding(.horizontal, 16)
     }
@@ -71,8 +89,8 @@ struct DeckFanView: View {
             let center = hasArea ? CGPoint(x: fan.area.midX, y: fan.area.midY) : CGPoint(x: size.width / 2, y: size.height * 0.46)
             let isClosing = { if case .closing = fan.phase { true } else { false } }()
             ZStack(alignment: .topLeading) {
-                StageBackdropView().opacity(backdropVisible ? 1 : 0).animation(Motion.animation(Motion.fade), value: backdropVisible).onTapGesture { fan.onCancel() }
-                RadialGradient(colors: [fan.accent.color.opacity(isDark ? 0.22 : 0.14), .clear], center: .center, startRadius: 20, endRadius: max(cardSize.width, cardSize.height) * 0.65)
+                StageBackdropView(accent: fan.accent.color).opacity(backdropVisible ? 1 : 0).animation(Motion.animation(Motion.fade), value: backdropVisible).onTapGesture { fan.onCancel() }
+                RadialGradient(colors: [fan.accent.color.opacity(isDark ? 0.24 : 0.16), .clear], center: .center, startRadius: 20, endRadius: max(cardSize.width, cardSize.height) * 0.65)
                     .frame(width: cardSize.width * 1.3, height: cardSize.height * 1.1).position(x: center.x, y: center.y)
                     .opacity(backdropVisible ? 1 : 0).animation(Motion.animation(Motion.fade), value: backdropVisible).allowsHitTesting(false)
                 ForEach(Array(fan.cards.enumerated()), id: \.element.id) { index, card in
@@ -105,21 +123,74 @@ private struct DeckFanCardView: View {
     let card: FanModel.Card, index: Int, isSelected: Bool, isFrontmost: Bool, cardSize: CGSize, accent: Color, icon: CGImage?, pick: () -> Void
     @Environment(\.colorScheme) private var colorScheme; @State private var hovering = false
     var body: some View {
-        let isDark = colorScheme == .dark, pad = max(18, min(cardSize.width, cardSize.height) * 0.04), iconSide = min(112, max(52, min(cardSize.width, cardSize.height) * 0.22))
+        let isDark = colorScheme == .dark, pad = max(18, min(cardSize.width, cardSize.height) * 0.045), iconSide = min(116, max(54, min(cardSize.width, cardSize.height) * 0.24))
+        let dotColors: [Color] = isSelected
+            ? [Color(red: 0.96, green: 0.38, blue: 0.36).opacity(0.85), Color(red: 0.96, green: 0.74, blue: 0.24).opacity(0.85), Color(red: 0.28, green: 0.78, blue: 0.38).opacity(0.85)]
+            : [Color.primary.opacity(0.18), Color.primary.opacity(0.14), Color.primary.opacity(0.11)]
         VStack(spacing: 0) {
-            HStack {
-                Text("\(index + 1)").font(.system(size: 13, weight: .semibold, design: .rounded)).monospacedDigit().foregroundStyle(isSelected ? accent : .secondary)
-                    .padding(.horizontal, 9).padding(.vertical, 4).background(Capsule().fill(isSelected ? accent.opacity(isDark ? 0.22 : 0.14) : Color.primary.opacity(isDark ? 0.10 : 0.06)))
+            // Window chrome header
+            HStack(spacing: 10) {
+                HStack(spacing: 5.5) {
+                    ForEach(0..<3, id: \.self) { i in
+                        Circle().fill(dotColors[i]).frame(width: 7, height: 7)
+                    }
+                }
+                Text("#\(index + 1)")
+                    .font(.system(size: 11.5, weight: .semibold, design: .rounded)).monospacedDigit()
+                    .foregroundStyle(isSelected ? accent : .secondary)
+                    .padding(.horizontal, 8).padding(.vertical, 3)
+                    .background(Capsule().fill(isSelected ? accent.opacity(isDark ? 0.22 : 0.14) : Color.primary.opacity(isDark ? 0.09 : 0.055)))
                 Spacer()
-                if isFrontmost { Image(systemName: "checkmark.circle.fill").font(.system(size: 18, weight: .semibold)).foregroundStyle(isDark ? Color.white.opacity(0.88) : accent).accessibilityLabel(tr("Front window", "当前最前窗口")) }
+                if isFrontmost {
+                    HStack(spacing: 4) {
+                        Image(systemName: "checkmark.circle.fill").font(.system(size: 12, weight: .semibold))
+                        Text(tr("Front", "当前最前")).font(.system(size: 11, weight: .semibold))
+                    }
+                    .foregroundStyle(isDark ? Color.white.opacity(0.92) : accent)
+                    .padding(.horizontal, 9).padding(.vertical, 3.5)
+                    .background(Capsule().fill(isDark ? Color.white.opacity(0.14) : accent.opacity(0.12)))
+                    .accessibilityLabel(tr("Front window", "当前最前窗口"))
+                }
             }
+            .padding(.bottom, 10)
+
+            Rectangle()
+                .fill(Color.primary.opacity(isDark ? 0.10 : 0.07))
+                .frame(height: 0.75)
+
             Spacer(minLength: 12)
-            Group { if let icon { Image(decorative: icon, scale: 2).resizable().interpolation(.high) } else { Image(systemName: "macwindow").resizable().scaledToFit().foregroundStyle(.secondary) } }
-                .frame(width: iconSide, height: iconSide).shadow(color: .black.opacity(0.24), radius: 12, y: 5)
+
+            ZStack {
+                Circle()
+                    .fill(RadialGradient(colors: [accent.opacity(isSelected ? (isDark ? 0.28 : 0.18) : (isDark ? 0.10 : 0.06)), .clear], center: .center, startRadius: 4, endRadius: iconSide * 0.95))
+                    .frame(width: iconSide * 1.8, height: iconSide * 1.8)
+                Group {
+                    if let icon { Image(decorative: icon, scale: 2).resizable().interpolation(.high) }
+                    else { Image(systemName: "macwindow").resizable().scaledToFit().foregroundStyle(.secondary) }
+                }
+                .frame(width: iconSide, height: iconSide)
+                .shadow(color: .black.opacity(isDark ? 0.34 : 0.18), radius: 12, y: 5)
+            }
+
             Spacer(minLength: 12)
-            VStack(spacing: 4) {
+
+            VStack(spacing: 6) {
                 Text(card.app).font(.system(size: 18, weight: .semibold)).foregroundStyle(.primary).lineLimit(1)
-                if let title = card.title, !title.isEmpty, title != card.app { Text(title).font(.system(size: 13.5, weight: .medium)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle) }
+                if let title = card.title, !title.isEmpty, title != card.app {
+                    Text(title)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .padding(.horizontal, 12).padding(.vertical, 4)
+                        .background(Color.primary.opacity(isDark ? 0.09 : 0.055), in: Capsule())
+                }
+                if hovering && !isSelected {
+                    Text(tr("Click to bring to front", "点按放到最前"))
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(accent)
+                        .transition(.opacity)
+                }
             }.frame(maxWidth: .infinity)
         }.padding(pad).frame(width: cardSize.width, height: cardSize.height).stageSurface(.deckFanCard(cornerRadius: 18, selected: isSelected, accent: accent))
             .scaleEffect(hovering && !isSelected ? 1.03 : 1.0).animation(Motion.animation(Motion.hover), value: hovering)

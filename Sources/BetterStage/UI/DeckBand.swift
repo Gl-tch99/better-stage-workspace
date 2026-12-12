@@ -132,10 +132,19 @@ private struct DeckEdgeView: View {
             HStack(spacing: 7) {
                 if let icon = card.icon { Image(decorative: icon, scale: 4).resizable().frame(width: 16, height: 16) }
                 Text(card.app).font(.system(size: 12, weight: .semibold)).lineLimit(1).layoutPriority(1)
-                if let title = card.title, !title.isEmpty, title != card.app { Text(title).font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle) }
+                if let title = card.title, !title.isEmpty, title != card.app {
+                    Text("·").font(.system(size: 12, weight: .bold)).foregroundStyle(.tertiary)
+                    Text(title).font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                }
                 Spacer(minLength: 8)
-                if depth == 0, fanOnHold {
+                if depth == 0, fanOnHold, !hovering {
                     Text(tr("Hold ⌃⌥ to fan out", "按住 ⌃⌥ 展开")).font(.system(size: 10.5, weight: .medium, design: .rounded)).foregroundStyle(.secondary).lineLimit(1).opacity(showHint ? 1 : 0).allowsHitTesting(false)
+                }
+                if hovering {
+                    Image(systemName: "arrow.up.to.line")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(accent)
+                        .allowsHitTesting(false)
                 }
             }.frame(height: WindowStack.peekHeight).opacity(depth == 0 ? 1 : max(0.94 - 0.04 * Double(depth - 1), 0.82)).padding(.horizontal, labelInset)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -154,6 +163,7 @@ private struct DeckOverflowStrip: View {
                 Image(systemName: "rectangle.stack").font(.system(size: 10.5, weight: .semibold)).foregroundStyle(hovering ? accent : .secondary)
                 Text(tr("+\(overflowCount) more in deck", "牌组中还有 \(overflowCount) 个窗口")).font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
                 if fanOnHold { KeyCap(text: "⌃⌥", size: 9.5) }; Spacer(minLength: 0)
+                Image(systemName: "chevron.up.chevron.down").font(.system(size: 9.5, weight: .semibold)).foregroundStyle(hovering ? AnyShapeStyle(accent) : AnyShapeStyle(.tertiary))
             }.padding(.horizontal, horizontalInset + 12).frame(height: WindowStack.overflowHeight).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 .modifier(DeckBandSurfaceModifier(fill: tokens.overflowFill, hovering: hovering, accent: accent, inset: horizontalInset, visibleHeight: WindowStack.overflowHeight, lowerInset: lowerInset, tokens: tokens))
         }.buttonStyle(PressableStyle(scale: 0.992)).onHover { inside in withAnimation(Motion.animation(Motion.hover)) { hovering = inside } }.help(tr("Fan out deck", "展开牌组"))

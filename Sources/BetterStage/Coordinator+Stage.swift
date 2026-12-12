@@ -34,7 +34,7 @@ extension Coordinator {
         let s = ui.workspaceSurface.model
         s.icon = ui.model.icon; s.title = { [weak self] in self?.title(of: $0) }; s.prepareTitles = { [weak self] in self?.prepareTitlesForDisplay($0) }
         s.select = { [weak self] in self?.selectTaskWindow($0) }; s.setLayout = { [weak self] in self?.perform(.setLayout($0)) }
-        s.switchWorkspace = { [weak self] in self?.select($0) }; s.openOverview = { [weak self] in self?.openOverview() }
+        s.switchWorkspace = { [weak self] in self?.select($0) }; s.moveWindow = { [weak self] id, ws in if let self { self.commit(self.state.moveWindow(id, to: ws, now: Date())) } }; s.openOverview = { [weak self] in self?.openOverview() }
         ui.shelf.shelf.onSelect = { [weak self] id in self?.stage.shelf.hide(); self?.select(id) }
         ui.shelf.shelf.onMoveFocusedWindow = { [weak self] in self?.perform(.moveWindow($0)) }
         ui.shelf.onBeforeShow = { [weak self] in self?.ensureStageCardsFresh() }; ui.shelf.stepsBehindCovers = demo == nil
@@ -49,7 +49,11 @@ extension Coordinator {
         }
         ui.menuBar.actions = MenuBarActions(
             select: { [weak self] in self?.select($0) }, setLayout: { [weak self] in self?.perform(.setLayout($0)) },
-            setDim: { [weak self] on in self?.updateSettings { $0.dimInactiveWindows = on } }, fanDeck: { [weak self] in self?.openFan() },
+            setDim: { [weak self] on in self?.updateSettings { $0.dimInactiveWindows = on } },
+            setShelfPinned: { [weak self] on in self?.updateSettings { $0.shelf[orNew: .init()].pinned = on } },
+            moveFocusedWindow: { [weak self] in self?.perform(.moveWindow($0)) },
+            openOverview: { [weak self] in self?.openOverview() },
+            fanDeck: { [weak self] in self?.openFan() },
             notice: { if $0 == "accessibility" { Permissions.askForAccessibility() } }, openSettings: { [weak self] in self?.openSettings() },
             toggleLaunchAtLogin: { [weak self] in self?.toggleLaunchAtLogin() }, warnings: { [weak self] in self?.warnings ?? [] }, quit: { NSApp.terminate(nil) })
         ui.overview.overview.onSelect = { [weak self] in self?.stage.overview.select($0) }
@@ -140,6 +144,8 @@ extension Coordinator {
         if panel.notices != cachedNotices { panel.notices = cachedNotices }
         if panel.currentLayout != layout { panel.currentLayout = layout }
         if panel.dimEnabled != config.dim.enabled { panel.dimEnabled = config.dim.enabled }
+        if panel.shelfPinned != state.stage.shelfPinned { panel.shelfPinned = state.stage.shelfPinned }
+        if panel.fanOnHold != state.stage.fanDeckOnHold { panel.fanOnHold = state.stage.fanDeckOnHold }
         if panel.warningCount != warnings.count { panel.warningCount = warnings.count }
         let canFan = active.map { state.deck(of: $0).count > 1 } ?? false; if panel.canFan != canFan { panel.canFan = canFan }
 

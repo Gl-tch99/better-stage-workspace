@@ -37,58 +37,107 @@ struct OverviewView: View {
                     .animation(Motion.animation(Motion.select.delay(Double(offset) * Motion.stagger)), value: overview.entered)
             }
             ZStack(alignment: .topLeading) {
-                StageBackdropView().onTapGesture { overview.onCancel() }
-                beam(metrics: m, x: m.centerX(selectedIndex), tint: selected?.color.color ?? .accentColor, isDark: isDark)
+                StageBackdropView(accent: selected?.color.color).onTapGesture { overview.onCancel() }
+                ambientGlow(metrics: m, x: m.centerX(selectedIndex), tint: selected?.color.color ?? .accentColor, isDark: isDark)
                 title(selected, metrics: m, isDark: isDark)
                 if useGlass { GlassEffectContainer(spacing: m.gap) { row } } else { row }
                 if m.page.count < model.cards.count { paging(metrics: m) }
-                hints(metrics: m)
+                hints(metrics: m, isDark: isDark)
             }.frame(width: size.width, height: size.height)
         }.animation(Motion.animation(Motion.select), value: overview.selected)
     }
 
-    private func beam(metrics m: Metrics, x: CGFloat, tint: Color, isDark: Bool) -> some View {
-        let width = m.cardWidth * 1.7, height = m.rowTop + m.cardHeight * 0.55
-        let colors: [Color] = isDark
-            ? [Color(white: 1, opacity: 0), Color(red: 1, green: 0.96, blue: 0.88, opacity: 0.1), Color(red: 1, green: 0.96, blue: 0.88, opacity: 0.32)]
-            : [tint.opacity(0), tint.opacity(0.08), tint.opacity(0.18)]
+    private func ambientGlow(metrics m: Metrics, x: CGFloat, tint: Color, isDark: Bool) -> some View {
+        let width = m.cardWidth * 2.1, height = m.cardHeight * 1.9
         return ZStack {
-            Trapezoid(topInset: 0.42).fill(LinearGradient(colors: colors, startPoint: .top, endPoint: .bottom))
-                .blur(radius: 6).padding(18).drawingGroup().padding(-18)
-            Ellipse().fill(RadialGradient(colors: [tint.opacity(isDark ? 0.35 : 0.28), .clear], center: .center, startRadius: 0, endRadius: width * 0.42))
-                .frame(width: width * 0.95, height: m.cardWidth * 0.3).blur(radius: 8).padding(24).drawingGroup().padding(-24)
-                .offset(y: height / 2 + m.cardHeight * 0.45)
-        }.frame(width: width, height: height).position(x: x, y: height / 2).allowsHitTesting(false)
+            Ellipse()
+                .fill(RadialGradient(
+                    colors: [tint.opacity(isDark ? 0.30 : 0.22), tint.opacity(isDark ? 0.08 : 0.05), .clear],
+                    center: .center, startRadius: 0, endRadius: width * 0.48
+                ))
+                .frame(width: width, height: height)
+                .blur(radius: 16)
+        }
+        .frame(width: width, height: height)
+        .position(x: x, y: m.rowTop + m.cardHeight * 0.48)
+        .allowsHitTesting(false)
     }
 
     private func title(_ card: WorkspaceCard?, metrics m: Metrics, isDark: Bool) -> some View {
-        VStack(spacing: m.size.width * 0.004) {
-            Text(card?.label ?? "").font(.system(size: min(56, max(30, m.size.width * 0.036)), weight: .bold))
-                .tracking(-0.5).lineLimit(1).truncationMode(.middle).contentTransition(.opacity)
-            Text(card.map { $0.summary(current: $0.id == model.activeID) } ?? "")
-                .font(.system(size: min(18, max(13, m.size.width * 0.0115)), weight: .medium))
-                .foregroundStyle(.primary.opacity(isDark ? 0.68 : 0.65)).contentTransition(.opacity)
-        }.foregroundStyle(.primary).frame(width: m.size.width * 0.9).drawingGroup()
-            .position(x: m.size.width / 2, y: m.size.height * 0.15).allowsHitTesting(false)
+        let tint = card?.color.color ?? .accentColor
+        return VStack(spacing: max(8, m.size.width * 0.007)) {
+            HStack(spacing: 12) {
+                Circle()
+                    .fill(tint)
+                    .frame(width: 10, height: 10)
+                    .shadow(color: tint.opacity(0.75), radius: 6)
+                Text(card?.label ?? "")
+                    .font(.system(size: min(52, max(28, m.size.width * 0.034)), weight: .bold))
+                    .tracking(-0.5)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .contentTransition(.opacity)
+            }
+            if let card {
+                HStack(spacing: 7) {
+                    Image(systemName: card.layout.symbolName)
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(tint)
+                    Text(card.summary(current: card.id == model.activeID))
+                        .font(.system(size: min(14, max(12, m.size.width * 0.0095)), weight: .medium))
+                        .foregroundStyle(.primary.opacity(isDark ? 0.80 : 0.74))
+                        .contentTransition(.opacity)
+                }
+                .padding(.horizontal, 13)
+                .padding(.vertical, 5)
+                .background(.primary.opacity(isDark ? 0.10 : 0.06), in: Capsule())
+                .overlay(Capsule().strokeBorder(.primary.opacity(isDark ? 0.14 : 0.10), lineWidth: 0.5))
+            }
+        }
+        .foregroundStyle(.primary)
+        .frame(width: m.size.width * 0.9)
+        .drawingGroup()
+        .position(x: m.size.width / 2, y: m.size.height * 0.15)
+        .allowsHitTesting(false)
     }
 
     private func paging(metrics m: Metrics) -> some View {
         let prev = m.page.lowerBound - 1, next = m.page.upperBound
-        return HStack(spacing: 12) {
-            Button(tr("Previous page", "上一页"), systemImage: "chevron.left") { overview.onSelect(model.cards[prev].id) }.disabled(prev < 0)
-            Text("\(m.page.lowerBound + 1)–\(next) / \(model.cards.count)").font(.callout.monospacedDigit())
-            Button(tr("Next page", "下一页"), systemImage: "chevron.right") { overview.onSelect(model.cards[next].id) }.disabled(next == model.cards.count)
-        }.labelStyle(.iconOnly).position(x: m.size.width / 2, y: m.rowTop + m.cardHeight + 42)
+        return HStack(spacing: 10) {
+            Button(tr("Previous page", "上一页"), systemImage: "chevron.left") { overview.onSelect(model.cards[prev].id) }
+                .disabled(prev < 0)
+            Text("\(m.page.lowerBound + 1)–\(next) / \(model.cards.count)")
+                .font(.callout.weight(.medium).monospacedDigit())
+                .foregroundStyle(.secondary)
+            Button(tr("Next page", "下一页"), systemImage: "chevron.right") { overview.onSelect(model.cards[next].id) }
+                .disabled(next == model.cards.count)
+        }
+        .labelStyle(.iconOnly)
+        .buttonStyle(.borderless)
+        .padding(.horizontal, 14).padding(.vertical, 6)
+        .stageSurface(.toast)
+        .position(x: m.size.width / 2, y: m.rowTop + m.cardHeight + 44)
     }
 
-    private func hints(metrics m: Metrics) -> some View {
-        let items = [([" ← ", " → "], tr("Select", "选择")), (["⌥"], tr("Release to switch", "松开切换")), (["esc"], tr("Cancel", "取消"))]
-        return HStack(spacing: m.size.width * 0.024) {
+    private func hints(metrics m: Metrics, isDark: Bool) -> some View {
+        let items = [(["←", "→"], tr("Select", "选择")), (["⌥"], tr("Release to switch", "松开切换")), (["esc"], tr("Cancel", "取消"))]
+        return HStack(spacing: 14) {
             ForEach(items.indices, id: \.self) { idx in
-                HStack(spacing: 5) { ForEach(items[idx].0, id: \.self) { KeyCap(text: $0, size: 10) }; Text(items[idx].1) }
+                if idx > 0 {
+                    Rectangle().fill(.primary.opacity(isDark ? 0.16 : 0.14)).frame(width: 1, height: 12)
+                }
+                HStack(spacing: 5) {
+                    ForEach(items[idx].0, id: \.self) { KeyCap(text: $0, size: 10) }
+                    Text(items[idx].1)
+                }
             }
-        }.font(.system(size: m.keySize * 1.1, weight: .medium)).foregroundStyle(.primary.opacity(0.68))
-            .frame(width: m.size.width).position(x: m.size.width / 2, y: m.size.height * 0.92).allowsHitTesting(false)
+        }
+        .font(.system(size: max(11, m.keySize * 0.96), weight: .medium))
+        .foregroundStyle(.primary.opacity(isDark ? 0.78 : 0.72))
+        .padding(.horizontal, 16).padding(.vertical, 7)
+        .stageSurface(.toast)
+        .position(x: m.size.width / 2, y: m.size.height * 0.91)
+        .allowsHitTesting(false)
     }
 
     struct Metrics {
@@ -111,23 +160,39 @@ private struct OverviewCard: View {
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        let isDark = colorScheme == .dark, pad = max(10, (width * 0.065).rounded()), labelH = (keySize * 2.1).rounded()
-        VStack(alignment: .leading, spacing: 10) {
-            WorkspaceIcons(card: card, model: model, width: max(0, width - pad * 2), height: max(24, height - pad * 2 - labelH - 10))
-                .overlay(alignment: .topLeading) { if let s = model.hotkeys[card.id] { KeyCap(text: s, size: keySize) } }
-                .overlay(alignment: .topTrailing) {
-                    if card.id == model.activeID { Image(systemName: "checkmark.circle.fill").font(.callout).foregroundStyle(isDark ? Color.white : card.color.color) }
+        let isDark = colorScheme == .dark, pad = max(9, (width * 0.058).rounded()), labelH = (keySize * 2.0).rounded()
+        let innerW = max(0, width - pad * 2), mapH = max(28, height - pad * 2 - labelH - 8)
+        VStack(alignment: .leading, spacing: 8) {
+            WorkspaceMiniMap(card: card, model: model, width: innerW, height: mapH, compact: false)
+                .overlay(alignment: .topLeading) {
+                    if let s = model.hotkeys[card.id] { KeyCap(text: s, size: max(9, keySize - 1)).padding(5) }
                 }
-            HStack(spacing: 7) {
-                Text(card.label).font(.system(size: keySize * 1.2, weight: .semibold)).lineLimit(1); Spacer(minLength: 0)
+                .overlay(alignment: .topTrailing) {
+                    if card.id == model.activeID {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: max(12, keySize * 1.15), weight: .semibold))
+                            .foregroundStyle(isDark ? Color.white : card.color.color)
+                            .padding(5)
+                    }
+                }
+            HStack(spacing: 6) {
+                Circle().fill(card.color.color).frame(width: 7, height: 7)
+                Text(card.label).font(.system(size: keySize * 1.15, weight: .semibold)).lineLimit(1)
+                Spacer(minLength: 4)
+                Image(systemName: card.layout.symbolName)
+                    .font(.system(size: max(9, keySize * 0.85), weight: .semibold))
+                    .foregroundStyle(.secondary)
                 if !card.isEmpty {
-                    Text(card.windowCount, format: .number).font(.system(size: keySize, weight: .semibold, design: .rounded))
-                        .foregroundStyle(.primary.opacity(isDark ? 0.65 : 0.62))
+                    Text(card.windowCount, format: .number)
+                        .font(.system(size: max(9, keySize * 0.88), weight: .semibold, design: .rounded))
+                        .foregroundStyle(.primary.opacity(isDark ? 0.78 : 0.70))
+                        .padding(.horizontal, 6).padding(.vertical, 1.5)
+                        .background(.primary.opacity(isDark ? 0.12 : 0.07), in: Capsule())
                 }
             }.foregroundStyle(.primary).frame(height: labelH)
         }.padding(pad).frame(width: width, height: height)
             .stageSurface(.overviewCard(cornerRadius: max(14, (width * 0.08).rounded()), selected: isSelected, accent: card.color.color))
-            .scaleEffect(isSelected ? 1.09 : 1).offset(y: isSelected ? -width * 0.06 : 0).opacity(isSelected ? 1 : 0.90)
+            .scaleEffect(isSelected ? 1.08 : 1).offset(y: isSelected ? -width * 0.055 : 0).opacity(isSelected ? 1 : 0.90)
             .contentShape(Rectangle())
             .onHover { inside in
                 guard inside else { return }
@@ -139,15 +204,6 @@ private struct OverviewCard: View {
             .accessibilityElement(children: .ignore).accessibilityLabel(card.label)
             .accessibilityValue(card.summary(current: card.id == model.activeID)).accessibilityAction { overview.onCommit(card.id) }
             .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
-    }
-}
-
-struct Trapezoid: Shape {
-    var topInset: CGFloat
-    func path(in r: CGRect) -> Path {
-        var p = Path(); p.move(to: CGPoint(x: r.minX + r.width * topInset, y: r.minY))
-        p.addLine(to: CGPoint(x: r.maxX - r.width * topInset, y: r.minY))
-        p.addLine(to: CGPoint(x: r.maxX, y: r.maxY)); p.addLine(to: CGPoint(x: r.minX, y: r.maxY)); p.closeSubpath(); return p
     }
 }
 

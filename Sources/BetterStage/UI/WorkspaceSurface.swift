@@ -50,6 +50,7 @@ final class WorkspaceSurfaceModel {
     @ObservationIgnored var select: (WindowID) -> Void = { _ in }
     @ObservationIgnored var setLayout: (LayoutMode) -> Void = { _ in }
     @ObservationIgnored var switchWorkspace: (WorkspaceID) -> Void = { _ in }
+    @ObservationIgnored var moveWindow: (WindowID, WorkspaceID) -> Void = { _, _ in }
     @ObservationIgnored var openOverview: () -> Void = {}
 }
 
@@ -71,7 +72,7 @@ private class HoverPillControl: NSView {
         let w = ceil((text as NSString).size(withAttributes: [.font: font]).width) + 6
         if widthCache.count > 256 { widthCache.removeAll(keepingCapacity: true) }; widthCache[key] = w; return w
     }
-    let hoverLayer = CALayer(); var isDark = false, onPopUpMenu: (NSView) -> Void = { _ in }
+    let hoverLayer = CALayer(); var isDark = false, onPopUpMenu: (NSView) -> Void = { _ in }, onSecondaryAction: ((NSView) -> Void)?
     override init(frame: NSRect) {
         super.init(frame: frame); wantsLayer = true; layer?.style(radius: 14, keys: [])
         hoverLayer.style(radius: 14, keys: ["opacity", "backgroundColor"]); hoverLayer.opacity = 0; layer?.addSublayer(hoverLayer)
@@ -82,10 +83,37 @@ private class HoverPillControl: NSView {
     override func updateTrackingAreas() { super.updateTrackingAreas(); installTrackingArea(self) }
     override func mouseEntered(with event: NSEvent) { hoverLayer.opacity = 1 }
     override func mouseExited(with event: NSEvent) { hoverLayer.opacity = 0 }
-    override func mouseDown(with event: NSEvent) { onPopUpMenu(self) }
+    override func mouseDown(with event: NSEvent) {
+        if event.modifierFlags.contains(.control), let secondary = onSecondaryAction { secondary(self); return }
+        animateScale(0.965)
+    }
+    override func mouseUp(with event: NSEvent) {
+        animateScale(1.0)
+        guard bounds.contains(convert(event.locationInWindow, from: nil)) else { return }
+        onPopUpMenu(self)
+    }
+    override func rightMouseDown(with event: NSEvent) {
+        if let secondary = onSecondaryAction { secondary(self) } else { onPopUpMenu(self) }
+    }
     override func accessibilityPerformPress() -> Bool { onPopUpMenu(self); return true }
     override func accessibilityPerformShowMenu() -> Bool { accessibilityPerformPress() }
     func updateHoverColor() { hoverLayer.backgroundColor = NSColor.mono(isDark, 0.10, 0.07).cgColor }
+    func animateScale(_ scale: CGFloat) {
+        guard let layer else { return }
+        CATransaction.begin()
+        if Motion.reduceMotion { CATransaction.setDisableActions(true) }
+        else { CATransaction.setAnimationDuration(0.14); CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .easeOut)) }
+        if abs(scale - 1.0) < 0.001 {
+            layer.transform = CATransform3DIdentity
+        } else {
+            let cx = bounds.midX, cy = bounds.midY
+            var t = CATransform3DMakeTranslation(cx, cy, 0)
+            t = CATransform3DScale(t, scale, scale, 1)
+            t = CATransform3DTranslate(t, -cx, -cy, 0)
+            layer.transform = t
+        }
+        CATransaction.commit()
+    }
     override func layout() { super.layout(); CATransaction.begin(); CATransaction.setDisableActions(true); hoverLayer.frame = bounds; CATransaction.commit() }
 }
 
@@ -94,7 +122,7 @@ private final class TaskPillView: HoverPillControl {
     private static let badgeFont = NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .semibold), maxTitleWidth: CGFloat = 148
     private let iconLayer = CALayer(), fallbackIcon = NSImageView(), titleField = NSTextField(labelWithString: "")
     private let badgeBg = CALayer(), badgeField = NSTextField(labelWithString: ""), statusIcon = NSImageView()
-    private var task: WorkspaceTask?, isSelected = false, isHovered = false, increaseContrast = false
+    private var task: WorkspaceTask?, isSelected = false, isHovered = false, increaseContrast = false, accentColor = StageColor.palette[0]
     private var cachedPID: pid_t?, cachedIcon: CGImage?, measuredWidth: CGFloat = 60
     var onSelect: (WorkspaceTask) -> Void = { _ in }, onHoverStart: (WorkspaceTask) -> Void = { _ in }, onMakeContextMenu: (WorkspaceTask) -> NSMenu = { _ in NSMenu() }
     var onShowMenu: (NSView, NSMenu) -> Void = { $1.popUp(positioning: nil, at: NSPoint(x: 0, y: $0.bounds.height + 6), in: $0) }
@@ -127,33 +155,29 @@ private final class TaskPillView: HoverPillControl {
     override func accessibilityPerformPress() -> Bool { guard let task, !task.isFullscreenOnly else { return false }; onSelect(task); return true }
     override func accessibilityPerformShowMenu() -> Bool { guard let task, !task.windows.isEmpty else { return false }; onShowMenu(self, onMakeContextMenu(task)); return true }
 
-    private func animateScale(_ scale: CGFloat) {
-        guard let layer else { return }; CATransaction.begin()
-        if Motion.reduceMotion { CATransaction.setDisableActions(true); layer.anchorPoint = CGPoint(x: 0.5, y: 0.5) } else { CATransaction.setAnimationDuration(0.14); CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .easeOut)) }
-        layer.transform = CATransform3DMakeScale(scale, scale, 1); CATransaction.commit()
-    }
-
-    func update(task: WorkspaceTask, selected: Bool, icon: CGImage?, isDark: Bool, increaseContrast: Bool) -> CGFloat {
+    func update(task: WorkspaceTask, selected: Bool, icon: CGImage?, accent: StageColor, isDark: Bool, increaseContrast: Bool) -> CGFloat {
         let nameChg = self.task?.name != task.name, countChg = self.task?.windows.count != task.windows.count
         let stateChg = isSelected != selected || self.task?.isAllSuspended != task.isAllSuspended || self.task?.isAppHidden != task.isAppHidden
-            || self.task?.isMinimizedOnly != task.isMinimizedOnly || self.task?.isFullscreenOnly != task.isFullscreenOnly || self.isDark != isDark || self.increaseContrast != increaseContrast
-        self.task = task; isSelected = selected; self.isDark = isDark; self.increaseContrast = increaseContrast
+            || self.task?.isMinimizedOnly != task.isMinimizedOnly || self.task?.isFullscreenOnly != task.isFullscreenOnly || self.isDark != isDark || self.increaseContrast != increaseContrast || self.accentColor != accent
+        self.task = task; isSelected = selected; self.isDark = isDark; self.increaseContrast = increaseContrast; self.accentColor = accent
         if cachedPID != task.id || cachedIcon !== icon { cachedPID = task.id; cachedIcon = icon; iconLayer.contents = icon; iconLayer.isHidden = icon == nil; fallbackIcon.isHidden = icon != nil }
         if nameChg { titleField.stringValue = task.name }
         if countChg { let show = task.windows.count > 1; badgeBg.isHidden = !show; badgeField.isHidden = !show; if show { badgeField.stringValue = String(task.windows.count) } }
         if nameChg || stateChg {
-            titleField.font = selected ? Self.selectedFont : Self.titleFont; applyVisualState(task: task, selected: selected, isDark: isDark, hc: increaseContrast)
+            titleField.font = selected ? Self.selectedFont : Self.titleFont; applyVisualState(task: task, selected: selected, accent: accent, isDark: isDark, hc: increaseContrast)
             applyAccessibility(task: task, selected: selected); measuredWidth = computeWidth(task: task)
         } else if countChg { measuredWidth = computeWidth(task: task) }
         return measuredWidth
     }
 
-    private func applyVisualState(task: WorkspaceTask, selected: Bool, isDark: Bool, hc: Bool) {
+    private func applyVisualState(task: WorkspaceTask, selected: Bool, accent: StageColor, isDark: Bool, hc: Bool) {
         let a: CGFloat = task.isFullscreenOnly ? 0.48 : task.isAllSuspended ? 0.62 : selected ? 1.0 : (hc ? 0.96 : 0.88)
         let fg = NSColor.mono(isDark, a, a); titleField.textColor = fg; fallbackIcon.contentTintColor = fg
         iconLayer.opacity = Float(task.isFullscreenOnly ? 0.55 : task.isAllSuspended ? 0.68 : 1.0)
-        badgeField.textColor = NSColor.mono(isDark, selected ? 0.94 : 0.78, selected ? 0.90 : 0.74)
-        badgeBg.backgroundColor = NSColor.mono(isDark, selected ? 0.18 : 0.12, selected ? 0.13 : 0.08).cgColor
+        badgeField.textColor = NSColor.mono(isDark, selected ? 0.96 : 0.78, selected ? 0.92 : 0.74)
+        badgeBg.backgroundColor = (selected && task.windows.count > 1)
+            ? accent.nsColor.withAlphaComponent(isDark ? 0.34 : 0.22).cgColor
+            : NSColor.mono(isDark, selected ? 0.18 : 0.12, selected ? 0.13 : 0.08).cgColor
         let st: (String, String)? = task.isFullscreenOnly ? ("arrow.up.left.and.arrow.down.right", tr("\(task.name) — In native full screen", "\(task.name) — 处于系统全屏"))
             : task.isAppHidden ? ("eye.slash", tr("\(task.name) — Hidden (click to show)", "\(task.name) — 已隐藏（点按显示）"))
             : task.isMinimizedOnly ? ("minus.circle", tr("\(task.name) — Minimized (click to restore)", "\(task.name) — 已最小化（点按恢复）")) : nil
@@ -194,10 +218,15 @@ private final class TaskPillView: HoverPillControl {
 
 private final class WorkspaceSwitcherButton: HoverPillControl {
     private static let font = NSFont.systemFont(ofSize: 12.5, weight: .semibold), maxLabelWidth: CGFloat = 136
-    private let dotLayer = CALayer(), labelField = NSTextField(labelWithString: ""), chevronView = NSImageView(); private var labelWidth: CGFloat = 40
+    private let restBgLayer = CALayer(), dotLayer = CALayer(), labelField = NSTextField(labelWithString: ""), chevronView = NSImageView(); private var labelWidth: CGFloat = 40
     var labelColor: NSColor? { labelField.textColor }
     override init(frame: NSRect) {
-        super.init(frame: frame); dotLayer.style(radius: 4, keys: ["backgroundColor"]); layer?.addSublayer(dotLayer)
+        super.init(frame: frame)
+        restBgLayer.style(radius: 14, keys: ["backgroundColor", "borderColor", "bounds", "position"])
+        restBgLayer.borderWidth = 0.6
+        layer?.insertSublayer(restBgLayer, below: hoverLayer)
+        dotLayer.style(radius: 4, keys: ["backgroundColor", "shadowColor"]); dotLayer.shadowRadius = 3; dotLayer.shadowOpacity = 0.65; dotLayer.shadowOffset = .zero
+        layer?.addSublayer(dotLayer)
         labelField.font = Self.font; labelField.lineBreakMode = .byTruncatingTail; labelField.maximumNumberOfLines = 1
         labelField.cell?.truncatesLastVisibleLine = true; labelField.isSelectable = false; addSubview(labelField)
         chevronView.image = NSImage(systemSymbolName: "chevron.up.chevron.down", accessibilityDescription: nil)?.withSymbolConfiguration(.init(pointSize: 9, weight: .semibold))
@@ -206,13 +235,17 @@ private final class WorkspaceSwitcherButton: HoverPillControl {
     }
     func update(name: String, color: StageColor, isDark: Bool) -> CGFloat {
         self.isDark = isDark; if labelField.stringValue != name { labelField.stringValue = name; labelWidth = min(Self.measure(name, font: Self.font, tag: "sw"), Self.maxLabelWidth) }
-        dotLayer.backgroundColor = color.cgColor; labelField.textColor = isDark ? .white : .black
+        let c = color.nsColor
+        restBgLayer.backgroundColor = c.withAlphaComponent(isDark ? 0.14 : 0.09).cgColor
+        restBgLayer.borderColor = c.withAlphaComponent(isDark ? 0.28 : 0.22).cgColor
+        dotLayer.backgroundColor = c.cgColor; dotLayer.shadowColor = c.cgColor; labelField.textColor = isDark ? .white : .black
         chevronView.contentTintColor = NSColor.mono(isDark, 0.62, 0.55); updateHoverColor()
         setAccessibilityLabel(name); setAccessibilityValue(tr("Switch workspace", "切换工作区"))
-        toolTip = tr("Switch workspace", "切换工作区") + " · " + name; return 44 + labelWidth
+        toolTip = tr("Switch workspace · Right-click for Overview", "切换工作区 · 右键打开总览") + " · " + name; return 44 + labelWidth
     }
     override func layout() {
         super.layout(); CATransaction.begin(); CATransaction.setDisableActions(true); let h = bounds.height
+        restBgLayer.frame = bounds
         dotLayer.frame = CGRect(x: 10, y: (h - 8) / 2, width: 8, height: 8); labelField.frame = CGRect(x: 21, y: (h - 16) / 2 + 0.5, width: max(12, bounds.width - 41), height: 16)
         chevronView.frame = CGRect(x: bounds.width - 18, y: (h - 11) / 2, width: 10, height: 11); CATransaction.commit()
     }
@@ -254,7 +287,7 @@ final class WorkspaceTaskbarView: NSView {
     private let opaqueView = NSView(), glassView = NSGlassEffectView(), innerContent = NSView()
     private let switcherButton = WorkspaceSwitcherButton(), layoutButton = LayoutPickerButton(), dividerLayer = CALayer()
     private let scrollContainer = NSView(), scrollMaskLayer = CAGradientLayer(), scrollView = TaskScrollView(), documentView = NSView()
-    private let focusIndicator = CALayer(), emptyLabel = NSTextField(labelWithString: tr("No open apps", "没有打开的程序"))
+    private let focusIndicator = CALayer(), focusPip = CALayer(), emptyLabel = NSTextField(labelWithString: tr("No open apps", "没有打开的程序"))
     private var pillPool: [TaskPillView] = [], pillFrames: [pid_t: CGRect] = [:], content: WorkspaceSurfaceModel.Content?, lastWorkspace: WorkspaceID?
     private var cachedCapsuleWidth: CGFloat = 240, leftClusterWidth: CGFloat = 110, stripContentWidth: CGFloat = 100
     private var lastGlassTintKey: (StageColor, Bool)?, lastTaskMenuItems: [(window: ManagedWindow, item: NSMenuItem)] = []; private weak var lastTaskMenu: NSMenu?
@@ -287,7 +320,9 @@ final class WorkspaceTaskbarView: NSView {
         classicHi.style(radius: Self.capsuleCornerRadius - 1, keys: ["borderColor", "bounds", "position"]); classicHi.borderWidth = 0.75; classicView.layer?.addSublayer(classicHi)
         opaqueView.wantsLayer = true; opaqueView.layer?.style(radius: Self.capsuleCornerRadius, keys: [])
         glassView.wantsLayer = true; glassView.style = .regular; glassView.cornerRadius = Self.capsuleCornerRadius
-        switcherButton.onPopUpMenu = { [weak self] in self?.showWorkspaceMenu(from: $0) }; layoutButton.onPopUpMenu = { [weak self] in self?.showLayoutMenu(from: $0) }
+        switcherButton.onPopUpMenu = { [weak self] in self?.showWorkspaceMenu(from: $0) }
+        switcherButton.onSecondaryAction = { [weak self] _ in self?.model.openOverview() }
+        layoutButton.onPopUpMenu = { [weak self] in self?.showLayoutMenu(from: $0) }
         dividerLayer.style(radius: 0.5, keys: ["backgroundColor"])
         scrollContainer.wantsLayer = true; scrollMaskLayer.startPoint = CGPoint(x: 0, y: 0.5); scrollMaskLayer.endPoint = CGPoint(x: 1, y: 0.5)
         scrollMaskLayer.style(keys: ["colors", "locations", "bounds", "position"])
@@ -295,6 +330,8 @@ final class WorkspaceTaskbarView: NSView {
         scrollView.contentView.postsBoundsChangedNotifications = true; scrollView.onScrollOffsetChange = { [weak self] in self?.updateScrollFadeMask() }
         documentView.wantsLayer = true; focusIndicator.style(radius: 14, continuous: false, keys: ["backgroundColor", "borderColor", "opacity"])
         focusIndicator.borderWidth = 1; focusIndicator.opacity = 0
+        focusPip.style(radius: 1.25, continuous: true, keys: ["backgroundColor", "bounds", "position"])
+        focusIndicator.addSublayer(focusPip)
         let ind = SpringAction(duration: 0.34, bounce: 0.12); focusIndicator.actions?["position"] = ind; focusIndicator.actions?["bounds"] = ind
         documentView.layer?.addSublayer(focusIndicator)
         emptyLabel.font = .systemFont(ofSize: 12); emptyLabel.isSelectable = false; emptyLabel.isHidden = true; documentView.addSubview(emptyLabel)
@@ -330,7 +367,7 @@ final class WorkspaceTaskbarView: NSView {
             }
             for (i, pill) in pillPool.enumerated() {
                 if i < content.tasks.count {
-                    let task = content.tasks[i], w = pill.update(task: task, selected: task.id == content.focusedPID, icon: model.icon(task.id), isDark: isDark, increaseContrast: hc)
+                    let task = content.tasks[i], w = pill.update(task: task, selected: task.id == content.focusedPID, icon: model.icon(task.id), accent: content.color, isDark: isDark, increaseContrast: hc)
                     let rect = CGRect(x: x, y: (Self.capsuleHeight - Self.pillHeight) / 2, width: w, height: Self.pillHeight)
                     if pill.frame != rect { pill.frame = rect }; pill.isHidden = false; pillFrames[task.id] = rect; x += w + Self.pillSpacing
                 } else { pill.isHidden = true }
@@ -345,7 +382,7 @@ final class WorkspaceTaskbarView: NSView {
     func updateFocusOnly(to updated: WorkspaceSurfaceModel.Content, from oldPID: pid_t?) {
         self.content = updated; let isDark = stageAppearance.effectiveIsDark, hc = stageAppearance.increaseContrast, newPID = updated.focusedPID
         for (i, task) in updated.tasks.enumerated() where task.id == oldPID || task.id == newPID {
-            _ = pillPool[i].update(task: task, selected: task.id == newPID, icon: model.icon(task.id), isDark: isDark, increaseContrast: hc)
+            _ = pillPool[i].update(task: task, selected: task.id == newPID, icon: model.icon(task.id), accent: updated.color, isDark: isDark, increaseContrast: hc)
         }
         if oldPID != newPID { updateFocusIndicator(animated: !Motion.reduceMotion) }; scrollFocusedPillVisible(newPID)
     }
@@ -395,6 +432,10 @@ final class WorkspaceTaskbarView: NSView {
             focusIndicator.opacity = 1; focusIndicator.bounds = CGRect(origin: .zero, size: rect.size); focusIndicator.position = CGPoint(x: rect.midX, y: rect.midY)
             focusIndicator.backgroundColor = accent.withAlphaComponent(isDark ? 0.24 : 0.16).cgColor
             focusIndicator.borderColor = accent.withAlphaComponent(hc ? 0.78 : (isDark ? 0.56 : 0.46)).cgColor; focusIndicator.borderWidth = hc ? 1.25 : 1
+            let pipW = min(16, max(10, rect.width * 0.22))
+            focusPip.bounds = CGRect(x: 0, y: 0, width: pipW, height: 2.5)
+            focusPip.position = CGPoint(x: rect.width / 2, y: 3.25)
+            focusPip.backgroundColor = accent.cgColor
         } else { focusIndicator.opacity = 0 }
         CATransaction.commit()
     }
@@ -414,6 +455,21 @@ final class WorkspaceTaskbarView: NSView {
         for w in task.windows.sorted(by: { $0.id < $1.id }) {
             let item = ClosureMenuItem(title: taskMenuLabel(for: w)) { [weak self] in self?.model.select(w.id) }
             item.isEnabled = !w.isFullscreen; if w.id == content?.focusedWindow { item.state = .on }; menu.addItem(item); tracked.append((w, item))
+        }
+        if let content, let targetWindow = task.preferredWindow {
+            let others = content.workspaces.filter { !$0.isActive }
+            if !others.isEmpty {
+                menu.addItem(.separator())
+                let moveEntry = NSMenuItem(title: tr("Move to Workspace", "移至工作区"), action: nil, keyEquivalent: "")
+                let sub = NSMenu()
+                for ws in others {
+                    let item = ClosureMenuItem(title: ws.name) { [weak self] in self?.model.moveWindow(targetWindow, ws.id) }
+                    item.image = Self.swatchImage(color: ws.color.nsColor)
+                    sub.addItem(item)
+                }
+                moveEntry.submenu = sub
+                menu.addItem(moveEntry)
+            }
         }
         lastTaskMenu = menu; lastTaskMenuItems = tracked; return menu
     }

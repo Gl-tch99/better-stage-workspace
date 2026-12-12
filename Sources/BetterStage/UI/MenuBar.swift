@@ -76,82 +76,331 @@ final class PanelState {
     var notices: [Notice] = []
     var currentLayout: LayoutMode?
     var dimEnabled = false
+    var shelfPinned = false
+    var fanOnHold = false
     var warningCount = 0
     var canFan = false
 }
 
 struct MenuBarActions {
     var select: (WorkspaceID) -> Void = { _ in }, setLayout: (LayoutMode) -> Void = { _ in }, setDim: (Bool) -> Void = { _ in }
+    var setShelfPinned: (Bool) -> Void = { _ in }, moveFocusedWindow: (WorkspaceID) -> Void = { _ in }, openOverview: () -> Void = {}
     var fanDeck: () -> Void = {}, notice: (String) -> Void = { _ in }, openSettings: () -> Void = {}, toggleLaunchAtLogin: () -> Void = {}, warnings: () -> [String] = { [] }, quit: () -> Void = {}
 }
 
 struct PanelView: View {
     let model: StageModel, panel: PanelState, actions: MenuBarActions, dismiss: () -> Void, resize: (CGSize) -> Void
     @State private var visibleCard: WorkspaceID?
+    @State private var hoveringOverview = false
+    @State private var hoveringQuit = false
+    @Environment(\.colorScheme) private var colorScheme
+
+    static let panelWidth: CGFloat = 404
+
     var body: some View {
+        let isDark = colorScheme == .dark
+        let current = model.card(model.activeID)
         let dimTitle = tr("Dim other apps' windows", "调暗其他 App 窗口")
-        VStack(alignment: .leading, spacing: 14) {
-            VStack(alignment: .leading, spacing: 8) { Text(tr("Workspaces", "工作区")).font(.headline); workspaceGrid }
+        let pinTitle = tr("Pin shelf to screen", "固定显示预览架")
+
+        VStack(alignment: .leading, spacing: 12) {
+            // Header
+            HStack(spacing: 8) {
+                if let current {
+                    Circle()
+                        .fill(current.color.color)
+                        .frame(width: 8, height: 8)
+                        .shadow(color: current.color.color.opacity(0.65), radius: 3)
+                    Text(current.label)
+                        .font(.system(size: 14, weight: .semibold))
+                        .lineLimit(1)
+                    Text(current.isEmpty ? tr("Empty", "空") : tr("\(current.windowCount)", "\(current.windowCount)"))
+                        .font(.system(size: 10.5, weight: .semibold, design: .rounded)).monospacedDigit()
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 7).padding(.vertical, 2)
+                        .background(.primary.opacity(isDark ? 0.10 : 0.06), in: Capsule())
+                } else {
+                    Text(tr("Workspaces", "工作区")).font(.system(size: 14, weight: .semibold))
+                }
+                Spacer(minLength: 8)
+                Button {
+                    dismiss()
+                    actions.openOverview()
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "square.grid.2x2").font(.system(size: 11, weight: .semibold))
+                        Text(tr("Overview", "总览")).font(.system(size: 11.5, weight: .medium))
+                    }
+                    .foregroundStyle(.primary.opacity(hoveringOverview ? 1 : 0.82))
+                    .padding(.horizontal, 9).padding(.vertical, 4.5)
+                    .background(.primary.opacity(hoveringOverview ? (isDark ? 0.14 : 0.10) : (isDark ? 0.08 : 0.05)), in: Capsule())
+                    .overlay(Capsule().strokeBorder(.primary.opacity(isDark ? 0.14 : 0.10), lineWidth: 0.5))
+                }
+                .buttonStyle(PressableStyle(scale: 0.96))
+                .onHover { hoveringOverview = $0 }
+                .help(tr("Open Overview (Hold ⌥)", "打开总览（长按 ⌥）"))
+            }
+
+            workspaceGrid
+
             if !panel.notices.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
                     ForEach(panel.notices) { n in
                         Button { actions.notice(n.action) } label: {
-                            HStack(alignment: .firstTextBaseline, spacing: 7) {
-                                Image(systemName: n.symbol).foregroundStyle(.orange); Text(n.text).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
-                            }.font(.system(size: 12, weight: .medium)).frame(maxWidth: .infinity, alignment: .leading).padding(9).background(.orange.opacity(0.1), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                        }.buttonStyle(PressableStyle(scale: 0.98))
+                            HStack(spacing: 9) {
+                                Image(systemName: n.symbol)
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(.orange)
+                                    .frame(width: 24, height: 24)
+                                    .background(.orange.opacity(0.16), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                                Text(n.text)
+                                    .font(.system(size: 11.5, weight: .medium))
+                                    .multilineTextAlignment(.leading)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                Spacer(minLength: 4)
+                                if !n.action.isEmpty {
+                                    Image(systemName: "chevron.right")
+                                        .font(.system(size: 10, weight: .semibold))
+                                        .foregroundStyle(.orange.opacity(0.8))
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(8)
+                            .background(.orange.opacity(isDark ? 0.13 : 0.10), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(.orange.opacity(0.28), lineWidth: 0.75))
+                        }.buttonStyle(PressableStyle(scale: 0.985))
                     }
                 }
             }
-            if let layout = panel.currentLayout, let current = model.card(model.activeID) {
-                Divider()
-                HStack(spacing: 12) {
-                    VStack(alignment: .leading, spacing: 2) { Text(tr("Layout", "布局")).font(.body); Text(current.label).font(.callout).foregroundStyle(.secondary).lineLimit(1) }
-                    Spacer(minLength: 0)
-                    Picker(tr("Workspace layout", "工作区布局"), selection: Binding(get: { layout }, set: { actions.setLayout($0) })) {
-                        ForEach(LayoutMode.allCases, id: \.self) { Text($0.title).tag($0) }
-                    }.pickerStyle(.segmented).labelsHidden()
+
+            // Control Deck Card
+            VStack(alignment: .leading, spacing: 10) {
+                if let layout = panel.currentLayout, let current {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 6) {
+                            Text(tr("Layout", "布局")).font(.system(size: 12, weight: .semibold)).foregroundStyle(.secondary)
+                            Spacer()
+                            HStack(spacing: 4) {
+                                Circle().fill(current.color.color).frame(width: 5.5, height: 5.5)
+                                Text(current.label).font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary).lineLimit(1)
+                            }
+                        }
+                        HStack(spacing: 4) {
+                            ForEach(LayoutMode.allCases, id: \.self) { mode in
+                                let selected = mode == layout
+                                Button { actions.setLayout(mode) } label: {
+                                    HStack(spacing: 5) {
+                                        Image(systemName: mode.symbolName).font(.system(size: 11, weight: .semibold))
+                                        Text(mode.title).font(.system(size: 11.5, weight: selected ? .semibold : .medium))
+                                    }
+                                    .foregroundStyle(selected ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 6)
+                                    .background {
+                                        if selected {
+                                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                                .fill(current.color.color.opacity(isDark ? 0.22 : 0.15))
+                                                .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(current.color.color.opacity(isDark ? 0.55 : 0.45), lineWidth: 1))
+                                        }
+                                    }
+                                    .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                                }
+                                .buttonStyle(PressableStyle(scale: 0.97))
+                            }
+                        }
+                        .padding(3)
+                        .background(.primary.opacity(isDark ? 0.07 : 0.05), in: RoundedRectangle(cornerRadius: 9.5, style: .continuous))
+                        .animation(Motion.animation(Motion.hover), value: layout)
+
+                        if panel.canFan {
+                            Button {
+                                dismiss()
+                                actions.fanDeck()
+                            } label: {
+                                HStack(spacing: 7) {
+                                    Image(systemName: "rectangle.stack").font(.system(size: 11.5, weight: .semibold)).foregroundStyle(current.color.color)
+                                    Text(tr("Fan Out Deck", "展开牌组")).font(.system(size: 12, weight: .medium))
+                                    Spacer()
+                                    if panel.fanOnHold { KeyCap(text: "⌃⌥", size: 9.5) }
+                                    Image(systemName: "chevron.right").font(.system(size: 9.5, weight: .semibold)).foregroundStyle(.tertiary)
+                                }
+                                .padding(.horizontal, 10).padding(.vertical, 6.5)
+                                .background(.primary.opacity(isDark ? 0.08 : 0.055), in: RoundedRectangle(cornerRadius: 8.5, style: .continuous))
+                                .overlay(RoundedRectangle(cornerRadius: 8.5, style: .continuous).strokeBorder(.primary.opacity(isDark ? 0.10 : 0.08), lineWidth: 0.5))
+                            }.buttonStyle(PressableStyle(scale: 0.98))
+                        }
+                    }
+                    Divider().opacity(0.6)
                 }
-                if panel.canFan { Button(tr("Fan Out Deck…", "展开牌组…")) { dismiss(); actions.fanDeck() }.buttonStyle(.link).font(.system(size: 12)) }
+
+                VStack(spacing: 8) {
+                    quickToggleRow(icon: "rectangle.topthird.inset.filled", title: pinTitle, isOn: Binding(get: { panel.shelfPinned }, set: { actions.setShelfPinned($0) }))
+                    quickToggleRow(icon: "circle.lefthalf.filled", title: dimTitle, isOn: Binding(get: { panel.dimEnabled }, set: { actions.setDim($0) }))
+                }
             }
-            Toggle(isOn: Binding(get: { panel.dimEnabled }, set: { actions.setDim($0) })) { Text(dimTitle).frame(maxWidth: .infinity, alignment: .leading) }
-                .toggleStyle(.switch).controlSize(.small).accessibilityLabel(dimTitle)
-            Divider()
-            HStack {
-                Button(tr("Settings…", "设置…")) { dismiss(); actions.openSettings() }.keyboardShortcut(",", modifiers: .command)
-                if panel.warningCount > 0 {
-                    Button(panel.warningCount == 1 ? tr("1 warning", "1 条警告") : tr("\(panel.warningCount) warnings", "\(panel.warningCount) 条警告")) { dismiss(); actions.openSettings() }.foregroundStyle(.orange)
+            .padding(11)
+            .background(.primary.opacity(isDark ? 0.05 : 0.038), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(.primary.opacity(isDark ? 0.09 : 0.07), lineWidth: 0.5))
+
+            // Footer
+            HStack(spacing: 8) {
+                Button {
+                    dismiss()
+                    actions.openSettings()
+                } label: {
+                    Label(tr("Settings…", "设置…"), systemImage: "gearshape")
+                        .font(.system(size: 12, weight: .medium))
+                        .padding(.horizontal, 8).padding(.vertical, 4)
+                        .background(.primary.opacity(isDark ? 0.07 : 0.05), in: Capsule())
                 }
-                Spacer(); Button(tr("Quit and Restore Windows", "退出并恢复窗口")) { actions.quit() }
-            }.buttonStyle(.borderless).font(.system(size: 12))
-        }.padding(16).frame(width: 384).fixedSize(horizontal: false, vertical: true).onGeometryChange(for: CGSize.self, of: \.size, action: resize)
+                .keyboardShortcut(",", modifiers: .command)
+
+                if panel.warningCount > 0 {
+                    Button {
+                        dismiss()
+                        actions.openSettings()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 10.5))
+                            Text(panel.warningCount == 1 ? tr("1 warning", "1 条警告") : tr("\(panel.warningCount) warnings", "\(panel.warningCount) 条警告"))
+                                .font(.system(size: 11, weight: .medium))
+                        }
+                        .foregroundStyle(.orange)
+                        .padding(.horizontal, 8).padding(.vertical, 4)
+                        .background(.orange.opacity(0.14), in: Capsule())
+                    }
+                }
+
+                Spacer()
+
+                Button { actions.quit() } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "power").font(.system(size: 10.5, weight: .semibold))
+                        Text(tr("Quit", "退出")).font(.system(size: 12, weight: .medium))
+                    }
+                    .foregroundStyle(hoveringQuit ? Color.red : Color.secondary)
+                    .padding(.horizontal, 8).padding(.vertical, 4)
+                    .background(hoveringQuit ? Color.red.opacity(0.12) : Color.clear, in: Capsule())
+                }
+                .onHover { hoveringQuit = $0 }
+                .help(tr("Quit and Restore Windows", "退出并恢复窗口"))
+            }
+            .buttonStyle(.borderless)
+        }
+        .padding(14)
+        .frame(width: Self.panelWidth)
+        .fixedSize(horizontal: false, vertical: true)
+        .onGeometryChange(for: CGSize.self, of: \.size, action: resize)
+    }
+
+    private func quickToggleRow(icon: String, title: String, isOn: Binding<Bool>) -> some View {
+        Toggle(isOn: isOn) {
+            HStack(spacing: 7) {
+                Image(systemName: icon)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 16)
+                Text(title).font(.system(size: 12))
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .toggleStyle(.switch)
+        .controlSize(.small)
+        .accessibilityLabel(title)
     }
 
     private var workspaceGrid: some View {
-        let rows = min(3, (model.cards.count + 2) / 3)
+        let rows = min(3, max(1, (model.cards.count + 2) / 3))
         return ScrollView {
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3), spacing: 8) {
-                ForEach(model.cards) { card in PanelCard(card: card, model: model) { dismiss(); actions.select(card.id) } }
+                ForEach(model.cards) { card in
+                    PanelCard(card: card, model: model, select: {
+                        dismiss()
+                        actions.select(card.id)
+                    }, moveHere: {
+                        dismiss()
+                        actions.moveFocusedWindow(card.id)
+                    })
+                }
             }.scrollTargetLayout().padding(3)
-        }.scrollPosition(id: $visibleCard, anchor: .center).scrollBounceBehavior(.basedOnSize).scrollIndicatorsFlash(onAppear: model.cards.count > 9)
-            .frame(height: CGFloat(rows) * PanelCard.height + CGFloat(max(0, rows - 1)) * 8 + 6).onAppear { visibleCard = model.activeID }.onChange(of: model.activeID) { _, id in visibleCard = id }
+        }
+        .scrollPosition(id: $visibleCard, anchor: .center)
+        .scrollBounceBehavior(.basedOnSize)
+        .scrollIndicatorsFlash(onAppear: model.cards.count > 9)
+        .frame(height: CGFloat(rows) * PanelCard.height + CGFloat(max(0, rows - 1)) * 8 + 6)
+        .onAppear { visibleCard = model.activeID }
+        .onChange(of: model.activeID) { _, id in visibleCard = id }
     }
 }
 
 private struct PanelCard: View {
-    let card: WorkspaceCard, model: StageModel, action: () -> Void; static let height: CGFloat = 66; @State private var hovering = false
+    let card: WorkspaceCard, model: StageModel, select: () -> Void, moveHere: () -> Void
+    static let height: CGFloat = 78
+    @State private var hovering = false
+    @Environment(\.colorScheme) private var colorScheme
+
     var body: some View {
-        let isActive = card.id == model.activeID, shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
-        Button(action: action) {
-            VStack(spacing: 4) {
-                WorkspaceIcons(card: card, model: model, width: 82, height: 32); Text(card.label).font(.callout.weight(isActive ? .semibold : .medium)).lineLimit(1)
-            }.padding(.horizontal, 6).frame(maxWidth: .infinity).frame(height: Self.height)
-                .background { shape.fill(.primary.opacity(isActive ? 0.10 : hovering ? 0.08 : 0.045)); if isActive { shape.fill(card.color.color.opacity(0.14)) } }
-                .overlay { shape.strokeBorder(isActive ? card.color.color : .primary.opacity(0.12), lineWidth: isActive ? 1.5 : 0.75) }
-                .overlay(alignment: .topTrailing) { if isActive { Image(systemName: "checkmark").font(.caption2.bold()).padding(6).accessibilityHidden(true) } }.contentShape(shape)
-        }.buttonStyle(PressableStyle(scale: 0.96)).onHover { hovering = $0 }.animation(Motion.animation(Motion.hover), value: hovering)
-            .accessibilityLabel(card.label).accessibilityValue(card.summary(current: isActive))
-            .accessibilityAddTraits(isActive ? .isSelected : []).help(model.hotkeys[card.id].map { "\(card.label)  \($0)" } ?? card.label)
+        let isDark = colorScheme == .dark
+        let isActive = card.id == model.activeID
+        let shape = RoundedRectangle(cornerRadius: 11, style: .continuous)
+
+        Button(action: select) {
+            VStack(spacing: 5) {
+                WorkspaceMiniMap(card: card, model: model, width: 102, height: 46, compact: true)
+                    .overlay(alignment: .topTrailing) {
+                        if let hotkey = model.hotkeys[card.id] {
+                            KeyCap(text: hotkey, size: 8.5).padding(3)
+                        } else {
+                            Image(systemName: card.layout.symbolName)
+                                .font(.system(size: 8.5, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                                .padding(4)
+                        }
+                    }
+
+                HStack(spacing: 4.5) {
+                    if isActive {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(card.color.color)
+                    } else {
+                        Circle().fill(card.color.color).frame(width: 5.5, height: 5.5)
+                    }
+                    Text(card.label)
+                        .font(.system(size: 11.5, weight: isActive ? .semibold : .medium))
+                        .lineLimit(1)
+                    Spacer(minLength: 2)
+                    if !card.isEmpty {
+                        Text("\(card.windowCount)")
+                            .font(.system(size: 9.5, weight: .semibold, design: .rounded)).monospacedDigit()
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 4.5).padding(.vertical, 1)
+                            .background(.primary.opacity(isDark ? 0.10 : 0.06), in: Capsule())
+                    }
+                }
+                .padding(.horizontal, 2)
+            }
+            .padding(.horizontal, 6).padding(.vertical, 5)
+            .frame(maxWidth: .infinity).frame(height: Self.height)
+            .background {
+                shape.fill(.primary.opacity(isActive ? 0.09 : hovering ? 0.075 : 0.04))
+                if isActive { shape.fill(card.color.color.opacity(isDark ? 0.16 : 0.12)) }
+            }
+            .overlay {
+                shape.strokeBorder(isActive ? card.color.color : .primary.opacity(hovering ? 0.20 : 0.10), lineWidth: isActive ? 1.5 : 0.75)
+            }
+            .contentShape(shape)
+        }
+        .buttonStyle(PressableStyle(scale: 0.96))
+        .onHover { hovering = $0 }
+        .animation(Motion.animation(Motion.hover), value: hovering)
+        .contextMenu {
+            Button(tr("Move Current Window Here", "将当前窗口移到这里"), action: moveHere).disabled(isActive)
+        }
+        .accessibilityLabel(card.label)
+        .accessibilityValue(card.summary(current: isActive))
+        .accessibilityAddTraits(isActive ? .isSelected : [])
+        .help(model.hotkeys[card.id].map { "\(card.label)  \($0)" } ?? card.label)
     }
 }
 
@@ -192,7 +441,7 @@ final class MenuBarController: NSObject {
     func showPanel() {
         guard let button = item.button, !panelShown else { return }
         if let model { host?.rootView = AnyView(hostedPanel(model).environment(appearance)) }
-        if panelContentSize == .zero, let host { let f = host.fittingSize; panelContentSize = CGSize(width: max(384, f.width - 2 * Self.shadowMargin), height: max(220, f.height - 2 * Self.shadowMargin)) }
+        if panelContentSize == .zero, let host { let f = host.fittingSize; panelContentSize = CGSize(width: max(PanelView.panelWidth, f.width - 2 * Self.shadowMargin), height: max(220, f.height - 2 * Self.shadowMargin)) }
         panelShown = true; repositionPanel(); panelWindow.ignoresMouseEvents = false; panelWindow.alphaValue = 0; panelWindow.orderFrontRegardless(); panelWindow.fade(to: 1, duration: 0.16)
         if let window = button.window { NotificationCenter.default.addObserver(self, selector: #selector(statusItemMoved(_:)), name: NSWindow.didMoveNotification, object: window) }
         if monitors.isEmpty {
@@ -217,7 +466,7 @@ final class MenuBarController: NSObject {
     }
 
     private func repositionPanel() {
-        let w = max(panelContentSize.width, 384), h = max(panelContentSize.height, 220)
+        let w = max(panelContentSize.width, PanelView.panelWidth), h = max(panelContentSize.height, 220)
         let vis = (item.button?.window?.screen ?? NSScreen.main ?? NSScreen.screens.first).map { ScreenSpace.toAX($0.visibleFrame) } ?? CGRect(x: 0, y: 30, width: 1440, height: 870)
         let anchor = marksFrame, minX = vis.minX + 8
         let x = min(max((anchor?.midX ?? vis.midX) - w / 2, minX), max(minX, vis.maxX - w - 8)), y = max(vis.minY + 4, (anchor?.maxY ?? vis.minY) + 6)

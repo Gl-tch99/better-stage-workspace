@@ -11,13 +11,19 @@ final class ToastModel {
     var visible = false
 }
 
-private struct ToastView: View {
+struct ToastView: View {
     let toast: ToastModel
     var body: some View {
-        HStack(spacing: 8) {
-            if let symbol = toast.symbol { Image(systemName: symbol).font(.system(size: 13, weight: .semibold)) }
-            Text(toast.text).font(.system(size: 13, weight: .medium))
-        }.padding(.horizontal, 16).padding(.vertical, 9).stageSurface(.toast)
+        HStack(spacing: 9) {
+            if let symbol = toast.symbol {
+                Image(systemName: symbol)
+                    .font(.system(size: 11.5, weight: .bold))
+                    .foregroundStyle(Color.accentColor)
+                    .frame(width: 22, height: 22)
+                    .background(Color.accentColor.opacity(0.16), in: Circle())
+            }
+            Text(toast.text).font(.system(size: 13, weight: .semibold))
+        }.padding(.leading, toast.symbol == nil ? 16 : 10).padding(.trailing, 16).padding(.vertical, 8).stageSurface(.toast)
             .opacity(toast.visible ? 1 : 0).offset(y: toast.visible ? 0 : 10).scaleEffect(toast.visible ? 1 : 0.96)
             .animation(Motion.animation(Motion.drop), value: toast.visible).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom).padding(.bottom, 6)
     }
@@ -45,7 +51,7 @@ final class DropZonesModel {
     var allowsSides = true
 }
 
-private struct DropZonesView: View {
+struct DropZonesView: View {
     let model: DropZonesModel
     @Environment(StageAppearance.self) private var appearance; @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceTransparency) private var envReduceTransparency
@@ -71,17 +77,52 @@ private struct DropZonesView: View {
         switch side { case .left: tr("Left column", "左侧整列"); case .right: tr("Right column", "右侧整列"); case .up: tr("Top row", "顶部整行"); case .down: tr("Bottom row", "底部整行") }
     }
 
+    private static func zoneSymbol(_ zone: DropZone) -> String {
+        switch zone {
+        case .side(.left): "rectangle.lefthalf.filled"
+        case .side(.right): "rectangle.righthalf.filled"
+        case .side(.up): "rectangle.tophalf.filled"
+        case .side(.down): "rectangle.bottomhalf.filled"
+        case .swap: "arrow.left.arrow.right"
+        case .dock(.left): "sidebar.left"
+        case .dock(.right): "sidebar.right"
+        case .dock(.up): "rectangle.topthird.inset.filled"
+        case .dock(.down): "rectangle.bottomthird.inset.filled"
+        }
+    }
+
     private func zone(_ zone: DropZone, _ title: String, _ rect: CGRect) -> some View {
         let on = model.zone == zone, isDark = colorScheme == .dark, rt = appearance.reduceTransparency || envReduceTransparency, shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+        let sym = Self.zoneSymbol(zone)
         return ZStack {
             if !rt && appearance.style == .glass {
-                shape.fill(.clear).glassEffect(on ? .regular.tint(.accentColor.opacity(0.45)) : .regular.tint(.accentColor.opacity(0.14)), in: .rect(cornerRadius: 14))
+                shape.fill(.clear).glassEffect(on ? .regular.tint(.accentColor.opacity(0.45)) : .regular.tint(.accentColor.opacity(0.10)), in: .rect(cornerRadius: 14))
             } else {
-                shape.fill(Color.accentColor.opacity(on ? 0.54 : (rt ? 0.24 : 0.16))).background { if !rt { ClassicBackdropView(material: .popover, cornerRadius: 14, appearance: appearance.nsAppearance) } }
+                shape.fill(Color.accentColor.opacity(on ? 0.50 : (rt ? 0.18 : 0.10))).background { if !rt { ClassicBackdropView(material: .popover, cornerRadius: 14, appearance: appearance.nsAppearance) } }
             }
-            shape.strokeBorder(on ? Color.white.opacity(0.95) : (isDark ? Color.white.opacity(0.65) : Color.accentColor.opacity(0.85)), style: StrokeStyle(lineWidth: on ? 2 : 1.5, dash: on ? [] : [7, 5]))
-            Text(title).font(.system(size: 15, weight: .bold)).foregroundStyle(on ? AnyShapeStyle(.white) : AnyShapeStyle(.primary)).opacity(on ? 1 : 0.88)
-        }.shadow(color: .black.opacity(on ? 0.25 : 0), radius: 10).frame(width: rect.width - 8, height: rect.height - 8).offset(x: rect.minX + 4, y: rect.minY + 4)
+            shape.strokeBorder(on ? Color.white.opacity(0.95) : (isDark ? Color.white.opacity(0.28) : Color.accentColor.opacity(0.35)), lineWidth: on ? 2 : 1)
+            if on {
+                HStack(spacing: 8) {
+                    Image(systemName: sym).font(.system(size: 16, weight: .bold))
+                    Text(title).font(.system(size: 14, weight: .bold))
+                }
+                .foregroundStyle(.white)
+                .padding(.horizontal, 14).padding(.vertical, 8)
+                .background(Color.accentColor.opacity(0.82), in: Capsule())
+                .shadow(color: .black.opacity(0.22), radius: 6, y: 2)
+            } else {
+                VStack(spacing: 4) {
+                    Image(systemName: sym).font(.system(size: 14, weight: .semibold))
+                    Text(title).font(.system(size: 12, weight: .semibold))
+                }
+                .foregroundStyle(.primary.opacity(0.76))
+            }
+        }
+        .opacity(on ? 1 : 0.42)
+        .scaleEffect(on ? 1 : 0.985)
+        .shadow(color: .black.opacity(on ? 0.25 : 0), radius: 10)
+        .frame(width: rect.width - 8, height: rect.height - 8)
+        .offset(x: rect.minX + 4, y: rect.minY + 4)
     }
 }
 
@@ -127,11 +168,16 @@ final class SplitHandleController {
 private final class SplitHandleView: NSView {
     var axis: SplitAxis = .horizontal { didSet { needsLayout = true; window?.invalidateCursorRects(for: self) } }
     var accent: StageColor = StageColor.palette[0] { didSet { if oldValue != accent { updateAppearance() } } }
-    private let pill = CALayer(); private(set) var dragging = false; private var hovering = false
+    private let pill = CALayer(), dots: [CALayer] = (0..<3).map { _ in CALayer() }; private(set) var dragging = false; private var hovering = false
     var onDrag: (CGPoint) -> Void = { _ in }, onDragEnded: () -> Void = {}, onDoubleClick: () -> Void = {}, onExit: () -> Void = {}
 
     override init(frame: NSRect) {
         super.init(frame: frame); wantsLayer = true; pill.shadowOffset = .zero; pill.actions = ["bounds": SpringAction.pop, "backgroundColor": NSNull(), "position": NSNull()]
+        for dot in dots {
+            dot.bounds = CGRect(x: 0, y: 0, width: 2.5, height: 2.5); dot.cornerRadius = 1.25; dot.opacity = 0
+            dot.actions = ["opacity": NSNull(), "position": NSNull(), "backgroundColor": NSNull()]
+            pill.addSublayer(dot)
+        }
         updateAppearance(); layer?.addSublayer(pill)
     }
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
@@ -144,6 +190,9 @@ private final class SplitHandleView: NSView {
             pill.backgroundColor = isDark ? NSColor.white.withAlphaComponent(hc ? 1.0 : (hovering ? 0.96 : 0.90)).cgColor : NSColor(white: 0.16, alpha: hc ? 0.96 : (hovering ? 0.92 : 0.82)).cgColor
             pill.borderColor = isDark ? (hc ? NSColor.black.withAlphaComponent(0.4).cgColor : nil) : NSColor.white.withAlphaComponent(hc ? 0.85 : 0.55).cgColor; pill.borderWidth = isDark ? (hc ? 0.5 : 0) : 0.5
         }
+        let dotColor = (dragging || !isDark ? NSColor.white : NSColor.black).withAlphaComponent(dragging ? 0.9 : 0.55).cgColor
+        let showDots: Float = (hovering || dragging) ? 1 : 0
+        for dot in dots { dot.backgroundColor = dotColor; dot.opacity = showDots }
         pill.shadowColor = dragging ? accent.cgColor : NSColor.black.cgColor; pill.shadowOpacity = dragging ? 0.55 : (isDark ? 0.35 : 0.22); pill.shadowRadius = dragging ? 6 : 4
     }
 
@@ -154,7 +203,13 @@ private final class SplitHandleView: NSView {
     override func layout() { super.layout(); syncPill(disableActions: true) }
     private func syncPill(disableActions: Bool) {
         CATransaction.begin(); CATransaction.setDisableActions(disableActions); let target = pillBounds
-        pill.bounds = target; pill.cornerRadius = min(target.width, target.height) / 2; pill.position = CGPoint(x: bounds.midX, y: bounds.midY); CATransaction.commit()
+        pill.bounds = target; pill.cornerRadius = min(target.width, target.height) / 2; pill.position = CGPoint(x: bounds.midX, y: bounds.midY)
+        let cx = target.width / 2, cy = target.height / 2, step: CGFloat = 6
+        for (i, dot) in dots.enumerated() {
+            let offset = CGFloat(i - 1) * step
+            dot.position = axis == .horizontal ? CGPoint(x: cx, y: cy + offset) : CGPoint(x: cx + offset, y: cy)
+        }
+        CATransaction.commit()
     }
     override func updateTrackingAreas() { super.updateTrackingAreas(); installTrackingArea(self, cursorUpdate: true) }
     override func resetCursorRects() { addCursorRect(bounds, cursor: axis == .horizontal ? .resizeLeftRight : .resizeUpDown) }

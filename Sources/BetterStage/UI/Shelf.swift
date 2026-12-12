@@ -57,6 +57,13 @@ struct ShelfView: View {
             }.frame(width: layout.rowWidth, alignment: .leading)
             if layout.isPaged { pageButton(1) }
         }.padding(ShelfLayout.padding).stageSurface(.floatingDock(cornerRadius: 22, tint: shelf.mode == .drop ? .accentColor.opacity(0.22) : nil))
+            .overlay {
+                if shelf.mode == .drop {
+                    RoundedRectangle(cornerRadius: 22, style: .continuous)
+                        .strokeBorder(Color.accentColor.opacity(0.45), lineWidth: 1)
+                        .allowsHitTesting(false)
+                }
+            }
             .scaleEffect(shown || reduceMotion ? 1 : 0.96, anchor: .top).offset(y: shown || reduceMotion ? 0 : -12).opacity(shown ? 1 : 0)
             .animation(Motion.animation(Motion.drop), value: shown).animation(Motion.animation(Motion.hover), value: shelf.mode).onHover { shelf.onHover($0) }
             .onChange(of: model.activeID, initial: true) { _, id in if let index = model.cards.firstIndex(where: { $0.id == id }) { shelf.page = index / shelf.layout.capacity } }
@@ -64,9 +71,31 @@ struct ShelfView: View {
     }
     private func pageButton(_ step: Int) -> some View {
         let title = step < 0 ? tr("Previous page", "上一页") : tr("Next page", "下一页")
-        return Button { shelf.turnPage(by: step) } label: {
-            Image(systemName: step < 0 ? "chevron.left" : "chevron.right").frame(width: ShelfLayout.arrowWidth, height: shelf.layout.cardHeight).contentShape(Rectangle())
-        }.buttonStyle(.plain).accessibilityLabel(title).help(title).disabled(step < 0 ? shelf.page == 0 : (shelf.page + 1) * shelf.layout.capacity >= model.cards.count)
+        let disabled = step < 0 ? shelf.page == 0 : (shelf.page + 1) * shelf.layout.capacity >= model.cards.count
+        return ShelfPageButton(step: step, title: title, height: shelf.layout.cardHeight, disabled: disabled) {
+            shelf.turnPage(by: step)
+        }
+    }
+}
+
+private struct ShelfPageButton: View {
+    let step: Int, title: String, height: CGFloat, disabled: Bool, action: () -> Void
+    @State private var hovering = false
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: step < 0 ? "chevron.left" : "chevron.right")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(disabled ? .tertiary : hovering ? .primary : .secondary)
+                .frame(width: ShelfLayout.arrowWidth, height: height)
+                .background(hovering && !disabled ? Color.primary.opacity(0.08) : .clear, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .animation(Motion.animation(Motion.hover), value: hovering)
+        .accessibilityLabel(title)
+        .help(title)
+        .disabled(disabled)
     }
 }
 
@@ -75,20 +104,49 @@ private struct ShelfCard: View {
     @Environment(\.colorScheme) private var colorScheme; @State private var hovering = false; @State private var bounce = 0
     private var isActive: Bool { card.id == model.activeID }; private var isHot: Bool { shelf.hot == card.id }; private var lifted: Bool { isHot || hovering }
     var body: some View {
+        let isDark = colorScheme == .dark
         let shape = RoundedRectangle(cornerRadius: 13, style: .continuous), innerWidth = max(0, layout.cardWidth - 2 * ShelfLayout.cardPadding)
+        let isDropSource = shelf.mode == .drop && isActive
         VStack(alignment: .leading, spacing: ShelfLayout.labelSpacing) {
-            WorkspaceIcons(card: card, model: model, width: innerWidth, height: layout.iconHeight)
-            HStack(spacing: 5) {
-                if let shortcut = model.hotkeys[card.id] { KeyCap(text: shortcut, size: 10) }
-                Text(card.label).font(.system(size: 11.5, weight: isActive ? .semibold : .medium)).foregroundStyle(Color.primary.opacity(card.isNamed || isActive ? 0.96 : 0.92)).lineLimit(1)
-                Spacer(minLength: 0); Image(systemName: card.layout.symbolName).font(.system(size: 9.5, weight: .semibold)).foregroundStyle(.secondary)
+            WorkspaceMiniMap(card: card, model: model, width: innerWidth, height: layout.iconHeight, compact: true)
+                .overlay(alignment: .topLeading) {
+                    if let shortcut = model.hotkeys[card.id] {
+                        KeyCap(text: shortcut, size: 8.5).padding(3)
+                    }
+                }
+                .overlay {
+                    if isHot {
+                        HStack(spacing: 4) {
+                            Image(systemName: "arrow.down.to.line").font(.system(size: 9.5, weight: .bold))
+                            Text(tr("Move here", "移至此处")).font(.system(size: 10, weight: .semibold))
+                        }
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 8).padding(.vertical, 3.5)
+                        .background(card.color.color.gradient, in: Capsule())
+                        .shadow(color: .black.opacity(0.28), radius: 4, y: 1.5)
+                        .transition(.scale(scale: 0.9).combined(with: .opacity))
+                    }
+                }
+            HStack(spacing: 4.5) {
+                Circle().fill(card.color.color).frame(width: 5.5, height: 5.5)
+                Text(card.label).font(.system(size: 11.5, weight: isActive ? .semibold : .medium)).foregroundStyle(Color.primary.opacity(card.isNamed || isActive ? 0.96 : 0.90)).lineLimit(1)
+                Spacer(minLength: 2)
+                if !card.isEmpty {
+                    Text("\(card.windowCount)")
+                        .font(.system(size: 9.5, weight: .semibold, design: .rounded)).monospacedDigit()
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 5).padding(.vertical, 1)
+                        .background(.primary.opacity(isDark ? 0.10 : 0.06), in: Capsule())
+                }
             }.frame(width: innerWidth, height: ShelfLayout.labelHeight)
         }.padding(ShelfLayout.cardPadding).frame(width: layout.cardWidth, height: layout.cardHeight)
-            .background { shape.fill(.primary.opacity(isHot ? 0.15 : isActive ? 0.10 : hovering ? 0.08 : 0.045)); if isActive || isHot { shape.fill(card.color.color.opacity(isHot ? 0.22 : 0.14)) } }
-            .overlay { shape.strokeBorder(isHot ? (colorScheme == .dark ? Color.white : Color.accentColor) : isActive ? card.color.color : .primary.opacity(0.12), lineWidth: isHot ? 2 : isActive ? 1.5 : 0.75) }
-            .shadow(color: isActive || isHot ? card.color.color.opacity(0.35) : .clear, radius: 8).scaleEffect(lifted ? 1.05 : 1, anchor: .center).offset(y: lifted ? -3 : 0)
+            .background { shape.fill(.primary.opacity(isHot ? 0.15 : isActive ? 0.10 : hovering ? 0.08 : 0.045)); if isActive || isHot { shape.fill(card.color.color.opacity(isHot ? 0.24 : 0.14)) } }
+            .overlay { shape.strokeBorder(isHot ? (isDark ? Color.white : Color.accentColor) : isActive ? card.color.color : .primary.opacity(hovering ? 0.20 : 0.12), lineWidth: isHot ? 2 : isActive ? 1.5 : 0.75) }
+            .shadow(color: isHot ? card.color.color.opacity(0.45) : isActive ? card.color.color.opacity(0.28) : .clear, radius: isHot ? 10 : 8)
+            .opacity(isDropSource ? 0.55 : 1)
+            .scaleEffect(lifted && !isDropSource ? 1.05 : 1, anchor: .center).offset(y: lifted && !isDropSource ? -3 : 0)
             .keyframeAnimator(initialValue: 1.0, trigger: bounce) { c, s in c.scaleEffect(s) } keyframes: { _ in SpringKeyframe(1.12, duration: 0.18); SpringKeyframe(1.0, duration: 0.32) }
-            .animation(Motion.animation(Motion.hover), value: lifted).animation(Motion.animation(Motion.select), value: isActive)
+            .animation(Motion.animation(Motion.hover), value: lifted).animation(Motion.animation(Motion.select), value: isActive).animation(Motion.animation(Motion.hover), value: isHot)
             .contentShape(Rectangle()).onHover { hovering = $0 }.onTapGesture { shelf.onSelect(card.id) }
             .contextMenu { Button(tr("Move Current Window Here", "将当前窗口移到这里")) { shelf.onMoveFocusedWindow(card.id) } }
             .onChange(of: shelf.bump?.token) { _, _ in if shelf.bump?.id == card.id { bounce += 1 } }

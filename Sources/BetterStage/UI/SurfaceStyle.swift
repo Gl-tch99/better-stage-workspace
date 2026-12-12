@@ -70,14 +70,23 @@ struct ClassicBackdropView: NSViewRepresentable {
 }
 
 struct StageBackdropView: View {
+    var accent: Color? = nil
     @Environment(StageAppearance.self) private var appearance; @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceTransparency) private var envReduceTransparency
     var body: some View {
         let isDark = colorScheme == .dark
         ZStack {
-            if appearance.reduceTransparency || envReduceTransparency { isDark ? Color(red: 0.06, green: 0.07, blue: 0.10) : Color(white: 0.86) } else {
+            if appearance.reduceTransparency || envReduceTransparency {
+                isDark ? Color(red: 0.06, green: 0.07, blue: 0.10) : Color(white: 0.90)
+                if let accent {
+                    RadialGradient(colors: [accent.opacity(isDark ? 0.12 : 0.08), .clear], center: UnitPoint(x: 0.5, y: 0.45), startRadius: 40, endRadius: 900)
+                }
+            } else {
                 ClassicBackdropView(material: .fullScreenUI, appearance: NSAppearance(named: isDark ? .darkAqua : .aqua))
-                RadialGradient(colors: isDark ? [.black.opacity(0.42), .black.opacity(0.82)] : [Color(white: 0.88).opacity(0.58), Color(white: 0.78).opacity(0.76)], center: UnitPoint(x: 0.5, y: 0.42), startRadius: 40, endRadius: 1100)
+                RadialGradient(colors: isDark ? [.black.opacity(0.38), .black.opacity(0.80)] : [Color(white: 0.94).opacity(0.62), Color(white: 0.85).opacity(0.78)], center: UnitPoint(x: 0.5, y: 0.42), startRadius: 40, endRadius: 1100)
+                if let accent {
+                    RadialGradient(colors: [accent.opacity(isDark ? 0.14 : 0.09), .clear], center: UnitPoint(x: 0.5, y: 0.44), startRadius: 60, endRadius: 960)
+                }
             }
         }.ignoresSafeArea()
     }
