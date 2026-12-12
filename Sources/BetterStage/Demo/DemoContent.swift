@@ -32,7 +32,7 @@ final class DemoContent {
         let switching = (1...7).map { #""alt+\#($0)": "workspace \#($0)""# }.joined(separator: ", ")
         let json = """
         { "workspaces": [{"name":"Code"},{"name":"Design","layout":"free"},{"name":"Research","layout":"deck"},{"name":"Chat"},{},{},{}],
-          "gaps": {"outer":12,"inner":8}, "shelf": {"pinned": \(args.contains("--pinned"))}, "fanDeckOnHold": true, "hotkeys": {\(switching)} }
+          "gaps": {"outer":12,"inner":8}, "shelf": {"pinned": \(args.contains("--pinned")), "style": "\(args.contains("--compact-shelf") ? "compact" : "cards")"}, "fanDeckOnHold": true, "hotkeys": {\(switching)} }
         """
         var settings = (try? JSONDecoder().decode(StoredSettings.self, from: Data(json.utf8))) ?? StoredSettings()
         if let s = arg("--style") { settings.style = s }; if let t = arg("--theme") { settings.theme = t }; return settings

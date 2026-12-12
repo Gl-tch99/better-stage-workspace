@@ -130,7 +130,7 @@ private struct StageSurfaceModifier: ViewModifier {
             let border = (isDark ? Color.white : .black).opacity(increaseContrast ? (isDark ? 0.30 : 0.24) : (isDark ? 0.18 : 0.14))
             content.background {
                 let b = ClassicBackdropView(material: .popover, cornerRadius: cornerRadius, appearance: appearance.nsAppearance)
-                if cornerRadius > 0 { b } else { b.clipShape(shape) }; shape.fill(bg); if let tint { shape.fill(tint.opacity(isDark ? 0.18 : 0.14)) }
+                b.clipShape(shape); shape.fill(bg); if let tint { shape.fill(tint.opacity(isDark ? 0.18 : 0.14)) }
             }.overlay { shape.strokeBorder(border, lineWidth: increaseContrast ? 1.25 : 1) }
                 .overlay { shape.inset(by: 1).strokeBorder(Color.white.opacity(isDark ? 0.08 : 0.55), lineWidth: 0.75) }
                 .shadow(color: .black.opacity(isDark ? 0.40 : 0.18), radius: 10, y: 3)

@@ -37,9 +37,9 @@ public struct StoredSettings: Codable, Sendable {
         public init(from decoder: Decoder) throws { self.init(); let c = try decoder.container(keyedBy: SettingKey.self); outer = c.lenient("outer"); inner = c.lenient("inner") }
     }
     public struct Shelf: Codable, Sendable {
-        public var pinned: Bool?, height: Double?
+        public var pinned: Bool?, height: Double?, style: String?
         public init() {}
-        public init(from decoder: Decoder) throws { self.init(); let c = try decoder.container(keyedBy: SettingKey.self); pinned = c.lenient("pinned"); height = c.lenient("height") }
+        public init(from decoder: Decoder) throws { self.init(); let c = try decoder.container(keyedBy: SettingKey.self); pinned = c.lenient("pinned"); height = c.lenient("height"); style = c.lenient("style") }
     }
     public struct Container: Codable, Sendable {
         public var style: String?, opacity: Double?, blur: Double?
@@ -189,6 +189,7 @@ public enum ConfigLoader {
         let clamp = { (v: Double?, r: ClosedRange<Double>, d: Double) in (v.flatMap { $0.isFinite ? $0.clamped(to: r) : nil }) ?? d }
         var stage = StageSettings(); if let p = file.shelf?.pinned { stage.shelfPinned = p }
         stage.shelfHeight = clamp(file.shelf?.height, shelfHeightRange, stage.shelfHeight)
+        if let st = parse(file.shelf?.style, ShelfStyle.init(rawValue:), { t("Shelf style \"\($0)\" is invalid; expected cards or compact. Using cards", "预览架样式“\($0)”无效，可选 cards、compact，已使用卡片样式") }) { stage.shelfStyle = st }
         if let k = parse(file.overviewKey, OverviewKey.init(rawValue:), { t("Overview key \"\($0)\" is invalid; expected option or off", "总览键“\($0)”无效，可选 option、off") }) { stage.overviewKey = k }
         if let f = file.fanDeckOnHold { stage.fanDeckOnHold = f }
         stage.holdDelay = clamp(file.holdDelay, holdDelayRange, stage.holdDelay); stage.gap = clamp(file.gaps?.outer, gapRange, stage.gap)

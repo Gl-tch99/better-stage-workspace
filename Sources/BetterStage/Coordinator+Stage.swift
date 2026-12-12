@@ -51,6 +51,7 @@ extension Coordinator {
             select: { [weak self] in self?.select($0) }, setLayout: { [weak self] in self?.perform(.setLayout($0)) },
             setDim: { [weak self] on in self?.updateSettings { $0.dimInactiveWindows = on } },
             setShelfPinned: { [weak self] on in self?.updateSettings { $0.shelf[orNew: .init()].pinned = on } },
+            setShelfStyle: { [weak self] style in self?.updateSettings { $0.shelf[orNew: .init()].style = style.rawValue } },
             moveFocusedWindow: { [weak self] in self?.perform(.moveWindow($0)) },
             openOverview: { [weak self] in self?.openOverview() },
             fanDeck: { [weak self] in self?.openFan() },
@@ -116,7 +117,9 @@ extension Coordinator {
         }
         stage.model.update(cards: cards, activeID: state.activeWorkspace[main], previousID: state.previousWorkspace[main],
                            hotkeys: cachedHotkeys, animation: animated ? Motion.select : nil)
-        if buildSlots, let band = state.shelfFrame(for: main) { stage.shelf.layout(band: band, count: cards.count, pinned: state.stage.shelfPinned) }
+        if buildSlots, let band = state.shelfFrame(for: main) {
+            stage.shelf.layout(band: band, cards: cards, pinned: state.stage.shelfPinned, style: state.stage.shelfStyle, activeID: state.activeWorkspace[main])
+        }
         stage.stageCardsDirty = !buildSlots; return cards
     }
 
@@ -145,6 +148,7 @@ extension Coordinator {
         if panel.currentLayout != layout { panel.currentLayout = layout }
         if panel.dimEnabled != config.dim.enabled { panel.dimEnabled = config.dim.enabled }
         if panel.shelfPinned != state.stage.shelfPinned { panel.shelfPinned = state.stage.shelfPinned }
+        if panel.shelfStyle != state.stage.shelfStyle { panel.shelfStyle = state.stage.shelfStyle }
         if panel.fanOnHold != state.stage.fanDeckOnHold { panel.fanOnHold = state.stage.fanDeckOnHold }
         if panel.warningCount != warnings.count { panel.warningCount = warnings.count }
         let canFan = active.map { state.deck(of: $0).count > 1 } ?? false; if panel.canFan != canFan { panel.canFan = canFan }

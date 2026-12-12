@@ -72,6 +72,21 @@ struct StoredSettingsTests {
         #expect(config.appRules["com.apple.Safari"] == AppRoute(workspace: WorkspaceID(2), follow: true))
         #expect(config.floatRules == [FloatRule(bundleID: "com.tinyspeck.slackmacgap", titleContains: "Huddle")])
     }
+
+    @Test func shelfStylePersistsCompactAndWarnsOnInvalidValue() throws {
+        var settings = StoredSettings()
+        settings.shelf[orNew: .init()].style = "compact"
+        let decoded = try JSONDecoder().decode(StoredSettings.self, from: JSONEncoder().encode(settings))
+        let result = resolve(decoded)
+        #expect(result.warnings.isEmpty)
+        #expect(result.config.stage.shelfStyle == .compact)
+
+        var invalid = StoredSettings()
+        invalid.shelf[orNew: .init()].style = "strip"
+        let badResult = resolve(invalid)
+        #expect(badResult.warnings.count == 1)
+        #expect(badResult.config.stage.shelfStyle == .cards)
+    }
 }
 
 @Suite("Settings across versions")

@@ -124,6 +124,15 @@ struct GeometryTests {
                 == glassArea.insetBy(dx: 12, dy: 12))
     }
 
+    @Test func aPinnedCompactShelfReservesSlimTopBand() {
+        let settings = StageSettings(gap: 12, shelfPinned: true, shelfHeight: 120, shelfStyle: .compact)
+        let expectedShelf = CGRect(x: 12, y: 34, width: 1576, height: StageGeometry.compactShelfHeight + 2)
+        #expect(StageGeometry.shelfFrame(visibleFrame: visible, settings: settings) == expectedShelf)
+        #expect(expectedShelf.maxY == 74)
+        let glass = StageGeometry.workspaceGlassFrame(visibleFrame: visible, settings: settings)
+        #expect(glass == CGRect(x: 2, y: 76, width: 1596, height: 878))
+    }
+
     @Test(arguments: [false, true])
     func fillingTheVisibleFrameFillsTheAvailableArea(pinned: Bool) {
         let settings = StageSettings(shelfPinned: pinned)

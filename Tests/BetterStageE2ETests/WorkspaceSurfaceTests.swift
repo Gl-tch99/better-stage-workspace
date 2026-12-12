@@ -555,4 +555,67 @@ struct WorkspaceSurfaceTests {
         #expect(coord.state.focusedWindow == nil)
         #expect(coord.stage.workspaceSurface.taskbarView.currentContent?.focusedPID == nil)
     }
+
+    @Test func compactShelfHasSlimHeightHitTestsAndPagesAcrossWorkspaces() throws {
+        let stage = StageModel()
+        stage.cards = (1...24).map { index in
+            WorkspaceCard(id: WorkspaceID(index), index: index, label: "Workspace \(index)", isNamed: true,
+                          color: .default(forIndex: index), layout: .bsp, slots: [], windowCount: index % 3)
+        }
+        let controller = ShelfController(model: stage)
+        defer { controller.close() }
+        let band = CGRect(x: 80, y: 34, width: 720, height: StageGeometry.compactShelfHeight + 2)
+        controller.layout(band: band, cards: stage.cards, pinned: false, style: .compact, activeID: stage.cards[0].id)
+        controller.shelf.visible = true
+        controller.shelf.mode = .drop
+        let layout = controller.shelf.layout
+        #expect(layout.style == .compact)
+        #expect(layout.glassSize.height == ShelfLayout.compactDockHeight)
+        #expect(layout.glassSize.width <= band.width)
+        #expect(layout.isPaged)
+
+        let first = try #require(controller.thumbFrame(of: stage.cards[0].id, in: stage.cards))
+        #expect(first.height == ShelfLayout.compactPillHeight)
+        #expect(controller.workspace(at: CGPoint(x: first.midX, y: first.midY), in: stage.cards) == stage.cards[0].id)
+
+        let nextArrow = CGPoint(
+            x: controller.frame.maxX - ShelfLayout.margin - ShelfLayout.compactPaddingX - ShelfLayout.compactArrowWidth / 2,
+            y: first.midY
+        )
+        #expect(controller.workspace(at: nextArrow, in: stage.cards) == nil)
+        #expect(controller.shelf.page == 1)
+        let secondPageFirstID = stage.cards[layout.pageRange(for: 1).lowerBound].id
+        let secondPageFrame = try #require(controller.thumbFrame(of: secondPageFirstID, in: stage.cards))
+        #expect(controller.workspace(at: CGPoint(x: secondPageFrame.midX, y: secondPageFrame.midY), in: stage.cards) == secondPageFirstID)
+    }
+
+    @Test func coordinatorSwitchesBetweenCardsAndCompactShelfStyles() throws {
+        _ = NSApplication.shared
+        let prev = SettingsStore.demo
+        let prevLang = L10n.language
+        defer {
+            SettingsStore.demo = prev
+            L10n.language = prevLang
+        }
+
+        let coord = Coordinator(demo: true)
+        coord.setUpStage()
+        coord.rebuildHotkeyCache()
+        coord.updateSettings { $0.shelf[orNew: .init()].pinned = true }
+        defer { coord.tearDownStage() }
+
+        #expect(coord.stage.shelf.shelf.style == .cards)
+        #expect(coord.stage.shelf.shelf.layout.glassSize.height > ShelfLayout.compactDockHeight)
+
+        coord.updateSettings { $0.shelf[orNew: .init()].style = ShelfStyle.compact.rawValue }
+        #expect(coord.state.stage.shelfStyle == .compact)
+        #expect(coord.stage.shelf.shelf.style == .compact)
+        #expect(coord.stage.shelf.shelf.layout.glassSize.height == ShelfLayout.compactDockHeight)
+        #expect(coord.stage.menuBar.panel.shelfStyle == .compact)
+
+        coord.updateSettings { $0.shelf[orNew: .init()].pinned = false }
+        coord.stage.shelf.show(.browse)
+        #expect(coord.stage.shelf.isVisible == true)
+        #expect(coord.stage.shelf.shelf.style == .compact)
+    }
 }
