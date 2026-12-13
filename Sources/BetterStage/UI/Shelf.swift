@@ -375,10 +375,10 @@ private struct ShelfCard: View {
         let shape = RoundedRectangle(cornerRadius: 13, style: .continuous), innerWidth = max(0, layout.cardWidth - 2 * ShelfLayout.cardPadding)
         let isDropSource = shelf.mode == .drop && isActive
         VStack(alignment: .leading, spacing: ShelfLayout.labelSpacing) {
-            WorkspaceMiniMap(card: card, model: model, width: innerWidth, height: layout.iconHeight, compact: true)
+            WorkspaceIcons(card: card, model: model, width: innerWidth, height: layout.iconHeight)
                 .overlay(alignment: .topLeading) {
                     if let shortcut = model.hotkeys[card.id] {
-                        KeyCap(text: shortcut, size: 8.5).padding(3)
+                        KeyCap(text: shortcut, size: 8.5).padding(2)
                     }
                 }
                 .overlay {

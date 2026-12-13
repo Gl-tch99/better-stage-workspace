@@ -154,10 +154,17 @@ private struct StageSurfaceModifier: ViewModifier {
             content.glassEffect(selected ? .regular.tint(accent.opacity(0.19)) : .regular, in: .rect(cornerRadius: r)).overlay { edge }
                 .shadow(color: selected ? accent.opacity(isDark ? 0.45 : 0.28) : .black.opacity(isDark ? 0.36 : 0.13), radius: selected ? 23 : 13, y: shadowY)
         } else {
-            let fill = reduceTransparency ? (isDark ? Color(white: selected ? 0.20 : 0.15) : Color.white.opacity(selected ? 0.98 : 0.92))
-                : (isDark ? Color(white: 0.16).opacity(selected ? 0.91 : 0.76) : Color.white.opacity(selected ? 0.95 : 0.85))
+            let fill: Color = if reduceTransparency {
+                isDark ? Color(white: selected ? 0.20 : 0.15) : Color.white.opacity(selected ? 0.98 : 0.92)
+            } else if isFan {
+                isDark ? Color(white: 0.16).opacity(selected ? 0.91 : 0.76) : Color.white.opacity(selected ? 0.95 : 0.85)
+            } else {
+                isDark
+                    ? Color(white: 0.14).opacity(selected ? (increaseContrast ? 0.78 : 0.60) : (increaseContrast ? 0.66 : 0.46))
+                    : Color.white.opacity(selected ? (increaseContrast ? 0.90 : 0.74) : (increaseContrast ? 0.80 : 0.60))
+            }
             content.background { shape.fill(fill); if selected { shape.fill(selGrad) } }
-                .overlay { if !reduceTransparency && isFan && !selected { shape.inset(by: 0.75).strokeBorder(Color.white.opacity(isDark ? 0.08 : 0.55), lineWidth: 0.75) } }
+                .overlay { if !reduceTransparency && !selected { shape.inset(by: 0.75).strokeBorder(Color.white.opacity(isDark ? 0.10 : 0.55), lineWidth: 0.75) } }
                 .overlay { edge }
                 .shadow(color: selected ? accent.opacity(isDark ? 0.45 : 0.28) : .black.opacity(isDark ? 0.45 : 0.16), radius: selected ? (reduceTransparency ? 23 : 25) : (reduceTransparency ? 13 : 14), y: reduceTransparency ? shadowY : classicY)
         }

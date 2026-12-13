@@ -1,5 +1,6 @@
 import AppKit
 import Combine
+import SwiftUI
 import Testing
 @testable import BetterStage
 import WorkspaceCore
@@ -617,5 +618,121 @@ struct WorkspaceSurfaceTests {
         coord.stage.shelf.show(.browse)
         #expect(coord.stage.shelf.isVisible == true)
         #expect(coord.stage.shelf.shelf.style == .compact)
+    }
+
+    private static func makeSolidIcon(color: NSColor, size: Int) -> CGImage {
+        let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: size, pixelsHigh: size,
+            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
+        )!
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+        color.setFill()
+        NSRect(x: 0, y: 0, width: size, height: size).fill()
+        NSGraphicsContext.restoreGraphicsState()
+        return rep.cgImage!
+    }
+
+    @Test(arguments: [false, true])
+    func workspaceIconsRenderWithoutInnerBackground(isDark: Bool) throws {
+        let model = StageModel()
+        let icon = Self.makeSolidIcon(color: .white, size: 32)
+        model.icon = { _ in icon }
+        let card = WorkspaceCard(
+            id: WorkspaceID(1), index: 1, label: "Code", isNamed: true,
+            color: .default(forIndex: 1), layout: .bsp,
+            slots: [SlotModel(id: WindowID(1), rect: CGRect(x: 0, y: 0, width: 1, height: 1), pid: 101)],
+            windowCount: 1
+        )
+        let backdrop = Color(red: 0.08, green: 0.35, blue: 0.82)
+        func sampleBackdropPixel(withIcons: Bool) throws -> NSColor {
+            let content = withIcons
+                ? AnyView(WorkspaceIcons(card: card, model: model, width: 180, height: 96).background(backdrop))
+                : AnyView(backdrop.frame(width: 180, height: 96))
+            let renderer = ImageRenderer(content: content.environment(\.colorScheme, isDark ? .dark : .light))
+            renderer.scale = 1
+            let bitmap = NSBitmapImageRep(cgImage: try #require(renderer.cgImage))
+            return try #require(bitmap.colorAt(x: 24, y: 48)?.usingColorSpace(.sRGB))
+        }
+        let color = try sampleBackdropPixel(withIcons: true)
+        let expected = try sampleBackdropPixel(withIcons: false)
+        #expect(abs(color.redComponent - expected.redComponent) < 0.01)
+        #expect(abs(color.greenComponent - expected.greenComponent) < 0.01)
+        #expect(abs(color.blueComponent - expected.blueComponent) < 0.01)
+    }
+
+    @Test(arguments: [false, true])
+    func keyCapUsesTranslucentGlassAndRespectsReduceTransparency(isDark: Bool) throws {
+        let backdrop = Color(red: 0.08, green: 0.35, blue: 0.82)
+
+        func renderEdgePixel(reduceTransparency: Bool) throws -> NSColor {
+            let appearance = StageAppearance()
+            appearance.theme = isDark ? .dark : .light
+            appearance.effectiveIsDark = isDark
+            appearance.reduceTransparency = reduceTransparency
+            let view = KeyCap(text: "⌥1", size: 16)
+                .background(backdrop)
+                .environment(appearance)
+                .environment(\.colorScheme, isDark ? .dark : .light)
+            let renderer = ImageRenderer(content: view)
+            renderer.scale = 1
+            let bitmap = NSBitmapImageRep(cgImage: try #require(renderer.cgImage))
+            return try #require(bitmap.colorAt(x: 3, y: bitmap.pixelsHigh / 2)?.usingColorSpace(.sRGB))
+        }
+
+        let glassColor = try renderEdgePixel(reduceTransparency: false)
+        #expect(glassColor.blueComponent - glassColor.redComponent > 0.15)
+
+        let opaqueColor = try renderEdgePixel(reduceTransparency: true)
+        #expect(abs(opaqueColor.blueComponent - opaqueColor.redComponent) < 0.05)
+    }
+
+    @Test func overviewViewRendersAcrossAppearances() throws {
+        let model = StageModel()
+        let icon = Self.makeSolidIcon(color: .systemTeal, size: 32)
+        model.icon = { _ in icon }
+        let ws1 = WorkspaceID(1), ws2 = WorkspaceID(2)
+        model.cards = [
+            WorkspaceCard(
+                id: ws1, index: 1, label: "coding", isNamed: true, color: .default(forIndex: 1), layout: .bsp,
+                slots: [SlotModel(id: WindowID(1), rect: CGRect(x: 0, y: 0, width: 1, height: 1), pid: 101)],
+                windowCount: 1
+            ),
+            WorkspaceCard(
+                id: ws2, index: 2, label: "browse", isNamed: true, color: .default(forIndex: 2), layout: .stack,
+                slots: [
+                    SlotModel(id: WindowID(2), rect: CGRect(x: 0.04, y: 0.04, width: 0.92, height: 0.84), pid: 102, shade: 0.24),
+                    SlotModel(id: WindowID(3), rect: CGRect(x: 0.0, y: 0.16, width: 1.0, height: 0.84), pid: 101, shade: 0.0),
+                ],
+                windowCount: 2
+            ),
+        ]
+        model.activeID = ws1
+        model.hotkeys = [ws1: "⌥1", ws2: "⌥2"]
+
+        let overview = OverviewModel()
+        overview.isOpen = true
+        overview.entered = true
+        overview.selected = ws1
+
+        for style in [InterfaceStyle.classic, .glass] {
+            for isDark in [false, true] {
+                for rt in [false, true] {
+                    let appearance = StageAppearance()
+                    appearance.style = style
+                    appearance.theme = isDark ? .dark : .light
+                    appearance.effectiveIsDark = isDark
+                    appearance.reduceTransparency = rt
+                    let view = OverviewView(model: model, overview: overview)
+                        .environment(appearance)
+                        .environment(\.colorScheme, isDark ? .dark : .light)
+                        .frame(width: 960, height: 600)
+                    let renderer = ImageRenderer(content: view)
+                    renderer.scale = 1
+                    #expect(renderer.cgImage != nil)
+                }
+            }
+        }
     }
 }

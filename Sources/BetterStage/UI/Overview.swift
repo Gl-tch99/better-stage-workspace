@@ -163,16 +163,16 @@ private struct OverviewCard: View {
         let isDark = colorScheme == .dark, pad = max(9, (width * 0.058).rounded()), labelH = (keySize * 2.0).rounded()
         let innerW = max(0, width - pad * 2), mapH = max(28, height - pad * 2 - labelH - 8)
         VStack(alignment: .leading, spacing: 8) {
-            WorkspaceMiniMap(card: card, model: model, width: innerW, height: mapH, compact: false)
+            WorkspaceIcons(card: card, model: model, width: innerW, height: mapH)
                 .overlay(alignment: .topLeading) {
-                    if let s = model.hotkeys[card.id] { KeyCap(text: s, size: max(9, keySize - 1)).padding(5) }
+                    if let s = model.hotkeys[card.id] { KeyCap(text: s, size: max(9, keySize - 1)).padding(2) }
                 }
                 .overlay(alignment: .topTrailing) {
                     if card.id == model.activeID {
                         Image(systemName: "checkmark.circle.fill")
                             .font(.system(size: max(12, keySize * 1.15), weight: .semibold))
                             .foregroundStyle(isDark ? Color.white : card.color.color)
-                            .padding(5)
+                            .padding(2)
                     }
                 }
             HStack(spacing: 6) {

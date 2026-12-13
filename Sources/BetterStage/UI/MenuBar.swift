@@ -377,15 +377,15 @@ private struct PanelCard: View {
 
         Button(action: select) {
             VStack(spacing: 5) {
-                WorkspaceMiniMap(card: card, model: model, width: 102, height: 46, compact: true)
+                WorkspaceIcons(card: card, model: model, width: 102, height: 46)
                     .overlay(alignment: .topTrailing) {
                         if let hotkey = model.hotkeys[card.id] {
-                            KeyCap(text: hotkey, size: 8.5).padding(3)
+                            KeyCap(text: hotkey, size: 8.5).padding(2)
                         } else {
                             Image(systemName: card.layout.symbolName)
                                 .font(.system(size: 8.5, weight: .semibold))
                                 .foregroundStyle(.secondary)
-                                .padding(4)
+                                .padding(3)
                         }
                     }
 
