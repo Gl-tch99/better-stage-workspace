@@ -39,13 +39,22 @@ final class Coordinator: WindowTrackerDelegate {
     var cachedNotices: [PanelState.Notice] = [], cachedSplits: (workspace: WorkspaceID, splits: [BSPSplit])?, onChange: (() -> Void)?
     var stageHiddenPIDs: Set<pid_t> = []
     var stageHideTime: [pid_t: ContinuousClock.Instant] = [:]
+    var stageUnhideTime: [pid_t: ContinuousClock.Instant] = [:]
     var stageHideBlockedUntil: [pid_t: ContinuousClock.Instant] = [:]
     var deferredUnhideChecks: [pid_t: DispatchWorkItem] = [:]
+    var stageHideVerifyChecks: [pid_t: DispatchWorkItem] = [:]
+    var pendingStageFocus: (window: WindowID, pid: pid_t, since: ContinuousClock.Instant)?
+    var pendingStageFocusWork: DispatchWorkItem?
     var reconcileGeneration: UInt64 = 0
     var unhideGraceDelay: TimeInterval = 0.2
+    var stageHideVerifyDelay: TimeInterval = 0.25
+    var stageFocusRetryDelay: TimeInterval = 0.12
     var onScreenWindowsByPID: () -> [pid_t: [(id: WindowID, frame: CGRect)]] = ScreenWindows.onScreenWindowsByPID
     var hideApp: (pid_t) -> Bool = { NSRunningApplication(processIdentifier: $0)?.hide() ?? false }
     var unhideApp: (pid_t) -> Bool = { NSRunningApplication(processIdentifier: $0)?.unhide() ?? false }
+    var activateApp: (pid_t) -> Void = { _ = NSRunningApplication(processIdentifier: $0)?.activate() }
+    var isAppHidden: (pid_t) -> Bool = { NSRunningApplication(processIdentifier: $0)?.isHidden ?? false }
+    var frontmostPID: () -> pid_t? = { NSWorkspace.shared.frontmostApplication?.processIdentifier }
 
     init(demo: Bool, recovery: RecoveryStore = .standard, placer: WindowPlacer = WindowPlacer()) {
         self.recovery = recovery; self.supervisor = PlacementSupervisor(placer: placer)
@@ -116,9 +125,11 @@ final class Coordinator: WindowTrackerDelegate {
     func startTracking() { guard !trackingStarted else { return }; trackingStarted = true; tracker.delegate = self; tracker.start(); refreshUI(animated: false) }
 
     func restoreAllWindows() {
+        clearPendingStageFocus()
         deferredUnhideChecks.values.forEach { $0.cancel() }; deferredUnhideChecks.removeAll()
+        stageHideVerifyChecks.values.forEach { $0.cancel() }; stageHideVerifyChecks.removeAll()
         let hidden = stageHiddenPIDs
-        stageHiddenPIDs.removeAll(); stageHideTime.removeAll(); stageHideBlockedUntil.removeAll()
+        stageHiddenPIDs.removeAll(); stageHideTime.removeAll(); stageUnhideTime.removeAll(); stageHideBlockedUntil.removeAll()
         for pid in hidden { _ = unhideApp(pid) }
         let dfs = screenFrames
         let requests: [PlacementSupervisor.Request] = state.windows.compactMap { id, w in
@@ -214,13 +225,18 @@ final class Coordinator: WindowTrackerDelegate {
         let dfs = screenFrames, plan = state.placementPlan(excluding: interaction?.window)
         let trackedPlan = plan.filter { tracker.element(for: $0.id) != nil }
 
+        var visiblePIDs: Set<pid_t> = []
         for e in trackedPlan where e.isVisible {
+            visiblePIDs.insert(e.pid)
             stageHideBlockedUntil[e.pid] = nil
             deferredUnhideChecks.removeValue(forKey: e.pid)?.cancel()
+            stageHideVerifyChecks.removeValue(forKey: e.pid)?.cancel()
         }
         if let excluded = interaction?.window, let pid = state.windows[excluded]?.pid {
+            visiblePIDs.insert(pid)
             stageHideBlockedUntil[pid] = nil
             deferredUnhideChecks.removeValue(forKey: pid)?.cancel()
+            stageHideVerifyChecks.removeValue(forKey: pid)?.cancel()
         }
 
         var unmanagedOnScreenPIDs: Set<Int32> = []
@@ -242,58 +258,123 @@ final class Coordinator: WindowTrackerDelegate {
             unmanagedOnScreenPIDs: unmanagedOnScreenPIDs, blockedPIDs: blockedPIDs
         )
 
+        var unhidPIDs: Set<pid_t> = []
         for pid in stageHiddenPIDs.subtracting(targetHiddenPIDs) {
             stageHiddenPIDs.remove(pid)
             stageHideTime[pid] = nil
+            stageUnhideTime[pid] = now
             deferredUnhideChecks.removeValue(forKey: pid)?.cancel()
+            stageHideVerifyChecks.removeValue(forKey: pid)?.cancel()
+            unhidPIDs.insert(pid)
+            _ = unhideApp(pid)
+        }
+        for pid in visiblePIDs where !unhidPIDs.contains(pid) && isAppHidden(pid) {
+            stageUnhideTime[pid] = now
+            unhidPIDs.insert(pid)
             _ = unhideApp(pid)
         }
 
         var requests: [PlacementSupervisor.Request] = []; requests.reserveCapacity(trackedPlan.count)
-        var toStageHideEntries: [pid_t: [WorkspaceState.PlacementEntry]] = [:], pidsToHide: [pid_t] = []
+        var seenHidePIDs: Set<pid_t> = [], pidsToHide: [pid_t] = []
         for e in trackedPlan {
             guard let el = tracker.element(for: e.id) else { continue }
             if e.isVisible {
                 requests.append(.init(id: e.id, pid: e.pid, element: el, target: .shown(e.frame), followup: e.isTiled ? .check : .report))
             } else if targetHiddenPIDs.contains(e.pid) {
                 supervisor.invalidate(e.id)
-                if !stageHiddenPIDs.contains(e.pid) {
-                    if toStageHideEntries[e.pid] == nil { pidsToHide.append(e.pid) }
-                    toStageHideEntries[e.pid, default: []].append(e)
+                if !stageHiddenPIDs.contains(e.pid), seenHidePIDs.insert(e.pid).inserted {
+                    pidsToHide.append(e.pid)
                 }
             } else {
                 requests.append(parkRequest(for: e, element: el, displays: dfs))
             }
         }
-        var focusTarget: WindowPlacer.Focus?
-        if let focus, let w = state.windows[focus], let el = tracker.element(for: focus), let app = tracker.appElement(for: w.pid) { focusTarget = .init(app: app, window: el) }
-        supervisor.apply(requests, focus: focusTarget) { [weak self] in
+        clearPendingStageFocus()
+        let focusPID = focus.flatMap { state.windows[$0]?.pid }
+        if let focus, let focusPID, unhidPIDs.contains(focusPID) || !pidsToHide.isEmpty {
+            pendingStageFocus = (window: focus, pid: focusPID, since: now)
+            if unhidPIDs.contains(focusPID) { activateApp(focusPID) }
+        }
+        let target = focus.flatMap(focusTarget(for:))
+        supervisor.apply(requests, focus: target) { [weak self] in
             guard let self else { completion?(); return }
-            if self.reconcileGeneration == gen && !pidsToHide.isEmpty {
-                self.applyStageHides(pidsToHide, entriesByPID: toStageHideEntries)
+            if self.reconcileGeneration == gen {
+                if !pidsToHide.isEmpty { self.applyStageHides(pidsToHide) }
+                if self.pendingStageFocus != nil { self.schedulePendingStageFocusRetry() }
             }
             completion?()
         }
     }
 
-    private func applyStageHides(_ pids: [pid_t], entriesByPID: [pid_t: [WorkspaceState.PlacementEntry]]) {
-        let now = ContinuousClock.now, dfs = screenFrames
-        var fallbackParks: [PlacementSupervisor.Request] = []
+    private func focusTarget(for id: WindowID) -> WindowPlacer.Focus? {
+        guard let w = state.windows[id], let el = tracker.element(for: id), let app = tracker.appElement(for: w.pid) else { return nil }
+        return .init(app: app, window: el)
+    }
+
+    private func clearPendingStageFocus() {
+        pendingStageFocus = nil
+        pendingStageFocusWork?.cancel()
+        pendingStageFocusWork = nil
+    }
+
+    private func schedulePendingStageFocusRetry() {
+        pendingStageFocusWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.pendingStageFocusWork = nil
+            self.refocusPendingStageTarget(force: false)
+            self.pendingStageFocus = nil
+        }
+        pendingStageFocusWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + stageFocusRetryDelay, execute: work)
+    }
+
+    private func refocusPendingStageTarget(force: Bool) {
+        guard let pending = pendingStageFocus else { return }
+        guard pending.since.duration(to: .now) < .seconds(1.5),
+              state.focusedWindow == pending.window,
+              state.isVisible(pending.window) else {
+            clearPendingStageFocus()
+            return
+        }
+        guard force || frontmostPID() != pending.pid else {
+            clearPendingStageFocus()
+            return
+        }
+        _ = unhideApp(pending.pid)
+        activateApp(pending.pid)
+        if let target = focusTarget(for: pending.window) {
+            supervisor.apply([], focus: target)
+        }
+    }
+
+    private func applyStageHides(_ pids: [pid_t]) {
+        let now = ContinuousClock.now
+        var hidAny = false
         for pid in pids {
             guard !state.windows.values.contains(where: { $0.pid == pid && state.isVisible($0.id) }) else { continue }
+            // On macOS 26+, NSRunningApplication.hide() may return false even when the hide succeeds
+            // and fires didHideApplicationNotification. Keep pid in stageHiddenPIDs and verify
+            // asynchronously instead of dropping it synchronously on a false return value.
             stageHiddenPIDs.insert(pid)
             stageHideTime[pid] = now
-            if !hideApp(pid) {
-                stageHiddenPIDs.remove(pid)
-                stageHideTime[pid] = nil
-                stageHideBlockedUntil[pid] = now + .seconds(5)
-                for e in entriesByPID[pid] ?? [] {
-                    guard let el = tracker.element(for: e.id) else { continue }
-                    fallbackParks.append(parkRequest(for: e, element: el, displays: dfs))
-                }
+            stageUnhideTime[pid] = nil
+            hidAny = true
+            _ = hideApp(pid)
+            stageHideVerifyChecks.removeValue(forKey: pid)?.cancel()
+            let verify = DispatchWorkItem { [weak self] in
+                guard let self else { return }
+                self.stageHideVerifyChecks[pid] = nil
+                guard self.stageHiddenPIDs.contains(pid), !self.isAppHidden(pid) else { return }
+                self.stageHiddenPIDs.remove(pid)
+                self.stageHideTime[pid] = nil
+                self.stageHideBlockedUntil[pid] = .now + .seconds(5)
+                self.reconcileWindows(focus: nil)
             }
+            stageHideVerifyChecks[pid] = verify
+            DispatchQueue.main.asyncAfter(deadline: .now() + stageHideVerifyDelay, execute: verify)
         }
-        if !fallbackParks.isEmpty { supervisor.apply(fallbackParks, focus: nil) }
+        if hidAny { scheduleRecoverySave() }
     }
 
     func placementRequest(for id: WindowID) -> PlacementSupervisor.Request? {
@@ -337,7 +418,7 @@ final class Coordinator: WindowTrackerDelegate {
     func trackerWindowCreated(_ window: TrackedWindow) {
         guard state.windows[window.id] == nil, isOnMainDisplay(window.frame) else { return }
         recordKnownTitle(window.title, for: window.id); let t = state.assignNewWindow(window.descriptor, now: Date())
-        if window.isAppHidden { state.setAppHidden(pid: window.pid, true) }; commit(t)
+        if window.isAppHidden, !stageHiddenPIDs.contains(window.pid) { state.setAppHidden(pid: window.pid, true) }; commit(t)
     }
 
     func trackerWindowDestroyed(_ id: WindowID) { removeAndDrop(id) { state.removeWindow(id, now: Date()) } }
@@ -356,8 +437,9 @@ final class Coordinator: WindowTrackerDelegate {
     func dropIcon(ifUnusedBy pid: pid_t?) {
         if let pid, !state.windows.values.contains(where: { $0.pid == pid }) {
             iconCache[pid] = nil; appNameCache[pid] = nil; supervisor.forget(pid: pid)
-            stageHiddenPIDs.remove(pid); stageHideTime[pid] = nil; stageHideBlockedUntil[pid] = nil
+            stageHiddenPIDs.remove(pid); stageHideTime[pid] = nil; stageUnhideTime[pid] = nil; stageHideBlockedUntil[pid] = nil
             deferredUnhideChecks.removeValue(forKey: pid)?.cancel()
+            stageHideVerifyChecks.removeValue(forKey: pid)?.cancel()
         }
     }
 
@@ -370,11 +452,12 @@ final class Coordinator: WindowTrackerDelegate {
         guard state.windows[id] == nil, let f = tracker.element(for: id)?.frame, isOnMainDisplay(f),
               !ParkingGeometry.looksParked(f, displays: screenFrames), let w = tracker.describe(id), !w.isMinimized else { return false }
         recordKnownTitle(w.title, for: id); state.adoptExistingWindow(w.descriptor, workspaceHint: nil)
-        if w.isAppHidden { state.setAppHidden(pid: w.pid, true) }; return true
+        if w.isAppHidden, !stageHiddenPIDs.contains(w.pid) { state.setAppHidden(pid: w.pid, true) }; return true
     }
 
     func trackerWindowFocused(_ id: WindowID) {
         observedFocus = id; observedDialogPID = nil
+        if pendingStageFocus?.window == id { clearPendingStageFocus() }
         if demo == nil, state.windows[id] != nil, !tracker.observesTitleNotifications(for: id) || cardTitles[id] == nil {
             scheduleTitleRefresh(for: [id], force: false, minInterval: .seconds(2))
         }
@@ -397,11 +480,22 @@ final class Coordinator: WindowTrackerDelegate {
 
     func trackerApplication(_ pid: pid_t, hidden: Bool) {
         if hidden {
-            if stageHiddenPIDs.contains(pid) { return }
+            if stageHiddenPIDs.contains(pid) {
+                stageHideVerifyChecks.removeValue(forKey: pid)?.cancel()
+                if pendingStageFocus?.pid != pid { refocusPendingStageTarget(force: false) }
+                return
+            }
+            if let unhidAt = stageUnhideTime[pid], unhidAt.duration(to: .now) < .seconds(1) {
+                if state.windows.values.contains(where: { $0.pid == pid && state.isVisible($0.id) }) {
+                    _ = unhideApp(pid)
+                }
+                return
+            }
             if let app = tracker.application(for: pid), !app.isHidden { return }
         } else {
             if stageHiddenPIDs.contains(pid) {
                 stageHiddenPIDs.remove(pid)
+                stageHideVerifyChecks.removeValue(forKey: pid)?.cancel()
                 if NSWorkspace.shared.frontmostApplication?.processIdentifier == pid { tracker.reportFrontmostFocus() }
                 deferredUnhideChecks.removeValue(forKey: pid)?.cancel()
                 let work = DispatchWorkItem { [weak self] in
@@ -418,6 +512,8 @@ final class Coordinator: WindowTrackerDelegate {
                 DispatchQueue.main.asyncAfter(deadline: .now() + unhideGraceDelay, execute: work)
                 return
             }
+            stageUnhideTime[pid] = nil
+            if pendingStageFocus?.pid == pid { refocusPendingStageTarget(force: true) }
             guard state.windows.values.contains(where: { $0.pid == pid && $0.isAppHidden }) else { return }
         }
         for (id, w) in state.windows where w.pid == pid { supervisor.invalidate(id) }

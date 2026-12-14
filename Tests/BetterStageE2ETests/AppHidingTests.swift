@@ -29,8 +29,14 @@ struct AppHidingTests {
 
         let hiddenCalls = Box<[pid_t]>([])
         let unhiddenCalls = Box<[pid_t]>([])
-        coord.hideApp = { pid in hiddenCalls.value.append(pid); return true }
-        coord.unhideApp = { pid in unhiddenCalls.value.append(pid); return true }
+        let osHidden = Box<Set<pid_t>>([])
+        coord.stageHideVerifyDelay = 0.05
+        coord.stageFocusRetryDelay = 0.05
+        coord.hideApp = { pid in hiddenCalls.value.append(pid); osHidden.value.insert(pid); return true }
+        coord.unhideApp = { pid in unhiddenCalls.value.append(pid); osHidden.value.remove(pid); return true }
+        coord.activateApp = { _ in }
+        coord.isAppHidden = { pid in osHidden.value.contains(pid) }
+        coord.frontmostPID = { nil }
         coord.onScreenWindowsByPID = { [:] }
 
         let wss = coord.state.workspaces(on: disp.id).sorted { $0.index < $1.index }
@@ -134,26 +140,88 @@ struct AppHidingTests {
         }
     }
 
+    @Test func hideReturningFalseStillTracksStageHiddenOnMacOS26() async throws {
+        let prev = SettingsStore.demo, prevLang = L10n.language
+        defer { SettingsStore.demo = prev; L10n.language = prevLang }
+
+        let env = try makeCoordinator()
+        defer { env.coord.shutdown() }
+        let osHidden = Box<Set<pid_t>>([])
+        env.coord.hideApp = { pid in env.hiddenCalls.value.append(pid); osHidden.value.insert(pid); return false }
+        env.coord.unhideApp = { pid in env.unhiddenCalls.value.append(pid); osHidden.value.remove(pid); return false }
+        env.coord.isAppHidden = { pid in osHidden.value.contains(pid) }
+
+        _ = env.coord.state.switchTo(env.ws1, now: .distantPast)
+        registerWindow(env.coord, id: 4000, pid: 9400)
+        _ = env.coord.state.switchTo(env.ws2, now: .distantPast)
+        await reconcileAndWait(env.coord)
+
+        // macOS 26 fires didHide even though hide() returned false; must NOT mark isAppHidden = true.
+        env.coord.trackerApplication(9400, hidden: true)
+        try await Task.sleep(for: .milliseconds(90))
+        #expect(env.coord.stageHiddenPIDs == [9400])
+        #expect(env.coord.state.windows[WindowID(4000)]?.isAppHidden == false)
+        #expect(env.coord.state.workspace(env.ws1)?.tree.contains(WindowID(4000)) == true)
+
+        // Switching back to ws1 unhides and shows the window cleanly even when unhide() returns false.
+        _ = env.coord.state.switchTo(env.ws1, now: .distantPast)
+        await reconcileAndWait(env.coord)
+        #expect(env.unhiddenCalls.value == [9400])
+        #expect(env.coord.stageHiddenPIDs.isEmpty)
+        #expect(env.coord.state.windows[WindowID(4000)]?.isAppHidden == false)
+        if case .shown = env.coord.supervisor.target(of: WindowID(4000)) {
+            // expected
+        } else {
+            Issue.record("Expected window 4000 to have .shown target after switching back")
+        }
+    }
+
     @Test func refusedHideFallsBackToCornerParking() async throws {
         let prev = SettingsStore.demo, prevLang = L10n.language
         defer { SettingsStore.demo = prev; L10n.language = prevLang }
 
         let env = try makeCoordinator()
         defer { env.coord.shutdown() }
+        // App genuinely refuses to hide: isAppHidden stays false and didHide never arrives.
         env.coord.hideApp = { pid in env.hiddenCalls.value.append(pid); return false }
 
         _ = env.coord.state.switchTo(env.ws1, now: .distantPast)
         registerWindow(env.coord, id: 4001, pid: 9401)
         _ = env.coord.state.switchTo(env.ws2, now: .distantPast)
         await reconcileAndWait(env.coord)
+        try await Task.sleep(for: .milliseconds(120))
 
         #expect(env.hiddenCalls.value == [9401])
         #expect(env.coord.stageHiddenPIDs.isEmpty)
         if case .parked = env.coord.supervisor.target(of: WindowID(4001)) {
             // expected
         } else {
-            Issue.record("Expected window 4001 to fall back to .parked when hideApp returns false")
+            Issue.record("Expected window 4001 to fall back to .parked when app fails to hide")
         }
+    }
+
+    @Test func staleDidHideAfterRapidSwitchBackDoesNotMarkAppHidden() async throws {
+        let prev = SettingsStore.demo, prevLang = L10n.language
+        defer { SettingsStore.demo = prev; L10n.language = prevLang }
+
+        let env = try makeCoordinator()
+        defer { env.coord.shutdown() }
+
+        _ = env.coord.state.switchTo(env.ws1, now: .distantPast)
+        registerWindow(env.coord, id: 4002, pid: 9402)
+        _ = env.coord.state.switchTo(env.ws2, now: .distantPast)
+        await reconcileAndWait(env.coord)
+        #expect(env.coord.stageHiddenPIDs == [9402])
+
+        // Rapidly switch back to ws1 before the previous didHide notification arrives.
+        _ = env.coord.state.switchTo(env.ws1, now: .distantPast)
+        await reconcileAndWait(env.coord)
+        #expect(env.unhiddenCalls.value == [9402])
+
+        // Stale didHide arrives now: must NOT set isAppHidden = true, and re-unhides visible app.
+        env.coord.trackerApplication(9402, hidden: true)
+        #expect(env.coord.state.windows[WindowID(4002)]?.isAppHidden == false)
+        #expect(env.unhiddenCalls.value.count == 2)
     }
 
     @Test func hideEchoDoesNotMarkIsAppHiddenWhileUserHideDoes() async throws {
@@ -217,6 +285,49 @@ struct AppHidingTests {
         try await Task.sleep(for: .milliseconds(120))
         #expect(env.coord.state.activeWorkspace[1] == env.ws1)
         #expect(env.coord.stageHiddenPIDs.isEmpty)
+    }
+
+    @Test func switchingWorkspaceRefocusesTargetAfterUnhideAndOldAppHide() async throws {
+        let prev = SettingsStore.demo, prevLang = L10n.language
+        defer { SettingsStore.demo = prev; L10n.language = prevLang }
+
+        let env = try makeCoordinator()
+        defer { env.coord.shutdown() }
+        let activated = Box<[pid_t]>([])
+        let frontmost = Box<pid_t?>(654) // Simulate Finder stealing focus when old app hides
+        env.coord.activateApp = { pid in activated.value.append(pid) }
+        env.coord.frontmostPID = { frontmost.value }
+
+        _ = env.coord.state.switchTo(env.ws1, now: .distantPast)
+        registerWindow(env.coord, id: 8001, pid: 9801)
+        _ = env.coord.state.switchTo(env.ws2, now: .distantPast)
+        registerWindow(env.coord, id: 8002, pid: 9802)
+        // Switch to ws1 first so 9802 gets stage-hidden.
+        let t1 = env.coord.state.switchTo(env.ws1, now: .distantPast)
+        await withCheckedContinuation { cont in env.coord.reconcileWindows(focus: t1.focusWindow) { cont.resume() } }
+        #expect(env.coord.stageHiddenPIDs == [9802])
+        activated.value.removeAll()
+
+        // Switch to ws2 (focusing 8002 / pid 9802): unhides + activates 9802 and hides 9801.
+        let t2 = env.coord.state.switchTo(env.ws2, now: .distantPast)
+        await withCheckedContinuation { cont in env.coord.reconcileWindows(focus: t2.focusWindow) { cont.resume() } }
+        #expect(activated.value == [9802])
+        #expect(env.coord.pendingStageFocus?.window == WindowID(8002))
+
+        // didUnhide arrives for 9802 -> re-applies focus now that app finished unhiding.
+        env.coord.trackerApplication(9802, hidden: false)
+        #expect(activated.value.count == 2)
+
+        // didHide arrives for 9801 while Finder (654) is frontmost -> re-applies focus to 9802.
+        env.coord.trackerApplication(9801, hidden: true)
+        #expect(activated.value.count == 3)
+
+        // Once focus is confirmed on 8002, pendingStageFocus clears and no further activations happen.
+        frontmost.value = 9802
+        env.coord.trackerWindowFocused(WindowID(8002))
+        #expect(env.coord.pendingStageFocus == nil)
+        try await Task.sleep(for: .milliseconds(90))
+        #expect(activated.value.count == 3)
     }
 
     @Test func restoreAllWindowsUnhidesStageHiddenApps() async throws {

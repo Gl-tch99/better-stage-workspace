@@ -198,7 +198,10 @@ extension Coordinator {
 
     func selectTaskWindow(_ id: WindowID) {
         guard let w = state.windows[id], state.isActive(w.workspace), !w.isFullscreen else { return }
-        if w.isAppHidden { guard tracker.application(for: w.pid)?.unhide() == true else { return }; state.setAppHidden(pid: w.pid, false) }
+        if w.isAppHidden {
+            guard tracker.application(for: w.pid) != nil || NSRunningApplication(processIdentifier: w.pid) != nil else { return }
+            stageUnhideTime[w.pid] = .now; _ = unhideApp(w.pid); state.setAppHidden(pid: w.pid, false)
+        }
         if w.isMinimized { guard tracker.element(for: id)?.setBool(kAXMinimizedAttribute, false) == true else { return }; supervisor.invalidate(id); state.setMinimized(id, false) }
         commit(state.focusWindow(id))
     }
