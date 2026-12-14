@@ -174,4 +174,20 @@ public enum ParkingGeometry {
         let visible = displays.reduce(0.0) { s, d in let i = d.intersection(frame); return i.isNull ? s : s + i.width * i.height }
         return visible <= max(frame.width, frame.height) * 2
     }
+    public static func stageHideablePIDs(
+        plan: [WorkspaceState.PlacementEntry],
+        windows: [WindowID: ManagedWindow],
+        excluding excluded: WindowID? = nil,
+        unmanagedOnScreenPIDs: Set<Int32> = [],
+        blockedPIDs: Set<Int32> = []
+    ) -> Set<Int32> {
+        var hasHidden: Set<Int32> = []
+        var disqualified = unmanagedOnScreenPIDs.union(blockedPIDs)
+        if let excluded, let pid = windows[excluded]?.pid { disqualified.insert(pid) }
+        for w in windows.values where w.isFullscreen { disqualified.insert(w.pid) }
+        for e in plan {
+            if e.isVisible { disqualified.insert(e.pid) } else { hasHidden.insert(e.pid) }
+        }
+        return hasHidden.subtracting(disqualified)
+    }
 }

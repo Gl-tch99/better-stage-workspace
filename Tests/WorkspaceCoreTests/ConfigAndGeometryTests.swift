@@ -196,6 +196,44 @@ struct GeometryTests {
         #expect(ParkingGeometry.looksParked(CGRect(x: 1599, y: 999, width: 800, height: 600), displays: displays))
         #expect(!ParkingGeometry.looksParked(CGRect(x: 100, y: 100, width: 800, height: 600), displays: displays))
     }
+
+    @Test func stageHideablePIDsOnlyHideCompletelyOffStageApps() throws {
+        let cfg = try Fixtures.config(#"{"workspaces":[{"name":"One"},{"name":"Two","layout":"deck"}]}"#)
+        var state = WorkspaceState(config: cfg, displays: [Fixtures.laptop])
+        let ws1 = state.workspaces[0].id
+        let ws2 = state.workspaces[1].id
+        let frame = Fixtures.laptop.visibleFrame
+
+        // ws1 (tiles): pid 102 (visible), pid 105 (fullscreen), pid 106 (user-hidden)
+        _ = state.assignNewWindow(.init(id: WindowID(2), pid: 102, bundleID: nil, frame: frame), now: Fixtures.t0)
+        _ = state.assignNewWindow(.init(id: WindowID(8), pid: 105, bundleID: nil, frame: frame), now: Fixtures.t0)
+        state.setFullscreen(WindowID(8), true)
+        _ = state.assignNewWindow(.init(id: WindowID(9), pid: 106, bundleID: nil, frame: frame), now: Fixtures.t0)
+        state.setAppHidden(pid: 106, true)
+
+        // ws2 (deck): pid 101, pid 102 (spans ws1 & ws2), pid 103 (two windows), pid 104, pid 105 (also fullscreen on ws1)
+        _ = state.switchTo(ws2, now: Fixtures.t0)
+        _ = state.assignNewWindow(.init(id: WindowID(1), pid: 101, bundleID: nil, frame: frame), now: Fixtures.t0)
+        _ = state.assignNewWindow(.init(id: WindowID(3), pid: 102, bundleID: nil, frame: frame), now: Fixtures.t0)
+        _ = state.assignNewWindow(.init(id: WindowID(4), pid: 103, bundleID: nil, frame: frame), now: Fixtures.t0)
+        _ = state.assignNewWindow(.init(id: WindowID(5), pid: 103, bundleID: nil, frame: frame), now: Fixtures.t0)
+        _ = state.assignNewWindow(.init(id: WindowID(6), pid: 104, bundleID: nil, frame: frame), now: Fixtures.t0)
+        _ = state.assignNewWindow(.init(id: WindowID(7), pid: 105, bundleID: nil, frame: frame), now: Fixtures.t0)
+        _ = state.bringToFront(WindowID(4))
+
+        // While ws2 (deck) is active: pid 103 is front (with behind-front sibling 5 -> not hideable);
+        // pid 105 has fullscreen window 8 -> not hideable; pid 101, 102, 104 are off-stage -> hideable.
+        let planOnWS2 = state.placementPlan()
+        #expect(ParkingGeometry.stageHideablePIDs(plan: planOnWS2, windows: state.windows) == [101, 102, 104])
+        #expect(ParkingGeometry.stageHideablePIDs(plan: planOnWS2, windows: state.windows, excluding: WindowID(1)) == [102, 104])
+        #expect(ParkingGeometry.stageHideablePIDs(plan: planOnWS2, windows: state.windows, unmanagedOnScreenPIDs: [101]) == [102, 104])
+        #expect(ParkingGeometry.stageHideablePIDs(plan: planOnWS2, windows: state.windows, blockedPIDs: [104]) == [101, 102])
+
+        // Switch to ws1 (tiles): pid 102 is now visible on ws1 (even though it also has window 3 on ws2) -> disqualified.
+        _ = state.switchTo(ws1, now: Fixtures.t0)
+        let planOnWS1 = state.placementPlan()
+        #expect(ParkingGeometry.stageHideablePIDs(plan: planOnWS1, windows: state.windows) == [101, 103, 104])
+    }
 }
 
 @Suite("Shelf cover")

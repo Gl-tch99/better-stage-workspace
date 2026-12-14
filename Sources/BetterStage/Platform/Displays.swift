@@ -43,6 +43,21 @@ enum ScreenWindows {
         }
     }
 
+    static func onScreenWindowsByPID() -> [pid_t: [(id: WindowID, frame: CGRect)]] {
+        let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        var result: [pid_t: [(id: WindowID, frame: CGRect)]] = [:]
+        for e in info {
+            guard (e[kCGWindowLayer as String] as? Int) == 0,
+                  (e[kCGWindowAlpha as String] as? Double ?? 1) > 0,
+                  let raw = e[kCGWindowNumber as String] as? CGWindowID,
+                  let pid = e[kCGWindowOwnerPID as String] as? pid_t,
+                  let b = e[kCGWindowBounds as String] as? NSDictionary,
+                  let f = CGRect(dictionaryRepresentation: b), f.width > 1, f.height > 1 else { continue }
+            result[pid, default: []].append((WindowID(raw), f))
+        }
+        return result
+    }
+
     static func onscreenFrames(for ids: [WindowID]) -> [WindowID: CGRect] {
         guard !ids.isEmpty else { return [:] }
         var pointers = ids.map { UnsafeRawPointer(bitPattern: UInt($0.rawValue)) }

@@ -14,7 +14,7 @@ struct RecoveryStore {
     }
 
     struct Snapshot: Codable, Sendable {
-        var windows: [Entry] = [], layouts: [LayoutEntry] = []
+        var windows: [Entry] = [], layouts: [LayoutEntry] = [], stageHiddenPIDs: [Int32]? = nil
         func entry(for id: WindowID) -> Entry? { windows.first { $0.windowID == id.rawValue } }
     }
 
@@ -37,17 +37,17 @@ struct RecoveryStore {
     private static let queue = DispatchQueue(label: "dev.betterstage.recovery", qos: .utility)
     nonisolated(unsafe) private static var written: [URL: Data] = [:]
 
-    func saveLater(_ state: WorkspaceState) {
-        let snap = capture(state), url = url
+    func saveLater(_ state: WorkspaceState, stageHiddenPIDs: Set<Int32> = []) {
+        let snap = capture(state, stageHiddenPIDs: stageHiddenPIDs), url = url
         Self.queue.async { Self.encodeAndWrite(snap, to: url) }
     }
 
-    func save(_ state: WorkspaceState) {
-        let snap = capture(state), url = url
+    func save(_ state: WorkspaceState, stageHiddenPIDs: Set<Int32> = []) {
+        let snap = capture(state, stageHiddenPIDs: stageHiddenPIDs), url = url
         Self.queue.sync { Self.encodeAndWrite(snap, to: url) }
     }
 
-    func capture(_ state: WorkspaceState) -> Snapshot {
+    func capture(_ state: WorkspaceState, stageHiddenPIDs: Set<Int32> = []) -> Snapshot {
         var snapshot = Snapshot()
         snapshot.windows.reserveCapacity(state.windows.count)
         let wsIndex = Dictionary(uniqueKeysWithValues: state.workspaces.map { ($0.id, $0.index) })
@@ -58,12 +58,14 @@ struct RecoveryStore {
                                           floating: w.isFloating))
         }
         snapshot.layouts = state.workspaces.map { LayoutEntry(workspaceIndex: $0.index, layout: $0.layout, tree: $0.tree, stack: $0.stack) }
+        snapshot.stageHiddenPIDs = stageHiddenPIDs.isEmpty ? nil : stageHiddenPIDs.sorted()
         return snapshot
     }
 
     private static func encodeAndWrite(_ snapshot: Snapshot, to url: URL) {
         var ordered = snapshot
         ordered.windows.sort { $0.windowID < $1.windowID }
+        ordered.stageHiddenPIDs?.sort()
         guard let data = try? JSONEncoder().encode(ordered), written[url] != data else { return }
         if (try? data.write(to: url, options: .atomic)) != nil { written[url] = data }
     }
