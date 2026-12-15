@@ -116,7 +116,7 @@ extension Coordinator {
             buildSlots ? card(for: $0, in: area) : makeCard(for: $0, slots: stage.model.card($0.id)?.slots ?? [])
         }
         stage.model.update(cards: cards, activeID: state.activeWorkspace[main], previousID: state.previousWorkspace[main],
-                           hotkeys: cachedHotkeys, animation: animated ? Motion.select : nil)
+                           animation: animated ? Motion.select : nil)
         if buildSlots, let band = state.shelfFrame(for: main) {
             stage.shelf.layout(band: band, cards: cards, pinned: state.stage.shelfPinned, style: state.stage.shelfStyle, activeID: state.activeWorkspace[main])
         }

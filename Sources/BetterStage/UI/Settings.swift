@@ -8,7 +8,7 @@ import WorkspaceCore
 final class SettingsModel {
     struct AppRuleRow: Equatable, Identifiable { var id: String { bundleID }; var bundleID: String, follow: Bool }
     struct WorkspaceRow: Equatable, Identifiable {
-        var id: Int { index }; var index: Int, name: String, layout: LayoutMode?, color: StageColor, apps: [AppRuleRow], shortcut: String? = nil
+        var id: Int { index }; var index: Int, name: String, layout: LayoutMode?, color: StageColor, apps: [AppRuleRow]
     }
     struct FloatRow: Equatable, Identifiable { var id: String { bundleID + "|" + (title ?? "") }; var bundleID: String, title: String? }
     struct HotkeyRow: Equatable, Identifiable { var id: Command { command }; var command: Command, action: String, combos: [KeyCombo] }
@@ -47,7 +47,7 @@ final class SettingsModel {
         let combos = Dictionary(grouping: config.hotkeys, by: \.command).mapValues { $0.map(\.combo) }
         workspaces = config.workspaces.map { ws in
             let apps = config.appRules.filter { $0.value.workspace == ws.id }.map { AppRuleRow(bundleID: $0.key, follow: $0.value.follow) }.sorted { $0.bundleID < $1.bundleID }
-            return WorkspaceRow(index: ws.index, name: ws.name ?? "", layout: ws.layout, color: ws.color, apps: apps, shortcut: combos[.switchTo(ws.id)]?.first?.description)
+            return WorkspaceRow(index: ws.index, name: ws.name ?? "", layout: ws.layout, color: ws.color, apps: apps)
         }
         floatRules = config.floatRules.map { FloatRow(bundleID: $0.bundleID, title: $0.titleContains) }
         func sec(_ t: String, _ cmds: [Command]) -> HotkeySection {
@@ -795,8 +795,6 @@ private struct WorkspaceRowView: View {
                 }
 
                 Spacer(minLength: 4)
-
-                if let shortcut = row.shortcut { KeyCap(text: shortcut).fixedSize() }
 
                 Picker(tr("Layout of workspace \(row.index)", "工作区 \(row.index) 的布局"), selection: Binding(get: { row.layout }, set: { var u = row; u.layout = $0; commit(u) })) {
                     Text(tr("Default · \(defaultLayout.title)", "默认 · \(defaultLayout.title)")).tag(nil as LayoutMode?); Divider()

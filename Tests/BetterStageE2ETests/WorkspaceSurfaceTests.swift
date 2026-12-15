@@ -709,7 +709,6 @@ struct WorkspaceSurfaceTests {
             ),
         ]
         model.activeID = ws1
-        model.hotkeys = [ws1: "⌥1", ws2: "⌥2"]
 
         let overview = OverviewModel()
         overview.isOpen = true

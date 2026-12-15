@@ -30,14 +30,11 @@ final class StageModel {
     var cards: [WorkspaceCard] = []
     var activeID: WorkspaceID?
     var previousID: WorkspaceID?
-    var hotkeys: [WorkspaceID: String] = [:]
     @ObservationIgnored var icon: (pid_t) -> CGImage? = { _ in nil }
 
     func card(_ id: WorkspaceID?) -> WorkspaceCard? { cards.first { $0.id == id } }
 
-    func update(cards: [WorkspaceCard], activeID: WorkspaceID?, previousID: WorkspaceID?,
-                hotkeys: [WorkspaceID: String], animation: Animation?) {
-        if self.hotkeys != hotkeys { self.hotkeys = hotkeys }
+    func update(cards: [WorkspaceCard], activeID: WorkspaceID?, previousID: WorkspaceID?, animation: Animation?) {
         if self.previousID != previousID { self.previousID = previousID }
         let apply = {
             if self.cards != cards { self.cards = cards }

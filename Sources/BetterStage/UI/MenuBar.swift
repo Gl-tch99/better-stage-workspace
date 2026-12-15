@@ -379,14 +379,10 @@ private struct PanelCard: View {
             VStack(spacing: 5) {
                 WorkspaceIcons(card: card, model: model, width: 102, height: 46)
                     .overlay(alignment: .topTrailing) {
-                        if let hotkey = model.hotkeys[card.id] {
-                            KeyCap(text: hotkey, size: 8.5).padding(2)
-                        } else {
-                            Image(systemName: card.layout.symbolName)
-                                .font(.system(size: 8.5, weight: .semibold))
-                                .foregroundStyle(.secondary)
-                                .padding(3)
-                        }
+                        Image(systemName: card.layout.symbolName)
+                            .font(.system(size: 8.5, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                            .padding(3)
                     }
 
                 HStack(spacing: 4.5) {
@@ -431,7 +427,7 @@ private struct PanelCard: View {
         .accessibilityLabel(card.label)
         .accessibilityValue(card.summary(current: isActive))
         .accessibilityAddTraits(isActive ? .isSelected : [])
-        .help(model.hotkeys[card.id].map { "\(card.label)  \($0)" } ?? card.label)
+        .help(card.label)
     }
 }
 

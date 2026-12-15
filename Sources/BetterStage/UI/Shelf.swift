@@ -272,7 +272,7 @@ private struct CompactShelfPill: View {
         let isDropSource = shelf.mode == .drop && isActive
         let pids = card.appPIDs
         let shownPIDs = Array(pids.prefix(3))
-        let tip = model.hotkeys[card.id].map { "\(card.label) · \(card.layout.title)  \($0)" } ?? "\(card.label) · \(card.layout.title)"
+        let tip = "\(card.label) · \(card.layout.title)"
 
         HStack(spacing: 6) {
             if isHot {
@@ -376,11 +376,6 @@ private struct ShelfCard: View {
         let isDropSource = shelf.mode == .drop && isActive
         VStack(alignment: .leading, spacing: ShelfLayout.labelSpacing) {
             WorkspaceIcons(card: card, model: model, width: innerWidth, height: layout.iconHeight)
-                .overlay(alignment: .topLeading) {
-                    if let shortcut = model.hotkeys[card.id] {
-                        KeyCap(text: shortcut, size: 8.5).padding(2)
-                    }
-                }
                 .overlay {
                     if isHot {
                         HStack(spacing: 4) {

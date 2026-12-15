@@ -164,9 +164,6 @@ private struct OverviewCard: View {
         let innerW = max(0, width - pad * 2), mapH = max(28, height - pad * 2 - labelH - 8)
         VStack(alignment: .leading, spacing: 8) {
             WorkspaceIcons(card: card, model: model, width: innerW, height: mapH)
-                .overlay(alignment: .topLeading) {
-                    if let s = model.hotkeys[card.id] { KeyCap(text: s, size: max(9, keySize - 1)).padding(2) }
-                }
                 .overlay(alignment: .topTrailing) {
                     if card.id == model.activeID {
                         Image(systemName: "checkmark.circle.fill")
