@@ -1,5 +1,5 @@
 import AppKit
-import ApplicationServices
+@preconcurrency import ApplicationServices
 
 enum Permissions {
     static var hasAccessibility: Bool { AXIsProcessTrusted() }

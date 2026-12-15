@@ -4,62 +4,47 @@ import SwiftUI
 import WorkspaceCore
 
 struct ShelfLayout: Equatable {
-    var style: ShelfStyle = .cards
-    var cardWidth: CGFloat = 152, cardHeight: CGFloat = 84, count = 0, capacity = 1
-    var rowWidth: CGFloat = 152
+    var count = 0, capacity = 1, rowWidth: CGFloat = 104
     var compactWidths: [CGFloat] = []
     var compactPages: [Range<Int>] = []
 
-    static let arrowWidth: CGFloat = 24, padding: CGFloat = 10, spacing: CGFloat = 10, cardPadding: CGFloat = 9, labelHeight: CGFloat = 18, labelSpacing: CGFloat = 6, margin: CGFloat = 14
-    static let compactDockHeight: CGFloat = 38, compactPillHeight: CGFloat = 28, compactPaddingX: CGFloat = 6, compactPaddingY: CGFloat = 5, compactSpacing: CGFloat = 4, compactArrowWidth: CGFloat = 22
-    private static let compactMeasureFont = NSFont.systemFont(ofSize: 12, weight: .semibold)
+    static let compactDockHeight: CGFloat = 38, compactPillHeight: CGFloat = 28, compactPaddingX: CGFloat = 6, compactPaddingY: CGFloat = 5, compactSpacing: CGFloat = 4, compactArrowWidth: CGFloat = 22, margin: CGFloat = 14
+    nonisolated(unsafe) private static let compactMeasureFont = NSFont.systemFont(ofSize: 12, weight: .semibold)
 
     init() {}
 
-    init(band: CGSize, count: Int, style: ShelfStyle = .cards, compactWidths: [CGFloat] = []) {
-        self.style = style
+    init(band: CGSize, count: Int, compactWidths: [CGFloat] = []) {
         self.count = max(count, 1)
-        if style == .compact {
-            let widths = compactWidths.count == self.count ? compactWidths : Array(repeating: CGFloat(104), count: self.count)
-            self.compactWidths = widths
-            self.cardHeight = Self.compactPillHeight
-            self.cardWidth = max(1, widths.first ?? 104)
+        let widths = compactWidths.count == self.count ? compactWidths : Array(repeating: CGFloat(104), count: self.count)
+        self.compactWidths = widths
 
-            let usable = max(1, band.width - 2 * (Self.compactPaddingX + Self.margin))
-            let totalWidth = widths.reduce(0, +) + CGFloat(max(0, self.count - 1)) * Self.compactSpacing
-            if totalWidth <= usable {
-                self.compactPages = [0..<self.count]
-                self.capacity = self.count
-                self.rowWidth = max(1, totalWidth)
-            } else {
-                let reserved = 2 * (Self.compactArrowWidth + Self.compactSpacing)
-                let avail = max(1, usable - reserved)
-                var pages: [Range<Int>] = []
-                var start = 0
-                while start < self.count {
-                    var end = start + 1
-                    var w = widths[start]
-                    while end < self.count {
-                        let nextW = w + Self.compactSpacing + widths[end]
-                        if nextW <= avail { w = nextW; end += 1 } else { break }
-                    }
-                    pages.append(start..<end)
-                    start = end
-                }
-                self.compactPages = pages
-                self.capacity = max(1, pages.map(\.count).max() ?? 1)
-                let maxPageWidth = pages.map { range in
-                    range.reduce(CGFloat(0)) { $0 + widths[$1] } + CGFloat(max(0, range.count - 1)) * Self.compactSpacing
-                }.max() ?? avail
-                self.rowWidth = max(1, min(avail, maxPageWidth))
-            }
+        let usable = max(1, band.width - 2 * (Self.compactPaddingX + Self.margin))
+        let totalWidth = widths.reduce(0, +) + CGFloat(max(0, self.count - 1)) * Self.compactSpacing
+        if totalWidth <= usable {
+            self.compactPages = [0..<self.count]
+            self.capacity = self.count
+            self.rowWidth = max(1, totalWidth)
         } else {
-            cardHeight = max(56, band.height - 2 * Self.padding - 2 * Self.margin).rounded(.down)
-            let usable = max(1, band.width - 2 * (Self.padding + Self.margin)), step = 112 + Self.spacing
-            let paged = self.count > max(1, Int((usable + Self.spacing) / step)), reserved = paged ? 2 * (Self.arrowWidth + Self.spacing) : 0
-            capacity = paged ? max(1, Int((usable - reserved + Self.spacing) / step)) : self.count
-            cardWidth = max(1, min(cardHeight * 1.9, (usable - reserved - CGFloat(capacity - 1) * Self.spacing) / CGFloat(capacity), 220)).rounded(.down)
-            rowWidth = CGFloat(capacity) * cardWidth + CGFloat(capacity - 1) * Self.spacing
+            let reserved = 2 * (Self.compactArrowWidth + Self.compactSpacing)
+            let avail = max(1, usable - reserved)
+            var pages: [Range<Int>] = []
+            var start = 0
+            while start < self.count {
+                var end = start + 1
+                var w = widths[start]
+                while end < self.count {
+                    let nextW = w + Self.compactSpacing + widths[end]
+                    if nextW <= avail { w = nextW; end += 1 } else { break }
+                }
+                pages.append(start..<end)
+                start = end
+            }
+            self.compactPages = pages
+            self.capacity = max(1, pages.map(\.count).max() ?? 1)
+            let maxPageWidth = pages.map { range in
+                range.reduce(CGFloat(0)) { $0 + widths[$1] } + CGFloat(max(0, range.count - 1)) * Self.compactSpacing
+            }.max() ?? avail
+            self.rowWidth = max(1, maxPageWidth)
         }
     }
 
@@ -71,56 +56,33 @@ struct ShelfLayout: Equatable {
         return min(172, max(64, ceil(18 + dotAndGap + labelW + iconsW)))
     }
 
-    var isPaged: Bool { style == .compact ? compactPages.count > 1 : count > capacity }
-    var pageCount: Int { style == .compact ? max(1, compactPages.count) : max(1, (count + capacity - 1) / capacity) }
-    var pageInset: CGFloat { isPaged ? ((style == .compact ? Self.compactArrowWidth : Self.arrowWidth) + (style == .compact ? Self.compactSpacing : Self.spacing)) : 0 }
-    var iconHeight: CGFloat { max(22, cardHeight - 2 * Self.cardPadding - Self.labelHeight - Self.labelSpacing) }
-    var glassSize: CGSize {
-        if style == .compact {
-            return CGSize(width: rowWidth + 2 * pageInset + 2 * Self.compactPaddingX, height: Self.compactDockHeight)
-        }
-        return CGSize(width: rowWidth + 2 * pageInset + 2 * Self.padding, height: cardHeight + 2 * Self.padding)
-    }
+    var isPaged: Bool { compactPages.count > 1 }
+    var pageCount: Int { max(1, compactPages.count) }
+    var pageInset: CGFloat { isPaged ? Self.compactArrowWidth + Self.compactSpacing : 0 }
+    var glassSize: CGSize { CGSize(width: rowWidth + 2 * pageInset + 2 * Self.compactPaddingX, height: Self.compactDockHeight) }
     var panelSize: CGSize { CGSize(width: glassSize.width + 2 * Self.margin, height: glassSize.height + 2 * Self.margin) }
 
     func pillWidth(at index: Int) -> CGFloat {
-        compactWidths.indices.contains(index) ? compactWidths[index] : cardWidth
+        compactWidths.indices.contains(index) ? compactWidths[index] : 104
     }
 
     func pageRange(for page: Int) -> Range<Int> {
-        if style == .compact {
-            guard !compactPages.isEmpty else { return 0..<0 }
-            let clamped = min(max(0, page), compactPages.count - 1)
-            return compactPages[clamped]
-        }
-        let start = min(max(0, page), max(0, pageCount - 1)) * capacity
-        return min(start, count)..<min(start + capacity, count)
+        guard !compactPages.isEmpty else { return 0..<0 }
+        let clamped = min(max(0, page), compactPages.count - 1)
+        return compactPages[clamped]
     }
 
     func pageIndex(for cardIndex: Int) -> Int {
-        if style == .compact {
-            return compactPages.firstIndex(where: { $0.contains(cardIndex) }) ?? 0
-        }
-        return cardIndex / max(1, capacity)
+        compactPages.firstIndex(where: { $0.contains(cardIndex) }) ?? 0
     }
 
     func pageDirection(at point: CGPoint) -> Int {
         guard isPaged else { return 0 }
-        let padX = style == .compact ? Self.compactPaddingX : Self.padding
-        let padY = style == .compact ? Self.compactPaddingY : Self.padding
-        let arrowW = style == .compact ? Self.compactArrowWidth : Self.arrowWidth
-        let arrowH = style == .compact ? Self.compactPillHeight : cardHeight
-        let gap = style == .compact ? Self.compactSpacing : Self.spacing
-        let arrow = CGRect(x: Self.margin + padX, y: Self.margin + padY, width: arrowW, height: arrowH)
-        return arrow.contains(point) ? -1 : (arrow.offsetBy(dx: pageInset + rowWidth + gap, dy: 0).contains(point) ? 1 : 0)
-    }
-
-    func cardRect(_ slot: Int) -> CGRect {
-        CGRect(x: Self.margin + Self.padding + pageInset + CGFloat(slot) * (cardWidth + Self.spacing), y: Self.margin + Self.padding, width: cardWidth, height: cardHeight)
+        let arrow = CGRect(x: Self.margin + Self.compactPaddingX, y: Self.margin + Self.compactPaddingY, width: Self.compactArrowWidth, height: Self.compactPillHeight)
+        return arrow.contains(point) ? -1 : (arrow.offsetBy(dx: pageInset + rowWidth + Self.compactSpacing, dy: 0).contains(point) ? 1 : 0)
     }
 
     func pillRect(slot: Int, on page: Int) -> CGRect {
-        guard style == .compact else { return cardRect(slot) }
         let range = pageRange(for: page)
         let targetIndex = range.lowerBound + slot
         guard range.contains(targetIndex) else { return .zero }
@@ -140,7 +102,6 @@ final class ShelfModel {
     var visible = false
     var mode = Mode.browse
     var pinned = false
-    var style = ShelfStyle.cards
     var hot: WorkspaceID?
     var bump: (id: WorkspaceID, token: Int)?
     var layout = ShelfLayout()
@@ -155,17 +116,10 @@ struct ShelfView: View {
     let model: StageModel, shelf: ShelfModel; @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var body: some View {
         let shown = shelf.visible || shelf.pinned, layout = shelf.layout
-        Group {
-            if layout.style == .compact {
-                compactDock(shown: shown, layout: layout)
-            } else {
-                cardsDock(shown: shown, layout: layout)
-            }
-        }
-        .scaleEffect(shown || reduceMotion ? 1 : 0.96, anchor: .top).offset(y: shown || reduceMotion ? 0 : -12).opacity(shown ? 1 : 0)
+        dockBody(layout: layout)
+            .scaleEffect(shown || reduceMotion ? 1 : 0.96, anchor: .top).offset(y: shown || reduceMotion ? 0 : -12).opacity(shown ? 1 : 0)
         .animation(Motion.animation(Motion.drop), value: shown)
         .animation(Motion.animation(Motion.hover), value: shelf.mode)
-        .animation(Motion.animation(Motion.hover), value: layout.style)
         .onHover { shelf.onHover($0) }
         .onChange(of: model.activeID, initial: true) { _, id in
             if let index = model.cards.firstIndex(where: { $0.id == id }) {
@@ -175,37 +129,16 @@ struct ShelfView: View {
         .padding(ShelfLayout.margin).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
 
-    private func cardsDock(shown: Bool, layout: ShelfLayout) -> some View {
+    @ViewBuilder
+    private func dockBody(layout: ShelfLayout) -> some View {
         let range = layout.pageRange(for: shelf.page)
         let slice = Array(model.cards[min(range.lowerBound, model.cards.count)..<min(range.upperBound, model.cards.count)])
-        return HStack(spacing: ShelfLayout.spacing) {
-            if layout.isPaged { pageButton(-1) }
-            HStack(spacing: ShelfLayout.spacing) {
-                ForEach(Array(slice.enumerated()), id: \.element.id) { offset, card in
-                    ShelfCard(card: card, model: model, shelf: shelf, layout: layout).opacity(shown ? 1 : 0).offset(y: shown || reduceMotion ? 0 : -8)
-                        .animation(Motion.animation(Motion.drop.delay(shown ? Double(offset) * 0.025 : 0)), value: shown)
-                }
-            }.frame(width: layout.rowWidth, alignment: .leading)
-            if layout.isPaged { pageButton(1) }
-        }.padding(ShelfLayout.padding).stageSurface(.floatingDock(cornerRadius: 22, tint: shelf.mode == .drop ? .accentColor.opacity(0.22) : nil))
-            .overlay {
-                if shelf.mode == .drop {
-                    RoundedRectangle(cornerRadius: 22, style: .continuous)
-                        .strokeBorder(Color.accentColor.opacity(0.45), lineWidth: 1)
-                        .allowsHitTesting(false)
-                }
-            }
-    }
-
-    private func compactDock(shown: Bool, layout: ShelfLayout) -> some View {
-        let range = layout.pageRange(for: shelf.page)
-        let slice = Array(model.cards[min(range.lowerBound, model.cards.count)..<min(range.upperBound, model.cards.count)])
-        return HStack(spacing: ShelfLayout.compactSpacing) {
+        let corner: CGFloat = ShelfLayout.compactDockHeight / 2
+        HStack(spacing: ShelfLayout.compactSpacing) {
             if layout.isPaged { pageButton(-1) }
             HStack(spacing: ShelfLayout.compactSpacing) {
                 ForEach(Array(slice.enumerated()), id: \.element.id) { offset, card in
-                    let idx = range.lowerBound + offset
-                    CompactShelfPill(card: card, model: model, shelf: shelf, width: layout.pillWidth(at: idx))
+                    CompactShelfPill(card: card, model: model, shelf: shelf, width: layout.pillWidth(at: range.lowerBound + offset))
                 }
             }.frame(width: layout.rowWidth, alignment: .center)
             if layout.isPaged { pageButton(1) }
@@ -213,10 +146,10 @@ struct ShelfView: View {
         .padding(.horizontal, ShelfLayout.compactPaddingX)
         .padding(.vertical, ShelfLayout.compactPaddingY)
         .frame(height: ShelfLayout.compactDockHeight)
-        .stageSurface(.floatingDock(cornerRadius: ShelfLayout.compactDockHeight / 2, tint: shelf.mode == .drop ? .accentColor.opacity(0.20) : nil))
+        .stageSurface(.floatingDock(cornerRadius: corner, tint: shelf.mode == .drop ? .accentColor.opacity(0.20) : nil))
         .overlay {
             if shelf.mode == .drop {
-                Capsule()
+                RoundedRectangle(cornerRadius: corner, style: .continuous)
                     .strokeBorder(Color.accentColor.opacity(0.50), lineWidth: 1)
                     .allowsHitTesting(false)
             }
@@ -226,28 +159,22 @@ struct ShelfView: View {
     private func pageButton(_ step: Int) -> some View {
         let title = step < 0 ? tr("Previous page", "上一页") : tr("Next page", "下一页")
         let disabled = step < 0 ? shelf.page == 0 : shelf.page >= shelf.layout.pageCount - 1
-        let isCompact = shelf.layout.style == .compact
-        return ShelfPageButton(
-            step: step, title: title,
-            width: isCompact ? ShelfLayout.compactArrowWidth : ShelfLayout.arrowWidth,
-            height: isCompact ? ShelfLayout.compactPillHeight : shelf.layout.cardHeight,
-            isCompact: isCompact, disabled: disabled
-        ) {
+        return ShelfPageButton(step: step, title: title, width: ShelfLayout.compactArrowWidth, height: ShelfLayout.compactPillHeight, disabled: disabled) {
             shelf.turnPage(by: step)
         }
     }
 }
 
 private struct ShelfPageButton: View {
-    let step: Int, title: String, width: CGFloat, height: CGFloat, isCompact: Bool, disabled: Bool, action: () -> Void
+    let step: Int, title: String, width: CGFloat, height: CGFloat, disabled: Bool, action: () -> Void
     @State private var hovering = false
     var body: some View {
         Button(action: action) {
             Image(systemName: step < 0 ? "chevron.left" : "chevron.right")
-                .font(.system(size: isCompact ? 10.5 : 12, weight: .semibold))
+                .font(.system(size: 10.5, weight: .semibold))
                 .foregroundStyle(disabled ? .tertiary : hovering ? .primary : .secondary)
                 .frame(width: width, height: height)
-                .background(hovering && !disabled ? Color.primary.opacity(0.08) : .clear, in: RoundedRectangle(cornerRadius: isCompact ? 11 : 9, style: .continuous))
+                .background(hovering && !disabled ? Color.primary.opacity(0.08) : .clear, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -366,57 +293,6 @@ private struct CompactShelfPill: View {
     }
 }
 
-private struct ShelfCard: View {
-    let card: WorkspaceCard, model: StageModel, shelf: ShelfModel, layout: ShelfLayout
-    @Environment(\.colorScheme) private var colorScheme; @State private var hovering = false; @State private var bounce = 0
-    private var isActive: Bool { card.id == model.activeID }; private var isHot: Bool { shelf.hot == card.id }; private var lifted: Bool { isHot || hovering }
-    var body: some View {
-        let isDark = colorScheme == .dark
-        let shape = RoundedRectangle(cornerRadius: 13, style: .continuous), innerWidth = max(0, layout.cardWidth - 2 * ShelfLayout.cardPadding)
-        let isDropSource = shelf.mode == .drop && isActive
-        VStack(alignment: .leading, spacing: ShelfLayout.labelSpacing) {
-            WorkspaceIcons(card: card, model: model, width: innerWidth, height: layout.iconHeight)
-                .overlay {
-                    if isHot {
-                        HStack(spacing: 4) {
-                            Image(systemName: "arrow.down.to.line").font(.system(size: 9.5, weight: .bold))
-                            Text(tr("Move here", "移至此处")).font(.system(size: 10, weight: .semibold))
-                        }
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 8).padding(.vertical, 3.5)
-                        .background(card.color.color.gradient, in: Capsule())
-                        .shadow(color: .black.opacity(0.28), radius: 4, y: 1.5)
-                        .transition(.scale(scale: 0.9).combined(with: .opacity))
-                    }
-                }
-            HStack(spacing: 4.5) {
-                Circle().fill(card.color.color).frame(width: 5.5, height: 5.5)
-                Text(card.label).font(.system(size: 11.5, weight: isActive ? .semibold : .medium)).foregroundStyle(Color.primary.opacity(card.isNamed || isActive ? 0.96 : 0.90)).lineLimit(1)
-                Spacer(minLength: 2)
-                if !card.isEmpty {
-                    Text("\(card.windowCount)")
-                        .font(.system(size: 9.5, weight: .semibold, design: .rounded)).monospacedDigit()
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 5).padding(.vertical, 1)
-                        .background(.primary.opacity(isDark ? 0.10 : 0.06), in: Capsule())
-                }
-            }.frame(width: innerWidth, height: ShelfLayout.labelHeight)
-        }.padding(ShelfLayout.cardPadding).frame(width: layout.cardWidth, height: layout.cardHeight)
-            .background { shape.fill(.primary.opacity(isHot ? 0.15 : isActive ? 0.10 : hovering ? 0.08 : 0.045)); if isActive || isHot { shape.fill(card.color.color.opacity(isHot ? 0.24 : 0.14)) } }
-            .overlay { shape.strokeBorder(isHot ? (isDark ? Color.white : Color.accentColor) : isActive ? card.color.color : .primary.opacity(hovering ? 0.20 : 0.12), lineWidth: isHot ? 2 : isActive ? 1.5 : 0.75) }
-            .shadow(color: isHot ? card.color.color.opacity(0.45) : isActive ? card.color.color.opacity(0.28) : .clear, radius: isHot ? 10 : 8)
-            .opacity(isDropSource ? 0.55 : 1)
-            .scaleEffect(lifted && !isDropSource ? 1.05 : 1, anchor: .center).offset(y: lifted && !isDropSource ? -3 : 0)
-            .keyframeAnimator(initialValue: 1.0, trigger: bounce) { c, s in c.scaleEffect(s) } keyframes: { _ in SpringKeyframe(1.12, duration: 0.18); SpringKeyframe(1.0, duration: 0.32) }
-            .animation(Motion.animation(Motion.hover), value: lifted).animation(Motion.animation(Motion.select), value: isActive).animation(Motion.animation(Motion.hover), value: isHot)
-            .contentShape(Rectangle()).onHover { hovering = $0 }.onTapGesture { shelf.onSelect(card.id) }
-            .contextMenu { Button(tr("Move Current Window Here", "将当前窗口移到这里")) { shelf.onMoveFocusedWindow(card.id) } }
-            .onChange(of: shelf.bump?.token) { _, _ in if shelf.bump?.id == card.id { bounce += 1 } }
-            .help(card.label).accessibilityElement(children: .ignore).accessibilityLabel(card.label)
-            .accessibilityValue(card.summary(current: isActive)).accessibilityAction { shelf.onSelect(card.id) }.accessibilityAddTraits(isActive ? [.isButton, .isSelected] : .isButton)
-    }
-}
-
 @MainActor
 final class ShelfController {
     let shelf = ShelfModel(); private let panel = OverlayPanel(level: StageLevel.shelf)
@@ -430,19 +306,18 @@ final class ShelfController {
     var isVisible: Bool { shelf.visible || shelf.pinned }; var windowNumber: Int { panel.windowNumber }
 
     func layout(band: CGRect, count: Int, pinned: Bool) {
-        applyLayout(ShelfLayout(band: CGSize(width: band.width + 2 * ShelfLayout.margin, height: band.height + 2 * ShelfLayout.margin), count: count, style: .cards),
-                    band: band, pinned: pinned, style: .cards, activeID: nil, cards: [])
+        applyLayout(ShelfLayout(band: CGSize(width: band.width + 2 * ShelfLayout.margin, height: band.height + 2 * ShelfLayout.margin), count: count),
+                    band: band, pinned: pinned, activeID: nil, cards: [])
     }
 
-    func layout(band: CGRect, cards: [WorkspaceCard], pinned: Bool, style: ShelfStyle, activeID: WorkspaceID? = nil) {
-        let widths = style == .compact ? cards.map { ShelfLayout.compactPillWidth(label: $0.label, appCount: $0.appPIDs.count) } : []
+    func layout(band: CGRect, cards: [WorkspaceCard], pinned: Bool, activeID: WorkspaceID? = nil) {
+        let widths = cards.map { ShelfLayout.compactPillWidth(label: $0.label, appCount: $0.appPIDs.count) }
         let computed = ShelfLayout(band: CGSize(width: band.width + 2 * ShelfLayout.margin, height: band.height + 2 * ShelfLayout.margin),
-                                   count: cards.count, style: style, compactWidths: widths)
-        applyLayout(computed, band: band, pinned: pinned, style: style, activeID: activeID, cards: cards)
+                                   count: cards.count, compactWidths: widths)
+        applyLayout(computed, band: band, pinned: pinned, activeID: activeID, cards: cards)
     }
 
-    private func applyLayout(_ layout: ShelfLayout, band: CGRect, pinned: Bool, style: ShelfStyle, activeID: WorkspaceID?, cards: [WorkspaceCard]) {
-        if shelf.style != style { shelf.style = style }
+    private func applyLayout(_ layout: ShelfLayout, band: CGRect, pinned: Bool, activeID: WorkspaceID?, cards: [WorkspaceCard]) {
         if shelf.layout != layout {
             let oldStart = shelf.layout.pageRange(for: shelf.page).lowerBound
             shelf.layout = layout
@@ -487,10 +362,9 @@ final class ShelfController {
         guard isVisible else { return nil }; let local = CGPoint(x: point.x - frame.minX, y: point.y - frame.minY), layout = shelf.layout, dir = layout.pageDirection(at: local)
         if shelf.mode == .drop, dir != 0, dir != dragPageDirection { shelf.turnPage(by: dir) }; dragPageDirection = dir
         let range = layout.pageRange(for: shelf.page)
-        let dy: CGFloat = layout.style == .compact ? -8 : -5
         for slot in 0..<range.count {
             let idx = range.lowerBound + slot
-            guard cards.indices.contains(idx), layout.pillRect(slot: slot, on: shelf.page).insetBy(dx: -5, dy: dy).contains(local) else { continue }
+            guard cards.indices.contains(idx), layout.pillRect(slot: slot, on: shelf.page).insetBy(dx: -5, dy: -8).contains(local) else { continue }
             return cards[idx].id
         }
         return nil
@@ -509,7 +383,7 @@ final class ShelfController {
         guard NSEvent.pressedMouseButtons & 1 == 0 else { return }
         let found: UInt32? = (stepsBehindCovers && shelf.pinned && !shelf.visible) ? StageGeometry.shelfCover(glass: frame.insetBy(dx: ShelfLayout.margin, dy: ShelfLayout.margin), windows: windowsOnScreen(), ignoring: [UInt32(panel.windowNumber)]) : nil
         guard found != cover else { return }; cover = found
-        if let found { panel.level = .normal; panel.order(.below, relativeTo: Int(found)) } else { panel.level = StageLevel.shelf; if isVisible { panel.orderFrontRegardless() } }
+        panel.orderBehindCover(found, defaultLevel: StageLevel.shelf, showWhenUncovered: isVisible)
     }
     private func orderFront() { orderOutWork?.cancel(); cover = nil; panel.level = StageLevel.shelf; panel.alphaValue = 1; panel.ignoresMouseEvents = false; panel.orderFrontRegardless() }
     private func scheduleOrderOut() {

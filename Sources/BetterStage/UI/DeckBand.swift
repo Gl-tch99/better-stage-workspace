@@ -87,7 +87,7 @@ struct DeckBandView: View {
     @Environment(\.accessibilityReduceMotion) private var envReduceMotion; @State private var hoveringBand = false
     private var tokens: DeckSurfaceTokens {
         let rt = appearance.reduceTransparency || envReduceTransparency
-        return DeckSurfaceTokens(isDark: colorScheme == .dark, reduceTransparency: rt, increaseContrast: appearance.increaseContrast || envContrast == .increased, isGlass: appearance.style == .glass && !rt)
+        return DeckSurfaceTokens(isDark: colorScheme == .dark, reduceTransparency: rt, increaseContrast: appearance.increaseContrast || envContrast == .increased)
     }
 
     var body: some View {

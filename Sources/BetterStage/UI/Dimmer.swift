@@ -85,7 +85,7 @@ final class Dimmer {
     }
     private func bumpGeneration(for o: NSWindow) -> UInt64 { nextGeneration &+= 1; generations[ObjectIdentifier(o)] = nextGeneration; return nextGeneration }
 
-    private func fade(_ o: NSWindow, to alpha: CGFloat, completion: (() -> Void)? = nil) {
+    private func fade(_ o: NSWindow, to alpha: CGFloat, completion: (@Sendable @MainActor () -> Void)? = nil) {
         let reduce = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         NSAnimationContext.runAnimationGroup { ctx in
             ctx.duration = reduce ? 0 : Self.fadeDuration; ctx.timingFunction = CAMediaTimingFunction(name: .easeOut); o.animator().alphaValue = alpha

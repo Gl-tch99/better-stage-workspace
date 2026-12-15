@@ -16,7 +16,6 @@ final class SettingsModel {
 
     var language = Language.en
     var theme = Theme.system
-    var style = InterfaceStyle.classic
     var containerStyle = ContainerStyle.glass
     var containerOpacity = 0.16
     var containerBlur = 1.0
@@ -24,8 +23,6 @@ final class SettingsModel {
     var fanOnHold = false
     var holdDelay = 1.0
     var shelfPinned = false
-    var shelfHeight = 104.0
-    var shelfStyle = ShelfStyle.cards
     var dimEnabled = false
     var dimAmount = 0.18
     var outerGap = 12.0
@@ -39,10 +36,10 @@ final class SettingsModel {
     var isDemo = false
 
     func load(_ config: ResolvedConfig, warnings: [String], hotkeyText: (Command) -> String) {
-        language = config.language; theme = config.theme; style = config.style
+        language = config.language; theme = config.theme
         containerStyle = config.container.style; containerOpacity = config.container.opacity; containerBlur = config.container.blur
         overviewOn = config.stage.overviewKey == .option; fanOnHold = config.stage.fanDeckOnHold; holdDelay = config.stage.holdDelay
-        shelfPinned = config.stage.shelfPinned; shelfHeight = config.stage.shelfHeight; shelfStyle = config.stage.shelfStyle
+        shelfPinned = config.stage.shelfPinned
         dimEnabled = config.dim.enabled; dimAmount = config.dim.amount; outerGap = config.stage.gap; innerGap = config.layout.innerGap; defaultLayout = config.layout.defaultMode
         let combos = Dictionary(grouping: config.hotkeys, by: \.command).mapValues { $0.map(\.combo) }
         workspaces = config.workspaces.map { ws in
@@ -78,7 +75,6 @@ struct SettingsActions {
 enum SettingsPane: Int, CaseIterable, Identifiable {
     case general, shelf, workspaces, windows, shortcuts, about
     var id: Int { rawValue }
-    var identifier: NSToolbarItem.Identifier { .init("settings.\(self)") }
     var title: String { switch self { case .general: tr("General", "通用"); case .shelf: tr("Shelf", "预览架"); case .workspaces: tr("Workspaces", "工作区"); case .windows: tr("Windows", "窗口"); case .shortcuts: tr("Shortcuts", "快捷键"); case .about: tr("About", "关于") } }
     var subtitle: String {
         switch self {
@@ -244,6 +240,23 @@ private struct SliderRow: View {
     var body: some View { LabeledContent { CommitSlider(value: value, range: range, step: step, format: format, onPreview: onPreview, commit: commit) } label: { Text(title); if let detail { Text(detail) } } }
 }
 
+private struct SelectableOptionCard<Content: View>: View {
+    let selected: Bool, padding: CGFloat, scale: CGFloat, action: () -> Void
+    @ViewBuilder let content: () -> Content
+    @Environment(\.colorScheme) private var colorScheme
+    var body: some View {
+        let isDark = colorScheme == .dark, shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+        Button(action: action) {
+            content()
+                .padding(padding)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .background(selected ? Color.accentColor.opacity(isDark ? 0.16 : 0.10) : Color.primary.opacity(isDark ? 0.04 : 0.03), in: shape)
+                .overlay(shape.strokeBorder(selected ? Color.accentColor : .primary.opacity(0.10), lineWidth: selected ? 1.5 : 0.75))
+        }
+        .buttonStyle(PressableStyle(scale: scale))
+    }
+}
+
 private struct CommitTextField: View {
     let title: String, prompt: String, source: String, width: CGFloat, commit: (String) -> Void
     @State private var text = ""; @FocusState private var editing: Bool
@@ -297,15 +310,6 @@ private struct GeneralPane: View {
                         themeCard(.system, title: tr("System", "跟随系统"), isDark: isDark)
                         themeCard(.dark, title: tr("Dark", "深色"), isDark: isDark)
                         themeCard(.light, title: tr("Light", "浅色"), isDark: isDark)
-                    }
-                }
-                .padding(.vertical, 4)
-
-                VStack(alignment: .leading, spacing: 10) {
-                    Text(tr("Interface Style", "界面风格")).font(.system(size: 12.5, weight: .medium)).foregroundStyle(.secondary)
-                    HStack(spacing: 10) {
-                        styleCard(.classic, title: tr("Classic", "经典"), subtitle: tr("Frosted blur & crisp hairline", "柔和磨砂与精致高光描边"), isDark: isDark)
-                        styleCard(.glass, title: tr("Liquid Glass", "液态玻璃"), subtitle: tr("Refractive macOS glass chrome", "原生通透折射液态玻璃"), isDark: isDark)
                     }
                 }
                 .padding(.vertical, 4)
@@ -381,36 +385,22 @@ private struct GeneralPane: View {
 
     private func themeCard(_ theme: Theme, title: String, isDark: Bool) -> some View {
         let selected = model.theme == theme
-        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
-        return Button {
+        return SelectableOptionCard(selected: selected, padding: 7, scale: 0.97) {
             actions.update { $0.theme = theme.rawValue }
-        } label: {
+        } content: {
             VStack(spacing: 6) {
                 ZStack {
-                    if theme == .system {
-                        HStack(spacing: 0) {
-                            miniDesktopSwatch(dark: false)
-                            miniDesktopSwatch(dark: true)
-                        }
-                    } else {
-                        miniDesktopSwatch(dark: theme == .dark)
-                    }
+                    if theme == .system { HStack(spacing: 0) { miniDesktopSwatch(dark: false); miniDesktopSwatch(dark: true) } }
+                    else { miniDesktopSwatch(dark: theme == .dark) }
                 }
-                .frame(height: 46)
-                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .frame(height: 46).clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(.primary.opacity(0.14), lineWidth: 0.75))
-
                 HStack(spacing: 4) {
                     if selected { Image(systemName: "checkmark.circle.fill").font(.system(size: 10.5)).foregroundStyle(Color.accentColor) }
                     Text(title).font(.system(size: 11.5, weight: selected ? .semibold : .medium))
                 }
-            }
-            .padding(7)
-            .frame(maxWidth: .infinity)
-            .background(selected ? Color.accentColor.opacity(isDark ? 0.16 : 0.10) : Color.primary.opacity(isDark ? 0.04 : 0.03), in: shape)
-            .overlay(shape.strokeBorder(selected ? Color.accentColor : .primary.opacity(0.10), lineWidth: selected ? 1.5 : 0.75))
+            }.frame(maxWidth: .infinity)
         }
-        .buttonStyle(PressableStyle(scale: 0.97))
     }
 
     private func miniDesktopSwatch(dark: Bool) -> some View {
@@ -424,42 +414,6 @@ private struct GeneralPane: View {
                 .frame(width: 34, height: 24)
                 .shadow(color: .black.opacity(0.22), radius: 2, y: 1)
         }
-    }
-
-    private func styleCard(_ style: InterfaceStyle, title: String, subtitle: String, isDark: Bool) -> some View {
-        let selected = model.style == style
-        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
-        return Button {
-            actions.update { $0.style = style.rawValue }
-        } label: {
-            HStack(spacing: 10) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(style == .glass
-                              ? LinearGradient(colors: [Color.cyan.opacity(0.45), Color.blue.opacity(0.35)], startPoint: .topLeading, endPoint: .bottomTrailing)
-                              : LinearGradient(colors: [Color.primary.opacity(0.16), Color.primary.opacity(0.08)], startPoint: .top, endPoint: .bottom))
-                        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(.white.opacity(style == .glass ? 0.65 : 0.25), lineWidth: 0.75))
-                    Image(systemName: style == .glass ? "sparkles" : "square.stack.3d.up")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(selected ? Color.accentColor : .secondary)
-                }
-                .frame(width: 34, height: 34)
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title).font(.system(size: 12.5, weight: .semibold))
-                    Text(subtitle).font(.system(size: 10.5)).foregroundStyle(.secondary).lineLimit(1)
-                }
-                Spacer(minLength: 0)
-                if selected {
-                    Image(systemName: "checkmark.circle.fill").font(.system(size: 13)).foregroundStyle(Color.accentColor)
-                }
-            }
-            .padding(9)
-            .frame(maxWidth: .infinity)
-            .background(selected ? Color.accentColor.opacity(isDark ? 0.16 : 0.10) : Color.primary.opacity(isDark ? 0.04 : 0.03), in: shape)
-            .overlay(shape.strokeBorder(selected ? Color.accentColor : .primary.opacity(0.10), lineWidth: selected ? 1.5 : 0.75))
-        }
-        .buttonStyle(PressableStyle(scale: 0.98))
     }
 
     private func containerPreviewBanner(_ cfg: ContainerSettings, isDark: Bool) -> some View {
@@ -538,19 +492,14 @@ private struct GeneralPane: View {
 
 private struct ShelfPane: View {
     let model: SettingsModel, actions: SettingsActions
-    @State private var previewHeight: Double?
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         let isDark = colorScheme == .dark
-        let isCompact = model.shelfStyle == .compact
-        let effectiveHeight = previewHeight ?? model.shelfHeight
-        let ratio = (effectiveHeight - ConfigLoader.shelfHeightRange.lowerBound) / (ConfigLoader.shelfHeightRange.upperBound - ConfigLoader.shelfHeightRange.lowerBound)
-        let schematicShelfH: CGFloat = isCompact ? 17 : (20 + ratio * 22)
 
         Form {
             Section {
-                VStack(spacing: isCompact ? 5 : 6) {
+                VStack(spacing: 5) {
                     // Simulated macOS menu bar
                     HStack(spacing: 4) {
                         Spacer()
@@ -562,44 +511,25 @@ private struct ShelfPane: View {
                     .frame(height: 11)
                     .background(.primary.opacity(isDark ? 0.12 : 0.08), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
 
-                    // Simulated Shelf bar (Cards vs Compact)
-                    Group {
-                        if isCompact {
-                            HStack(spacing: 5) {
-                                ForEach(0..<4, id: \.self) { i in
-                                    HStack(spacing: 3) {
-                                        Circle().fill(StageColor.palette[i].color).frame(width: 4.5, height: 4.5)
-                                        Capsule().fill(.primary.opacity(i == 0 ? 0.65 : 0.35)).frame(width: i == 0 ? 22 : 16, height: 3.5)
-                                    }
-                                    .padding(.horizontal, 6)
-                                    .frame(height: 11)
-                                    .background(i == 0 ? StageColor.palette[0].color.opacity(isDark ? 0.28 : 0.20) : Color.clear, in: Capsule())
-                                    .overlay(Capsule().strokeBorder(i == 0 ? StageColor.palette[0].color.opacity(0.70) : .clear, lineWidth: 0.75))
-                                }
+                    // Simulated Compact Shelf bar
+                    HStack(spacing: 5) {
+                        ForEach(0..<4, id: \.self) { i in
+                            HStack(spacing: 3) {
+                                Circle().fill(StageColor.palette[i].color).frame(width: 4.5, height: 4.5)
+                                Capsule().fill(.primary.opacity(i == 0 ? 0.65 : 0.35)).frame(width: i == 0 ? 22 : 16, height: 3.5)
                             }
-                            .padding(.horizontal, 5)
-                            .frame(height: schematicShelfH)
-                            .background(.primary.opacity(model.shelfPinned ? (isDark ? 0.14 : 0.09) : 0.05), in: Capsule())
-                            .overlay {
-                                Capsule()
-                                    .strokeBorder(model.shelfPinned ? Color.accentColor.opacity(0.65) : .primary.opacity(0.24), style: StrokeStyle(lineWidth: 1, dash: model.shelfPinned ? [] : [4, 3]))
-                            }
-                        } else {
-                            HStack(spacing: 6) {
-                                ForEach(0..<4, id: \.self) { i in
-                                    RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                        .fill(StageColor.palette[i].color.opacity(i == 0 ? 0.35 : 0.18))
-                                        .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous).strokeBorder(StageColor.palette[i].color.opacity(i == 0 ? 0.85 : 0.35), lineWidth: 0.75))
-                                }
-                            }
-                            .padding(5)
-                            .frame(height: schematicShelfH)
-                            .background(.primary.opacity(model.shelfPinned ? (isDark ? 0.12 : 0.08) : 0.04), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                            .overlay {
-                                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                    .strokeBorder(model.shelfPinned ? Color.accentColor.opacity(0.65) : .primary.opacity(0.24), style: StrokeStyle(lineWidth: 1, dash: model.shelfPinned ? [] : [4, 3]))
-                            }
+                            .padding(.horizontal, 6)
+                            .frame(height: 11)
+                            .background(i == 0 ? StageColor.palette[0].color.opacity(isDark ? 0.28 : 0.20) : Color.clear, in: Capsule())
+                            .overlay(Capsule().strokeBorder(i == 0 ? StageColor.palette[0].color.opacity(0.70) : .clear, lineWidth: 0.75))
                         }
+                    }
+                    .padding(.horizontal, 5)
+                    .frame(height: 17)
+                    .background(.primary.opacity(model.shelfPinned ? (isDark ? 0.14 : 0.09) : 0.05), in: Capsule())
+                    .overlay {
+                        Capsule()
+                            .strokeBorder(model.shelfPinned ? Color.accentColor.opacity(0.65) : .primary.opacity(0.24), style: StrokeStyle(lineWidth: 1, dash: model.shelfPinned ? [] : [4, 3]))
                     }
 
                     // Simulated Tiled Windows underneath
@@ -617,94 +547,17 @@ private struct ShelfPane: View {
                 )
                 .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(.primary.opacity(0.10), lineWidth: 0.75))
                 .animation(Motion.animation(Motion.hover), value: model.shelfPinned)
-                .animation(Motion.animation(Motion.hover), value: model.shelfStyle)
-                .padding(.vertical, 4)
-
-                HStack(spacing: 10) {
-                    shelfStyleCard(.cards, title: tr("Cards", "卡片"), subtitle: tr("Thumbnails of open windows", "缩略预览各区窗口排布"), isDark: isDark)
-                    shelfStyleCard(.compact, title: tr("Compact", "精简"), subtitle: tr("Slim pill bar matching taskbar", "细条胶囊栏，呼应底部任务栏"), isDark: isDark)
-                }
                 .padding(.vertical, 4)
 
                 Toggle(isOn: binding(model.shelfPinned) { on in actions.update { $0.shelf[orNew: .init()].pinned = on } }) {
                     Text(tr("Pin shelf to screen", "固定显示预览架"))
                     Text(tr("Stays below the menu bar; windows tile underneath it", "常驻菜单栏下方，窗口在其下方排布"))
                 }
-                SliderRow(
-                    tr("Height", "高度"), value: model.shelfHeight, range: ConfigLoader.shelfHeightRange, step: 1,
-                    format: { "\(Int($0)) pt" },
-                    onPreview: { previewHeight = $0 }
-                ) { h in
-                    previewHeight = nil
-                    actions.update { $0.shelf[orNew: .init()].height = h }
-                }
-                .disabled(isCompact)
             } header: {
                 Text(tr("Shelf", "预览架"))
-            } footer: {
-                if isCompact {
-                    Text(tr("Height applies to Cards layout; Compact uses a fixed slim bar.", "高度仅适用于卡片样式，精简样式采用固定细条高度。"))
-                        .font(.callout).foregroundStyle(.secondary)
-                }
             }
         }
         .formStyle(.grouped)
-        .onChange(of: model.shelfHeight) { _, _ in previewHeight = nil }
-    }
-
-    private func shelfStyleCard(_ style: ShelfStyle, title: String, subtitle: String, isDark: Bool) -> some View {
-        let selected = model.shelfStyle == style
-        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
-        return Button {
-            actions.update { $0.shelf[orNew: .init()].style = style.rawValue }
-        } label: {
-            VStack(alignment: .leading, spacing: 7) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 7, style: .continuous).fill(.primary.opacity(isDark ? 0.06 : 0.04))
-                    if style == .compact {
-                        HStack(spacing: 4) {
-                            ForEach(0..<3, id: \.self) { i in
-                                HStack(spacing: 2.5) {
-                                    Circle().fill((selected ? Color.accentColor : Color.primary).opacity(i == 0 ? 0.85 : 0.40)).frame(width: 4, height: 4)
-                                    Capsule().fill((selected ? Color.accentColor : Color.primary).opacity(i == 0 ? 0.55 : 0.25)).frame(width: 14, height: 3.5)
-                                }
-                                .padding(.horizontal, 5).padding(.vertical, 3)
-                                .background((selected ? Color.accentColor : Color.primary).opacity(i == 0 ? 0.18 : 0.05), in: Capsule())
-                            }
-                        }
-                        .padding(.horizontal, 6).padding(.vertical, 3)
-                        .background(.primary.opacity(isDark ? 0.08 : 0.05), in: Capsule())
-                    } else {
-                        HStack(spacing: 4) {
-                            ForEach(0..<3, id: \.self) { i in
-                                RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                    .fill((selected ? Color.accentColor : Color.primary).opacity(i == 0 ? 0.28 : 0.14))
-                                    .frame(height: 24)
-                            }
-                        }
-                        .padding(.horizontal, 10)
-                    }
-                }
-                .frame(height: 40)
-
-                HStack(spacing: 5) {
-                    Image(systemName: style == .compact ? "capsule" : "rectangle.on.rectangle")
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(selected ? Color.accentColor : .secondary)
-                    Text(title).font(.system(size: 12.5, weight: selected ? .semibold : .medium))
-                    Spacer(minLength: 0)
-                    if selected {
-                        Image(systemName: "checkmark.circle.fill").font(.system(size: 12)).foregroundStyle(Color.accentColor)
-                    }
-                }
-                Text(subtitle).font(.system(size: 10.5)).foregroundStyle(.secondary).lineLimit(1)
-            }
-            .padding(9)
-            .frame(maxWidth: .infinity, alignment: .topLeading)
-            .background(selected ? Color.accentColor.opacity(isDark ? 0.16 : 0.10) : Color.primary.opacity(isDark ? 0.04 : 0.03), in: shape)
-            .overlay(shape.strokeBorder(selected ? Color.accentColor : .primary.opacity(0.10), lineWidth: selected ? 1.5 : 0.75))
-        }
-        .buttonStyle(PressableStyle(scale: 0.98))
     }
 }
 
@@ -959,29 +812,20 @@ private struct WindowsPane: View {
 
     private func layoutCard(_ mode: LayoutMode, isDark: Bool) -> some View {
         let selected = model.defaultLayout == mode
-        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
-        return Button {
+        return SelectableOptionCard(selected: selected, padding: 8, scale: 0.97) {
             actions.update { $0.layout[orNew: .init()].defaultMode = mode.configName }
-        } label: {
+        } content: {
             VStack(alignment: .leading, spacing: 7) {
-                layoutSchematic(mode, selected: selected, isDark: isDark)
-                    .frame(height: 44)
-                    .frame(maxWidth: .infinity)
+                layoutSchematic(mode, selected: selected, isDark: isDark).frame(height: 44).frame(maxWidth: .infinity)
                     .background(.primary.opacity(isDark ? 0.06 : 0.04), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                 HStack(spacing: 4) {
                     Image(systemName: mode.symbolName).font(.system(size: 10.5, weight: .semibold)).foregroundStyle(selected ? Color.accentColor : .secondary)
-                    Text(mode.title).font(.system(size: 12, weight: selected ? .semibold : .medium))
-                    Spacer(minLength: 0)
+                    Text(mode.title).font(.system(size: 12, weight: selected ? .semibold : .medium)); Spacer(minLength: 0)
                     if selected { Image(systemName: "checkmark.circle.fill").font(.system(size: 11)).foregroundStyle(Color.accentColor) }
                 }
                 Text(mode.subtitle).font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(2).fixedSize(horizontal: false, vertical: true)
             }
-            .padding(8)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .background(selected ? Color.accentColor.opacity(isDark ? 0.16 : 0.10) : Color.primary.opacity(isDark ? 0.04 : 0.03), in: shape)
-            .overlay(shape.strokeBorder(selected ? Color.accentColor : .primary.opacity(0.10), lineWidth: selected ? 1.5 : 0.75))
         }
-        .buttonStyle(PressableStyle(scale: 0.97))
     }
 
     @ViewBuilder

@@ -46,16 +46,22 @@ final class Coordinator: WindowTrackerDelegate {
     var stageHideVerifyChecks: [pid_t: DispatchWorkItem] = [:]
     var pendingStageFocus: (window: WindowID, pid: pid_t, since: ContinuousClock.Instant)?
     var pendingStageFocusWork: DispatchWorkItem?
+    private var defaultObservers: [NSObjectProtocol] = [], workspaceObservers: [NSObjectProtocol] = [], cycleTimer: Timer?
     var lastMenuBarClickTime: ContinuousClock.Instant?
     var lastMenuBarClickPoint: CGPoint?
     var preClickMenuBarPopupIDs: Set<CGWindowID> = []
     var menuBarClickGeneration: UInt64 = 0
     var menuBarClickWindow: Duration = .milliseconds(600)
     var reconcileGeneration: UInt64 = 0
+    var isShutDown = false
     var unhideGraceDelay: TimeInterval = 0.2
     var stageHideVerifyDelay: TimeInterval = 0.25
     var stageFocusRetryDelay: TimeInterval = 0.12
     var onScreenWindowsByPID: () -> [pid_t: [(id: WindowID, frame: CGRect)]] = ScreenWindows.onScreenWindowsByPID
+    var onScreenWindows: () -> [ScreenWindow] = { ScreenWindows.onScreen() }
+    var currentMousePoint: () -> CGPoint = { ScreenSpace.toAX(NSEvent.mouseLocation) }
+    var isPrimaryMouseDown: () -> Bool = { NSEvent.pressedMouseButtons & 1 != 0 }
+    var readWindowFrame: (WindowID, AXUIElement) -> CGRect? = { _, el in el.frame }
     var hideApp: (pid_t) -> Bool = { NSRunningApplication(processIdentifier: $0)?.hide() ?? false }
     var unhideApp: (pid_t) -> Bool = { NSRunningApplication(processIdentifier: $0)?.unhide() ?? false }
     var activateApp: (pid_t) -> Void = { _ = NSRunningApplication(processIdentifier: $0)?.activate() }
@@ -83,19 +89,19 @@ final class Coordinator: WindowTrackerDelegate {
         supervisor.onRefusal = { [weak self] id, size in self?.windowRefusedCell(id, size: size) }
         supervisor.onPlaced = { [weak self] ids in ids.forEach { self?.scheduleSettle($0, after: 0.12) } }
         supervisor.onSettled = { [weak self] in self?.updateDimming() }
-        NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
+        defaultObservers.append(NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.displaysChanged() }
-        }
-        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
+        })
+        workspaceObservers.append(NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.dimmer.invalidate(); self?.refreshNotices(); self?.refreshUI(animated: false) }
-        }
+        })
         if demo != nil { startDemoCLI() } else { startLiveMode() }
         refreshUI(animated: false)
     }
 
     private func startDemoCLI() {
         let args = CommandLine.arguments
-        if args.contains("--cycle") { Timer.scheduledTimer(withTimeInterval: 1.6, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.perform(.switchNext) } } }
+        if args.contains("--cycle") { cycleTimer = Timer.scheduledTimer(withTimeInterval: 1.6, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.perform(.switchNext) } } }
         if let i = args.firstIndex(of: "--open"), args.indices.contains(i + 1) { let what = args[i + 1]; after(1) { [weak self] in self?.openDemoSurface(what) } }
         if args.contains("--tour") { after(1.2) { [weak self] in self?.runTour() } }
     }
@@ -158,27 +164,50 @@ final class Coordinator: WindowTrackerDelegate {
         tracker.delegate = self; tracker.start(); refreshUI(animated: false)
     }
 
+    private func clearStageChecks(for pid: pid_t) {
+        deferredUnhideChecks.removeValue(forKey: pid)?.cancel()
+        stageHideVerifyChecks.removeValue(forKey: pid)?.cancel()
+    }
+
+    private func resetStageHiding(for pid: pid_t, unhideAt: ContinuousClock.Instant? = nil) {
+        stageHiddenPIDs.remove(pid); stageHideDeferredPIDs.remove(pid); stageHideTime[pid] = nil
+        stageUnhideTime[pid] = unhideAt; stageHideBlockedUntil[pid] = nil; clearStageChecks(for: pid)
+    }
+
     func restoreAllWindows() {
+        reconcileGeneration &+= 1
         clearPendingStageFocus()
         deferredUnhideChecks.values.forEach { $0.cancel() }; deferredUnhideChecks.removeAll()
         stageHideVerifyChecks.values.forEach { $0.cancel() }; stageHideVerifyChecks.removeAll()
+        let maybeParked = supervisor.possiblyParked
+        supervisor.drain()
         let hidden = stageHiddenPIDs
         stageHiddenPIDs.removeAll(); stageHideDeferredPIDs.removeAll(); stageHideTime.removeAll(); stageUnhideTime.removeAll(); stageHideBlockedUntil.removeAll()
         for pid in hidden { _ = unhideApp(pid) }
         let dfs = screenFrames
         let requests: [PlacementSupervisor.Request] = state.windows.compactMap { id, w in
             guard !w.isMinimized, !w.isFullscreen, let el = tracker.element(for: id) else { return nil }
-            switch supervisor.target(of: id) {
-            case .shown: return nil
-            case .parked: break
-            case nil: guard let f = el.frame, ParkingGeometry.looksParked(f, displays: dfs) else { return nil }
+            let needsRestore: Bool
+            if let f = readWindowFrame(id, el) {
+                needsRestore = ParkingGeometry.looksParked(f, displays: dfs)
+            } else {
+                needsRestore = maybeParked.contains(id)
             }
+            guard needsRestore else { return nil }
             return .init(id: id, pid: w.pid, element: el, target: .shown(state.placedFrame(of: id) ?? w.frame), followup: .none)
         }
-        supervisor.applyNow(requests); if demo == nil { recovery.save(state) }
+        if !requests.isEmpty { supervisor.applyNow(requests) }
+        if demo == nil { recovery.save(state) }
     }
 
     func shutdown() {
+        isShutDown = true
+        defaultObservers.forEach(NotificationCenter.default.removeObserver); defaultObservers.removeAll()
+        workspaceObservers.forEach(NSWorkspace.shared.notificationCenter.removeObserver); workspaceObservers.removeAll()
+        permissionTimer?.invalidate(); permissionTimer = nil
+        interactionTimer?.invalidate(); interactionTimer = nil
+        cycleTimer?.invalidate(); cycleTimer = nil
+        pendingFrames.values.forEach { $0.cancel() }; pendingFrames.removeAll()
         titleRefreshWork?.cancel(); titleRefreshWork = nil; pendingTitleRefreshes.removeAll()
         if let mouseMonitor { NSEvent.removeMonitor(mouseMonitor) }; mouseMonitor = nil
         dimmer.removeAll(); tearDownStage(); restoreAllWindows(); demo?.stop(); tracker.stop(); hotkeys.unregisterAll()
@@ -206,7 +235,7 @@ final class Coordinator: WindowTrackerDelegate {
         if langChanged { stage.settings.rebuild() }; commit(.init(layoutChanged: true))
     }
 
-    func applyTheme() { stage.appearance.apply(theme: config.theme, style: config.style, container: config.container) }
+    func applyTheme() { stage.appearance.apply(theme: config.theme, container: config.container) }
     func setContainerConfig(_ container: ContainerSettings) { config.container = container }
 
     func toggleLaunchAtLogin() {
@@ -241,8 +270,11 @@ final class Coordinator: WindowTrackerDelegate {
     func select(_ workspace: WorkspaceID) { commit(state.switchTo(workspace, now: Date())) }
 
     func commit(_ transition: Transition, completion: (() -> Void)? = nil) {
-        cachedSplits = nil; reconcileWindows(focus: transition.focusWindow) { [weak self] in self?.updateDimming(); completion?() }
-        refreshUI(animated: true); scheduleRecoverySave()
+        cachedSplits = nil; reconcileWindows(focus: transition.focusWindow) { [weak self] in
+            if let self, !self.isShutDown { self.updateDimming() }
+            completion?()
+        }
+        refreshStage(animated: true); onChange?(); scheduleRecoverySave()
     }
 
     private func parkRequest(for entry: WorkspaceState.PlacementEntry, element: AXUIElement, displays: [CGRect]) -> PlacementSupervisor.Request {
@@ -254,29 +286,22 @@ final class Coordinator: WindowTrackerDelegate {
     }
 
     func reconcileWindows(focus: WindowID?, completion: (() -> Void)? = nil) {
+        guard !isShutDown else { completion?(); return }
         reconcileGeneration &+= 1
         let gen = reconcileGeneration, now = ContinuousClock.now
-        let dfs = screenFrames, plan = state.placementPlan(excluding: interaction?.window)
+        let plan = state.placementPlan(excluding: interaction?.window)
         let trackedPlan = plan.filter { tracker.element(for: $0.id) != nil }
 
         var visiblePIDs: Set<pid_t> = []
         for e in trackedPlan where e.isVisible {
-            visiblePIDs.insert(e.pid)
-            stageHideDeferredPIDs.remove(e.pid)
-            stageHideBlockedUntil[e.pid] = nil
-            deferredUnhideChecks.removeValue(forKey: e.pid)?.cancel()
-            stageHideVerifyChecks.removeValue(forKey: e.pid)?.cancel()
+            visiblePIDs.insert(e.pid); stageHideDeferredPIDs.remove(e.pid); stageHideBlockedUntil[e.pid] = nil; clearStageChecks(for: e.pid)
         }
         if let excluded = interaction?.window, let pid = state.windows[excluded]?.pid {
-            visiblePIDs.insert(pid)
-            stageHideDeferredPIDs.remove(pid)
-            stageHideBlockedUntil[pid] = nil
-            deferredUnhideChecks.removeValue(forKey: pid)?.cancel()
-            stageHideVerifyChecks.removeValue(forKey: pid)?.cancel()
+            visiblePIDs.insert(pid); stageHideDeferredPIDs.remove(pid); stageHideBlockedUntil[pid] = nil; clearStageChecks(for: pid)
         }
 
         var unmanagedOnScreenPIDs: Set<Int32> = []
-        if screens.count > 1 {
+        if screens.count > 1, !ParkingGeometry.stageHideablePIDs(plan: trackedPlan, windows: state.windows, excluding: interaction?.window).isEmpty {
             for (pid, wins) in onScreenWindowsByPID() {
                 if wins.contains(where: { state.windows[$0.id] == nil && !isOnMainDisplay($0.frame) }) {
                     unmanagedOnScreenPIDs.insert(pid)
@@ -310,13 +335,8 @@ final class Coordinator: WindowTrackerDelegate {
 
         var unhidPIDs: Set<pid_t> = []
         for pid in stageHiddenPIDs.subtracting(targetHiddenPIDs) {
-            stageHiddenPIDs.remove(pid)
-            stageHideTime[pid] = nil
-            stageUnhideTime[pid] = now
-            deferredUnhideChecks.removeValue(forKey: pid)?.cancel()
-            stageHideVerifyChecks.removeValue(forKey: pid)?.cancel()
-            unhidPIDs.insert(pid)
-            _ = unhideApp(pid)
+            resetStageHiding(for: pid, unhideAt: now)
+            unhidPIDs.insert(pid); _ = unhideApp(pid)
         }
         for pid in visiblePIDs where !unhidPIDs.contains(pid) && isAppHidden(pid) {
             stageUnhideTime[pid] = now
@@ -324,6 +344,7 @@ final class Coordinator: WindowTrackerDelegate {
             _ = unhideApp(pid)
         }
 
+        let dfs = screenFrames
         var requests: [PlacementSupervisor.Request] = []; requests.reserveCapacity(trackedPlan.count)
         var seenHidePIDs: Set<pid_t> = [], pidsToHide: [pid_t] = []
         for e in trackedPlan {
@@ -339,7 +360,10 @@ final class Coordinator: WindowTrackerDelegate {
                 requests.append(parkRequest(for: e, element: el, displays: dfs))
             }
         }
-        clearPendingStageFocus()
+        let keepExistingPending = focus == nil && pendingStageFocus.map {
+            $0.since.duration(to: now) < .seconds(1.5) && state.focusedWindow == $0.window && state.isVisible($0.window)
+        } == true
+        if !keepExistingPending { clearPendingStageFocus() }
         let focusPID = focus.flatMap { state.windows[$0]?.pid }
         if let focus, let focusPID, unhidPIDs.contains(focusPID) || !pidsToHide.isEmpty {
             pendingStageFocus = (window: focus, pid: focusPID, since: now)
@@ -348,7 +372,7 @@ final class Coordinator: WindowTrackerDelegate {
         let target = focus.flatMap(focusTarget(for:))
         supervisor.apply(requests, focus: target) { [weak self] in
             guard let self else { completion?(); return }
-            if self.reconcileGeneration == gen {
+            if !self.isShutDown && self.reconcileGeneration == gen {
                 if !pidsToHide.isEmpty { self.applyStageHides(pidsToHide) }
                 if self.pendingStageFocus != nil { self.schedulePendingStageFocusRetry() }
             }
@@ -414,6 +438,7 @@ final class Coordinator: WindowTrackerDelegate {
     }
 
     private func applyStageHides(_ pids: [pid_t]) {
+        guard !isShutDown else { return }
         let now = ContinuousClock.now
         var hidAny = false
         for pid in pids {
@@ -508,15 +533,12 @@ final class Coordinator: WindowTrackerDelegate {
 
     func dropIcon(ifUnusedBy pid: pid_t?) {
         if let pid, !state.windows.values.contains(where: { $0.pid == pid }) {
-            iconCache[pid] = nil; appNameCache[pid] = nil; supervisor.forget(pid: pid)
-            stageHiddenPIDs.remove(pid); stageHideDeferredPIDs.remove(pid); stageHideTime[pid] = nil; stageUnhideTime[pid] = nil; stageHideBlockedUntil[pid] = nil
-            deferredUnhideChecks.removeValue(forKey: pid)?.cancel()
-            stageHideVerifyChecks.removeValue(forKey: pid)?.cancel()
+            iconCache[pid] = nil; appNameCache[pid] = nil; supervisor.forget(pid: pid); resetStageHiding(for: pid)
         }
     }
 
     func adoptIfOnMainDisplay(_ id: WindowID) {
-        if NSEvent.pressedMouseButtons & 1 != 0 { scheduleSettle(id, after: 0.08); return }
+        if isPrimaryMouseDown() { scheduleSettle(id, after: 0.08); return }
         if adopt(id) { commit(.none); tracker.reportFrontmostFocus() }
     }
 
@@ -603,7 +625,7 @@ final class Coordinator: WindowTrackerDelegate {
 
     func mouseButton(down: Bool) {
         guard !down else {
-            let point = ScreenSpace.toAX(NSEvent.mouseLocation)
+            let point = currentMousePoint()
             if ScreenWindows.isPointInMenuBar(point, displays: screens) {
                 lastMenuBarClickTime = .now
                 lastMenuBarClickPoint = point
@@ -614,19 +636,19 @@ final class Coordinator: WindowTrackerDelegate {
             press = pressTarget(at: point); stage.overviewTimer?.cancel(); stage.fanTimer?.cancel(); return
         }
         press = nil; if interaction != nil { finishInteraction() }; if stage.freeDrag != nil { finishFreeDrag() }
-        after(0.3) { [weak self] in self?.tracker.collectClosedWindows() }
+        after(0.3) { [weak self] in guard let self, !self.isShutDown else { return }; self.tracker.collectClosedWindows() }
     }
 
     func isGrabbed(_ id: WindowID, claim: Bool = true) -> Bool {
-        guard NSEvent.pressedMouseButtons & 1 != 0, state.isVisible(id) else { return false }
-        guard var cur = press else { return pressTarget(at: ScreenSpace.toAX(NSEvent.mouseLocation)).candidates[id] != nil }
+        guard isPrimaryMouseDown(), state.isVisible(id) else { return false }
+        guard var cur = press else { return pressTarget(at: currentMousePoint()).candidates[id] != nil }
         if let held = cur.window { return held == id }; guard claim, cur.candidates[id] != nil else { return false }
         cur.window = id; press = cur; return true
     }
 
     func pressTarget(at point: CGPoint) -> Press {
         let ours = Set(NSApp.windows.compactMap { UInt32(exactly: $0.windowNumber) })
-        let wins = ScreenWindows.onScreen().filter { !ours.contains($0.id) }
+        let wins = onScreenWindows().filter { !ours.contains($0.id) }
         var candidates: [WindowID: CGRect] = [:]
         for w in DragGesture.pressed(at: point, in: wins) where state.windows[WindowID(w.id)] != nil { candidates[WindowID(w.id)] = w.frame }
         return Press(point: point, candidates: candidates)
@@ -636,7 +658,7 @@ final class Coordinator: WindowTrackerDelegate {
         if interaction?.window == id { trackInteraction(); return }; if interaction != nil { finishInteraction() }
         let pressed = press.flatMap { $0.window == id ? $0 : nil }; guard let start = pressed?.candidates[id] ?? supervisor.frame(of: id) else { return }
         pendingFrames.removeValue(forKey: id)?.cancel(); supervisor.record(id, at: start)
-        interaction = Interaction(window: id, start: start, grab: pressed?.point ?? ScreenSpace.toAX(NSEvent.mouseLocation),
+        interaction = Interaction(window: id, start: start, grab: pressed?.point ?? currentMousePoint(),
                                   tree: state.windows[id].flatMap { state.workspace($0.workspace)?.tree }, lastFrame: start)
         let timer = Timer(timeInterval: 1.0 / 30, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.trackInteraction() } }
         RunLoop.main.add(timer, forMode: .common); interactionTimer = timer; trackInteraction()
@@ -644,11 +666,11 @@ final class Coordinator: WindowTrackerDelegate {
 
     func trackInteraction() {
         guard let cur = interaction else { return }
-        guard NSEvent.pressedMouseButtons & 1 != 0 else { finishInteraction(); return }
+        guard isPrimaryMouseDown() else { finishInteraction(); return }
         guard let frame = tracker.element(for: cur.window)?.frame, !frame.isAlmostEqual(to: cur.lastFrame) else { return }
         supervisor.record(cur.window, at: frame)
         switch interaction?.follow(frame) {
-        case .move?: dragMoved(cur.window, at: ScreenSpace.toAX(NSEvent.mouseLocation))
+        case .move?: dragMoved(cur.window, at: currentMousePoint())
         case .resize(let edges)?:
             if state.resizeTiledWindow(cur.window, to: frame, edges: edges, from: cur.tree), let ws = state.windows[cur.window]?.workspace { reflowWorkspace(ws, excluding: cur.window) }
         case nil: break
@@ -679,7 +701,7 @@ final class Coordinator: WindowTrackerDelegate {
         if state.isTiled(done.window), let frame {
             switch gesture {
             case .resize(let edges)?: _ = state.resizeTiledWindow(done.window, to: frame, edges: edges, from: done.tree)
-            case .move?: if isOnMainDisplay(frame) { _ = state.dropTiledWindow(done.window, at: ScreenSpace.toAX(NSEvent.mouseLocation)) } else { releaseWindow(done.window) }
+            case .move?: if isOnMainDisplay(frame) { _ = state.dropTiledWindow(done.window, at: currentMousePoint()) } else { releaseWindow(done.window) }
             case nil: break
             }
         }
@@ -687,14 +709,14 @@ final class Coordinator: WindowTrackerDelegate {
     }
 
     func scheduleSettle(_ id: WindowID, after delay: TimeInterval) {
-        guard tracker.element(for: id) != nil else { return }; pendingFrames[id]?.cancel()
+        guard !isShutDown, tracker.element(for: id) != nil else { return }; pendingFrames[id]?.cancel()
         let work = DispatchWorkItem { [weak self] in self?.settleFrame(of: id) }; pendingFrames[id] = work; DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
     func settleFrame(of id: WindowID) {
-        pendingFrames[id] = nil; guard let window = state.windows[id] else { adoptIfOnMainDisplay(id); return }
+        pendingFrames[id] = nil; guard !isShutDown, let window = state.windows[id] else { if !isShutDown { adoptIfOnMainDisplay(id) }; return }
         guard !supervisor.isPlacing(id), let element = tracker.element(for: id) else { return }
-        if NSEvent.pressedMouseButtons & 1 != 0 {
+        if isPrimaryMouseDown() {
             if isGrabbed(id, claim: false) { if state.isTiled(id), state.isVisible(id) { beginInteraction(with: id); return }; userTouched.insert(id) }
             scheduleSettle(id, after: 0.08); return
         }
@@ -751,13 +773,14 @@ final class Coordinator: WindowTrackerDelegate {
     func isOnMainDisplay(_ frame: CGRect) -> Bool { state.mainDisplay.map { DisplayInfo.display(containing: frame, in: screens) == $0 } ?? false }
 
     func scheduleUIRefresh() {
+        guard !isShutDown else { return }
         focusRefreshScheduled = false; guard !uiRefreshScheduled else { return }; uiRefreshScheduled = true
-        DispatchQueue.main.async { [weak self] in guard let self else { return }; self.uiRefreshScheduled = false; self.refreshUI(animated: true) }
+        DispatchQueue.main.async { [weak self] in guard let self, !self.isShutDown else { return }; self.uiRefreshScheduled = false; self.refreshUI(animated: true) }
     }
 
     func scheduleFocusRefresh() {
-        guard !uiRefreshScheduled, !focusRefreshScheduled else { return }; focusRefreshScheduled = true
-        DispatchQueue.main.async { [weak self] in guard let self, self.focusRefreshScheduled else { return }; self.focusRefreshScheduled = false; self.refreshFocusOnly() }
+        guard !isShutDown, !uiRefreshScheduled, !focusRefreshScheduled else { return }; focusRefreshScheduled = true
+        DispatchQueue.main.async { [weak self] in guard let self, !self.isShutDown, self.focusRefreshScheduled else { return }; self.focusRefreshScheduled = false; self.refreshFocusOnly() }
     }
 
     func refreshUI(animated: Bool) { refreshStage(animated: animated); updateDimming(animated: animated); onChange?() }
@@ -854,7 +877,7 @@ final class Coordinator: WindowTrackerDelegate {
     }
 
     func scheduleRecoverySave() {
-        guard demo == nil, !saveScheduled else { return }; saveScheduled = true
-        after(0.5) { [weak self] in guard let self else { return }; self.saveScheduled = false; self.recovery.saveLater(self.state, stageHiddenPIDs: self.stageHiddenPIDs) }
+        guard !isShutDown, demo == nil, !saveScheduled else { return }; saveScheduled = true
+        after(0.5) { [weak self] in guard let self, !self.isShutDown else { return }; self.saveScheduled = false; self.recovery.saveLater(self.state, stageHiddenPIDs: self.stageHiddenPIDs) }
     }
 }

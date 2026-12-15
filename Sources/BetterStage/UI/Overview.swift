@@ -23,7 +23,7 @@ struct OverviewView: View {
     @Environment(\.accessibilityReduceTransparency) private var envReduceTransparency
 
     var body: some View {
-        let isDark = colorScheme == .dark, useGlass = appearance.style == .glass && !(appearance.reduceTransparency || envReduceTransparency)
+        let isDark = colorScheme == .dark, useGlass = !(appearance.reduceTransparency || envReduceTransparency)
         GeometryReader { geometry in
             let size = geometry.size, selectedIndex = model.cards.firstIndex { $0.id == overview.selected } ?? 0
             let m = Metrics(size: size, count: model.cards.count, selected: selectedIndex)

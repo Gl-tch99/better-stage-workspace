@@ -32,15 +32,10 @@ public struct WorkspaceState: Sendable {
         return isPane && !(ws.layout == .stack && ws.stack.contains(window) && ws.stack.front != window)
     }
 
-    public func isBehindFront(_ id: WindowID) -> Bool {
-        guard let w = windows[id], let ws = workspace(w.workspace), ws.layout == .stack else { return false }
-        return ws.stack.contains(id) && ws.stack.front != id
-    }
     public func deck(of workspace: WorkspaceID) -> [WindowID] { (self.workspace(workspace)?.layout == .stack ? self.workspace(workspace)?.stack.windows : nil) ?? [] }
     public func deckBand(of workspace: WorkspaceID) -> CGRect? {
         guard let ws = self.workspace(workspace), ws.layout == .stack, let a = area(of: workspace) else { return nil }; return ws.stack.band(in: a)
     }
-    public func displayOf(workspace id: WorkspaceID) -> DisplayInfo? { workspace(id)?.display.flatMap(display) }
     public func availableFrame(for display: DisplayID) -> CGRect? { availableFrames[display] }
     public func shelfFrame(for display: DisplayID) -> CGRect? { self.display(display).map { StageGeometry.shelfFrame(visibleFrame: $0.visibleFrame, settings: stage) } }
     public func area(of workspace: WorkspaceID) -> CGRect? { self.workspace(workspace)?.display.flatMap(availableFrame) }

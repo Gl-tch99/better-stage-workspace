@@ -484,7 +484,7 @@ struct PerformanceRegressionTests {
         let pid: pid_t = 88001
 
         // Batch 1: externally true -> temporarily disabled and restored to true.
-        let op1 = WindowPlacer.Operation(id: WindowID(1), pid: pid, element: el, action: .park(.zero))
+        let op1 = WindowPlacer.Operation(id: WindowID(1), pid: pid, element: el, action: .show(CGRect(x: 0, y: 0, width: 400, height: 300)))
         let done1 = LockedBox(false)
         placer.apply([op1], focus: nil) { _ in done1.withLock { $0 = true } }
         let deadline = Date().addingTimeInterval(5.0)

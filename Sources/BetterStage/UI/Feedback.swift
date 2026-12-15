@@ -95,10 +95,10 @@ struct DropZonesView: View {
         let on = model.zone == zone, isDark = colorScheme == .dark, rt = appearance.reduceTransparency || envReduceTransparency, shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
         let sym = Self.zoneSymbol(zone)
         return ZStack {
-            if !rt && appearance.style == .glass {
+            if !rt {
                 shape.fill(.clear).glassEffect(on ? .regular.tint(.accentColor.opacity(0.45)) : .regular.tint(.accentColor.opacity(0.10)), in: .rect(cornerRadius: 14))
             } else {
-                shape.fill(Color.accentColor.opacity(on ? 0.50 : (rt ? 0.18 : 0.10))).background { if !rt { ClassicBackdropView(material: .popover, cornerRadius: 14, appearance: appearance.nsAppearance) } }
+                shape.fill(Color.accentColor.opacity(on ? 0.50 : 0.18))
             }
             shape.strokeBorder(on ? Color.white.opacity(0.95) : (isDark ? Color.white.opacity(0.28) : Color.accentColor.opacity(0.35)), lineWidth: on ? 2 : 1)
             if on {

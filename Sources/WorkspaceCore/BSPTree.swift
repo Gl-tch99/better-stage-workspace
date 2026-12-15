@@ -336,8 +336,13 @@ public struct BSPTree: Equatable, Sendable, Codable {
         let a = collectMinimums(buf, Int(n.left), gap: gap, minimums: minimums, into: needs, ratios: ratios)
         let b = collectMinimums(buf, Int(n.right), gap: gap, minimums: minimums, into: needs, ratios: ratios)
         needs[idx] = n.axis == .horizontal ? (a.width, b.width) : (a.height, b.height)
-        return CGSize(width: n.axis == .horizontal ? (a.width == 0 && b.width == 0 ? 0 : a.width + gap + b.width) : max(a.width, b.width),
-                      height: n.axis == .vertical ? (a.height == 0 && b.height == 0 ? 0 : a.height + gap + b.height) : max(a.height, b.height))
+        func splitSpan(_ aw: CGFloat, _ bw: CGFloat) -> CGFloat {
+            guard aw > 0 || bw > 0 else { return 0 }
+            let capRatio = ratioRange.upperBound
+            return max(aw + bw, (max(aw, bw) / capRatio).rounded(.up)) + gap
+        }
+        return CGSize(width: n.axis == .horizontal ? splitSpan(a.width, b.width) : max(a.width, b.width),
+                      height: n.axis == .vertical ? splitSpan(a.height, b.height) : max(a.height, b.height))
     }
 
     private static func fitted(_ buf: UnsafeBufferPointer<FlatNode>, _ idx: Int, in r: CGRect, gap: CGFloat,

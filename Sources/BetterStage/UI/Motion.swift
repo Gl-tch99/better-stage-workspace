@@ -1,5 +1,5 @@
 import AppKit
-import QuartzCore
+@preconcurrency import QuartzCore
 import SwiftUI
 import WorkspaceCore
 
@@ -18,7 +18,7 @@ enum Motion {
     static let deckFadeOutDuration: TimeInterval = 0.12
     static let deckHandoffSafetyTimeout: TimeInterval = 0.45
     static let stagger = 0.04
-    static let glideTiming = CAMediaTimingFunction(controlPoints: 0.22, 1, 0.36, 1)
+    @MainActor static let glideTiming = CAMediaTimingFunction(controlPoints: 0.22, 1, 0.36, 1)
 
     static var reduceMotion: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
     static func animation(_ animation: Animation) -> Animation { reduceMotion ? reduced : animation }
@@ -28,10 +28,10 @@ final class SpringAction: NSObject, CAAction {
     private let duration: Double, bounce: Double
     init(duration: Double, bounce: Double) { self.duration = duration; self.bounce = bounce }
 
-    static let settle = SpringAction(duration: 0.5, bounce: 0.12)
-    static let pop = SpringAction(duration: 0.42, bounce: 0.22)
-    static let stretch = SpringAction(duration: 0.55, bounce: 0.3)
-    static let frameActions: [String: CAAction] = ["position": settle, "bounds": settle]
+    @MainActor static let settle = SpringAction(duration: 0.5, bounce: 0.12)
+    @MainActor static let pop = SpringAction(duration: 0.42, bounce: 0.22)
+    @MainActor static let stretch = SpringAction(duration: 0.55, bounce: 0.3)
+    @MainActor static let frameActions: [String: CAAction] = ["position": settle, "bounds": settle]
 
     func run(forKey event: String, object: Any, arguments: [AnyHashable: Any]?) {
         guard !Motion.reduceMotion, let layer = object as? CALayer,

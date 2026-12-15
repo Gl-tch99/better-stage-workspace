@@ -28,6 +28,10 @@ struct BetterStageBugPropertyTests {
         let model = StageModel()
         let controller = MenuBarController(model: model)
         defer { controller.closePanel() }
+        let hiddenFrame = controller.panelFrame
+        controller.update([MarksView.Mark(color: StageColor.default(forIndex: 1), isActive: true, isEmpty: false)], label: "Init", layout: .bsp)
+        #expect(controller.panelFrame == hiddenFrame)
+        controller.showPanel()
 
         for _ in 0..<80 {
             let count = rng.int(in: 1...10)
@@ -39,35 +43,41 @@ struct BetterStageBugPropertyTests {
             let layout = LayoutMode.allCases[rng.int(in: 0...(LayoutMode.allCases.count - 1))]
             controller.update(marks, label: title, layout: layout)
             let frameAfterFirst = controller.panelFrame
+            #expect(frameAfterFirst.width >= PanelView.panelWidth)
+            #expect(frameAfterFirst.height >= 220)
             controller.update(marks, label: title, layout: layout)
             #expect(controller.panelFrame == frameAfterFirst)
         }
     }
 
-    // Commit d925d96: ShelfLayout keeps card rects disjoint, positive, and inside panelSize for any screen/count.
+    // Commit d925d96: ShelfLayout keeps default pill rects disjoint, positive, and inside panelSize for any screen/count.
     @Test func shelfLayoutPaginationAndNonOverlappingCards() {
         var rng = UIBugRNG(seed: 0xD925D96)
         for _ in 0..<250 {
-            let band = CGSize(width: CGFloat(rng.int(in: 400...2560)), height: CGFloat(rng.int(in: 84...220)))
+            let band = CGSize(width: CGFloat(rng.int(in: 400...2560)), height: 60)
             let count = rng.int(in: 1...24)
             let layout = ShelfLayout(band: band, count: count)
             #expect(layout.capacity >= 1)
-            #expect(layout.cardWidth >= 1 && layout.cardHeight >= 56)
-            #expect(layout.isPaged == (count > layout.capacity))
+            #expect(layout.pageCount >= 1)
+            #expect(layout.isPaged == (layout.pageCount > 1))
             let bounds = CGRect(origin: .zero, size: layout.panelSize)
-            var rects: [CGRect] = []
-            for slot in 0..<layout.capacity {
-                let r = layout.cardRect(slot)
-                #expect(bounds.contains(r))
-                for prev in rects { #expect(!prev.intersects(r)) }
-                rects.append(r)
+            for page in 0..<layout.pageCount {
+                let range = layout.pageRange(for: page)
+                var rects: [CGRect] = []
+                for slot in 0..<range.count {
+                    let r = layout.pillRect(slot: slot, on: page)
+                    #expect(r.width >= 1 && r.height == ShelfLayout.compactPillHeight)
+                    #expect(bounds.contains(r))
+                    for prev in rects { #expect(!prev.intersects(r)) }
+                    rects.append(r)
+                }
             }
             // Page navigation stays clamped in valid range.
             let shelf = ShelfModel()
             shelf.layout = layout
             for _ in 0..<10 {
                 shelf.turnPage(by: rng.bool() ? 1 : -1)
-                let maxPage = max(0, layout.count - 1) / layout.capacity
+                let maxPage = max(0, layout.pageCount - 1)
                 #expect((0...maxPage).contains(shelf.page))
             }
         }
@@ -105,21 +115,19 @@ struct BetterStageBugPropertyTests {
         }
     }
 
-    // Commit 79220fb & 36ba39a: Appearance style/theme switches & WorkspaceSurface fastFocusUpdate remain consistent.
+    // Commit 79220fb & 36ba39a: Appearance theme switches & WorkspaceSurface fastFocusUpdate remain consistent.
     @Test func appearanceThemeStyleAndFastFocusUpdateParity() throws {
         _ = NSApplication.shared
         var rng = UIBugRNG(seed: 0x79220FB)
         let appearance = StageAppearance()
         for _ in 0..<60 {
             let theme = Theme.allCases[rng.int(in: 0...(Theme.allCases.count - 1))]
-            let style = InterfaceStyle.allCases[rng.int(in: 0...(InterfaceStyle.allCases.count - 1))]
-            appearance.apply(theme: theme, style: style)
+            appearance.apply(theme: theme)
             #expect(appearance.theme == theme)
-            #expect(appearance.style == style)
             if theme == .dark { #expect(appearance.effectiveIsDark) }
             if theme == .light { #expect(!appearance.effectiveIsDark) }
         }
-        appearance.apply(theme: .system, style: .classic)
+        appearance.apply(theme: .system)
 
         let cfg = try ConfigLoader.resolve(data: Data(#"{"workspaces":[{}]}"#.utf8)).config
         let frame = CGRect(x: 0, y: 0, width: 1280, height: 800)
@@ -256,37 +264,6 @@ struct BetterStageBugPropertyTests {
         #expect(!coord.state.isVisible(wBoth))
     }
 
-    // Review Item 4 (Coordinator path): Reconcile uses live/recorded frame size when parking across 3 displays.
-    @Test func reconcileParksUsingLiveSizeOnThreeDisplays() throws {
-        _ = NSApplication.shared
-        let prev = SettingsStore.demo, prevLang = L10n.language
-        defer { SettingsStore.demo = prev; L10n.language = prevLang }
-
-        let coord = Coordinator(demo: true)
-        defer { coord.shutdown() }
-        let dMain = DisplayInfo(id: 1, name: "M", frame: CGRect(x: 0, y: 0, width: 1600, height: 1000),
-                                visibleFrame: CGRect(x: 0, y: 0, width: 1600, height: 1000), isMain: true)
-        let dLeft = DisplayInfo(id: 2, name: "L", frame: CGRect(x: -1600, y: 100, width: 1600, height: 900),
-                                visibleFrame: CGRect(x: -1600, y: 100, width: 1600, height: 900), isMain: false)
-        let dRight = DisplayInfo(id: 3, name: "R", frame: CGRect(x: 1600, y: 100, width: 1600, height: 900),
-                                 visibleFrame: CGRect(x: 1600, y: 100, width: 1600, height: 900), isMain: false)
-        coord.screens = [dMain, dLeft, dRight]
-        coord.state.updateDisplays([dMain])
-        let wss = coord.state.workspaces(on: dMain.id)
-        let wid = WindowID(905)
-        _ = coord.state.switchTo(wss[1].id, now: .distantPast)
-        _ = coord.state.assignNewWindow(.init(id: wid, pid: 805, bundleID: nil, frame: CGRect(x: 0, y: 0, width: 600, height: 440)), now: .distantPast)
-        coord.supervisor.record(wid, at: CGRect(x: 0, y: 0, width: 600, height: 800))
-        _ = coord.state.switchTo(wss[0].id, now: .distantPast)
-
-        let dfs = coord.screenFrames
-        let liveSize = coord.supervisor.frame(of: wid)?.size ?? .zero
-        let origin = ParkingGeometry.parkedOrigin(windowSize: liveSize, display: dMain.frame, allDisplays: dfs)
-        let parked = CGRect(origin: origin, size: liveSize)
-        #expect(ParkingGeometry.looksParked(parked, displays: dfs))
-        #expect(dRight.frame.intersection(parked).height <= 1)
-    }
-
     // Review Item 6: WorkspaceTaskbarView fade mask covers right-only, both-side, and left-only overflow monotonically.
     @Test func taskbarScrollFadeMaskCoversLeftRightAndBothSides() throws {
         _ = NSApplication.shared
@@ -345,5 +322,186 @@ struct BetterStageBugPropertyTests {
         #expect(leftMask.colors?.count == 3)
         let leftAlpha = try renderAlpha(atXs: [0, 64, 127])
         #expect(leftAlpha[0] <= 32 && leftAlpha[2] >= 245)
+    }
+
+    // Commits d925d96 & 9dbc339: ShelfLayout(.compact) keeps pills disjoint and partitioned across valid pages.
+    @Test func compactShelfLayoutPaginationAndDisjointPills() {
+        var rng = UIBugRNG(seed: 0x9DBC339)
+        for _ in 0..<200 {
+            let bandW = CGFloat(rng.int(in: 360...2560))
+            let band = CGSize(width: bandW, height: 60)
+            let count = rng.int(in: 1...20)
+            let widths = (0..<count).map { _ in CGFloat(rng.int(in: 64...172)) }
+            let layout = ShelfLayout(band: band, count: count, compactWidths: widths)
+            #expect(layout.pageCount >= 1)
+            let covered = (0..<layout.pageCount).flatMap { Array(layout.pageRange(for: $0)) }
+            #expect(covered == Array(0..<count))
+            let bounds = CGRect(origin: .zero, size: layout.panelSize)
+            for page in 0..<layout.pageCount {
+                let range = layout.pageRange(for: page)
+                var rects: [CGRect] = []
+                for slot in 0..<range.count {
+                    let r = layout.pillRect(slot: slot, on: page)
+                    #expect(r.width >= 64 && r.height == ShelfLayout.compactPillHeight)
+                    #expect(bounds.contains(r))
+                    for prev in rects { #expect(!prev.intersects(r)) }
+                    rects.append(r)
+                }
+            }
+        }
+    }
+
+    // Commits d6200ec & d7c2d1b & 113a535: Randomized async hiding / focus / menu-bar popup interleaving property.
+    @Test func stageHidingAndPopupFocusInterleavingProperty() async throws {
+        _ = NSApplication.shared
+        let prev = SettingsStore.demo, prevLang = L10n.language
+        defer { SettingsStore.demo = prev; L10n.language = prevLang }
+        var rng = UIBugRNG(seed: 0x113A535)
+
+        for trial in 0..<18 {
+            let placer = WindowPlacer()
+            placer.readEnhancedUI = { _, _ in false }
+            placer.writeEnhancedUI = { _, _, _ in }
+            let coord = Coordinator(demo: true, placer: placer)
+            defer { coord.shutdown() }
+            let cfg = try ConfigLoader.resolve(data: Data(#"{"workspaces":[{"name":"One"},{"name":"Two"},{"name":"Three"}]}"#.utf8)).config
+            let disp = DisplayInfo(id: 1, name: "M", frame: CGRect(x: 0, y: 0, width: 1600, height: 1000),
+                                   visibleFrame: CGRect(x: 0, y: 30, width: 1600, height: 970), isMain: true)
+            coord.screens = [disp]
+            coord.state = WorkspaceState(config: cfg, displays: [disp])
+            let osHidden = NSLock()
+            var hiddenSet: Set<pid_t> = []
+            let hideFailsOnce = trial % 3 == 0
+            coord.stageHideVerifyDelay = 0.03
+            coord.stageFocusRetryDelay = 0.03
+            coord.unhideGraceDelay = 0.03
+            coord.hideApp = { pid in
+                osHidden.withLock { _ = hiddenSet.insert(pid) }
+                return !hideFailsOnce
+            }
+            coord.unhideApp = { pid in
+                osHidden.withLock { _ = hiddenSet.remove(pid) }
+                return true
+            }
+            coord.isAppHidden = { pid in osHidden.withLock { hiddenSet.contains(pid) } }
+            coord.activateApp = { _ in }
+            coord.frontmostPID = { nil }
+            coord.onScreenWindowsByPID = { [:] }
+
+            let wss = coord.state.workspaces(on: disp.id).sorted { $0.index < $1.index }
+            for i in 0..<3 {
+                _ = coord.state.switchTo(wss[i].id, now: .distantPast)
+                let wid = WindowID(UInt32(100 + i))
+                let pid = pid_t(7000 + i)
+                coord.tracker.registerElementForTesting(AXUIElementCreateApplication(pid), id: wid)
+                _ = coord.state.assignNewWindow(.init(id: wid, pid: pid, bundleID: nil, frame: disp.visibleFrame), now: .distantPast)
+            }
+            for _ in 0..<8 {
+                let targetWS = wss[rng.int(in: 0...2)].id
+                let t = coord.state.switchTo(targetWS, now: Date())
+                await withCheckedContinuation { cont in coord.reconcileWindows(focus: t.focusWindow) { cont.resume() } }
+                let pidsToEcho = Array(coord.stageHiddenPIDs)
+                for p in pidsToEcho where rng.bool() {
+                    coord.trackerApplication(p, hidden: true)
+                    #expect(!coord.state.windows.values.contains { $0.pid == p && $0.isAppHidden })
+                }
+                if rng.int(in: 0...3) == 0 {
+                    // Simulate focus leaving an active managed window for a menu bar popup, then verify
+                    // observedFocus clears so background destruction/reconcile preserves focus outside managed windows.
+                    if let activeID = coord.state.focusedWindow ?? coord.state.windows.first(where: { coord.state.isActive($0.value.workspace) })?.key {
+                        coord.trackerWindowFocused(activeID)
+                        #expect(coord.observedFocus == activeID)
+                        coord.trackerFocusLeftManagedWindows(dialogOwnerPID: 7000)
+                        #expect(coord.observedFocus == nil)
+                    }
+                }
+            }
+            // No visible window's PID may be in stageHiddenPIDs.
+            for (wid, w) in coord.state.windows where coord.state.isVisible(wid) {
+                #expect(!coord.stageHiddenPIDs.contains(w.pid))
+            }
+        }
+    }
+
+    @Test func mouseDownCapturesInitialRightEdgeBeforeInwardShrink() throws {
+        _ = NSApplication.shared
+        let prev = SettingsStore.demo, prevLang = L10n.language
+        defer { SettingsStore.demo = prev; L10n.language = prevLang }
+
+        let coord = Coordinator(demo: true)
+        defer { coord.shutdown() }
+        let wid = WindowID(901)
+        let start = CGRect(x: 100, y: 100, width: 400, height: 300)
+        coord.tracker.registerElementForTesting(AXUIElementCreateApplication(9901), id: wid)
+        _ = coord.state.assignNewWindow(.init(id: wid, pid: 9901, bundleID: nil, frame: start), now: .distantPast)
+
+        var screenFrame = start
+        coord.isPrimaryMouseDown = { true }
+        coord.currentMousePoint = { CGPoint(x: 500, y: 250) }
+        coord.onScreenWindows = { [ScreenWindow(id: 901, layer: 0, frame: screenFrame, alpha: 1)] }
+
+        coord.mouseButton(down: true)
+        // Simulate window already shrunk inward by 20pt before the first AX notification arrives.
+        let shrunk = CGRect(x: 100, y: 100, width: 380, height: 300)
+        screenFrame = shrunk
+
+        #expect(coord.isGrabbed(wid))
+        coord.beginInteraction(with: wid)
+        #expect(coord.interaction?.start == start)
+        #expect(coord.interaction?.follow(shrunk) == .resize([.right]))
+        coord.mouseButton(down: false)
+    }
+
+    @Test func mouseDownCapturesInitialRightEdgeBeforeOutwardExpand() throws {
+        _ = NSApplication.shared
+        let prev = SettingsStore.demo, prevLang = L10n.language
+        defer { SettingsStore.demo = prev; L10n.language = prevLang }
+
+        let coord = Coordinator(demo: true)
+        defer { coord.shutdown() }
+        let wid = WindowID(902)
+        let start = CGRect(x: 100, y: 100, width: 400, height: 300)
+        coord.tracker.registerElementForTesting(AXUIElementCreateApplication(9902), id: wid)
+        _ = coord.state.assignNewWindow(.init(id: wid, pid: 9902, bundleID: nil, frame: start), now: .distantPast)
+
+        var screenFrame = start
+        coord.isPrimaryMouseDown = { true }
+        coord.currentMousePoint = { CGPoint(x: 500, y: 250) }
+        coord.onScreenWindows = { [ScreenWindow(id: 902, layer: 0, frame: screenFrame, alpha: 1)] }
+
+        coord.mouseButton(down: true)
+        // Simulate window already grown outward by 20pt before the first AX notification arrives.
+        let expanded = CGRect(x: 100, y: 100, width: 420, height: 300)
+        screenFrame = expanded
+
+        #expect(coord.isGrabbed(wid))
+        coord.beginInteraction(with: wid)
+        #expect(coord.interaction?.start == start)
+        #expect(coord.interaction?.follow(expanded) == .resize([.right]))
+        #expect(coord.interaction?.follow(CGRect(x: 100, y: 100, width: 450, height: 300)) == .resize([.right]))
+        coord.mouseButton(down: false)
+    }
+
+    @Test func mouseDownHitTestingUsesLiveScreenWindowsNotStaleModelFrame() throws {
+        _ = NSApplication.shared
+        let prev = SettingsStore.demo, prevLang = L10n.language
+        defer { SettingsStore.demo = prev; L10n.language = prevLang }
+
+        let coord = Coordinator(demo: true)
+        defer { coord.shutdown() }
+        let wid = WindowID(903)
+        let staleFrame = CGRect(x: 100, y: 100, width: 400, height: 300)
+        let liveFrame = CGRect(x: 600, y: 100, width: 400, height: 300)
+        coord.tracker.registerElementForTesting(AXUIElementCreateApplication(9903), id: wid)
+        _ = coord.state.assignNewWindow(.init(id: wid, pid: 9903, bundleID: nil, frame: staleFrame), now: .distantPast)
+
+        coord.isPrimaryMouseDown = { true }
+        coord.currentMousePoint = { CGPoint(x: 1000, y: 250) }
+        coord.onScreenWindows = { [ScreenWindow(id: 903, layer: 0, frame: liveFrame, alpha: 1)] }
+
+        coord.mouseButton(down: true)
+        #expect(coord.press?.candidates[wid] == liveFrame)
+        #expect(coord.isGrabbed(wid))
+        coord.mouseButton(down: false)
     }
 }

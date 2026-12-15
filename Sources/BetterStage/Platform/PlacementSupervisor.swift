@@ -21,14 +21,15 @@ final class PlacementSupervisor {
     private struct Episode { let request: Request; var check: PlacementCheck; let token: Int; var answered = false }
     private let placer: WindowPlacer
     private var targets: [WindowID: Target] = [:], leftAt: [WindowID: CGRect] = [:], stale: Set<WindowID> = []
-    private var running: [WindowID: Int] = [:], episodes: [WindowID: Episode] = [:]
+    private(set) var possiblyParked: Set<WindowID> = []
+    private var runningSubmissions: [WindowID: Set<UInt64>] = [:], episodes: [WindowID: Episode] = [:], nextSubmissionID: UInt64 = 0
     private var pendingChecks: [WindowID: (token: Int, fireAt: ContinuousClock.Instant)] = [:]
-    private var checkWork: DispatchWorkItem?, budgets: [WindowID: CorrectionBudget] = [:], lastToken = 0
+    private var checkWork: DispatchWorkItem?, budgets: [WindowID: CorrectionBudget] = [:], lastToken = 0, drainGeneration: UInt64 = 0
 
     init(placer: WindowPlacer) { self.placer = placer }
     func target(of id: WindowID) -> Target? { targets[id] }
     func frame(of id: WindowID) -> CGRect? { leftAt[id] ?? { if case .shown(let f) = targets[id] { f } else { nil } }() }
-    func isPlacing(_ id: WindowID) -> Bool { running[id] != nil }
+    func isPlacing(_ id: WindowID) -> Bool { runningSubmissions[id]?.isEmpty == false }
 
     func apply(_ requests: [Request], focus: WindowPlacer.Focus?, completion: (() -> Void)? = nil) {
         let changed = requests.filter { targets[$0.id] != $0.target || stale.contains($0.id) }
@@ -40,7 +41,10 @@ final class PlacementSupervisor {
     }
 
     func applyNow(_ requests: [Request]) {
-        for r in requests { targets[r.id] = r.target; episodes[r.id] = nil }
+        for r in requests {
+            targets[r.id] = r.target; episodes[r.id] = nil
+            if case .parked = r.target { possiblyParked.insert(r.id) } else { possiblyParked.remove(r.id) }
+        }
         placer.applyNow(requests.map(\.operation))
     }
 
@@ -57,12 +61,19 @@ final class PlacementSupervisor {
         episodes[request.id] = makeEpisode(request); pendingChecks[request.id] = nil; submit([request], focus: nil, completion: nil)
     }
 
-    func record(_ id: WindowID, at frame: CGRect) { targets[id] = .shown(frame); leftAt[id] = nil; episodes[id] = nil }
+    func record(_ id: WindowID, at frame: CGRect) { targets[id] = .shown(frame); leftAt[id] = nil; episodes[id] = nil; possiblyParked.remove(id) }
     func invalidate(_ id: WindowID) { targets[id] = nil; leftAt[id] = nil; episodes[id] = nil; pendingChecks[id] = nil }
     func invalidateParked() { for (id, t) in targets { if case .parked = t { invalidate(id) } } }
     func forget(pid: pid_t) { placer.forget(pid: pid) }
-    func readTitles(_ w: [(id: WindowID, pid: pid_t, element: AXUIElement)], completion: @escaping @MainActor ([WindowID: String]) -> Void) { placer.readTitles(w, completion: completion) }
-    func forget(_ id: WindowID) { invalidate(id); placer.forget(window: id); stale.remove(id); running[id] = nil; budgets[id] = nil }
+    func readTitles(_ w: [(id: WindowID, pid: pid_t, element: AXUIElement)], completion: @escaping @Sendable @MainActor ([WindowID: String]) -> Void) { placer.readTitles(w, completion: completion) }
+    func forget(_ id: WindowID) { invalidate(id); possiblyParked.remove(id); placer.forget(window: id); stale.remove(id); runningSubmissions[id] = nil; budgets[id] = nil }
+
+    func drain() {
+        drainGeneration &+= 1
+        checkWork?.cancel(); checkWork = nil
+        pendingChecks.removeAll(); episodes.removeAll(); targets.removeAll(); leftAt.removeAll(); stale.removeAll(); possiblyParked.removeAll()
+        placer.drain()
+    }
 
     private func makeEpisode(_ request: Request) -> Episode {
         lastToken += 1
@@ -72,11 +83,27 @@ final class PlacementSupervisor {
 
     private func submit(_ requests: [Request], focus: WindowPlacer.Focus?, completion: (() -> Void)?) {
         guard !requests.isEmpty || focus != nil else { completion?(); return }
-        for r in requests { running[r.id, default: 0] += 1 }
+        nextSubmissionID &+= 1
+        let sid = nextSubmissionID, dgen = drainGeneration
+        for r in requests {
+            runningSubmissions[r.id, default: []].insert(sid)
+            if case .parked = r.target { possiblyParked.insert(r.id) }
+        }
         let tokens = requests.compactMap { r in episodes[r.id].map { (r.id, $0.token) } }
         placer.apply(requests.map(\.operation), focus: focus) { [weak self] answered in
             guard let self else { return }
-            for r in requests { self.running[r.id] = self.running[r.id].flatMap { $0 > 1 ? $0 - 1 : nil } }
+            for r in requests {
+                if var set = self.runningSubmissions[r.id] {
+                    set.remove(sid)
+                    self.runningSubmissions[r.id] = set.isEmpty ? nil : set
+                }
+            }
+            guard self.drainGeneration == dgen else { completion?(); return }
+            for r in requests {
+                if case .shown = r.target, answered.contains(r.id), self.targets[r.id] == r.target {
+                    self.possiblyParked.remove(r.id)
+                }
+            }
             var queued = false
             for (id, token) in tokens {
                 guard var ep = self.episodes[id], ep.token == token else { continue }
@@ -103,7 +130,8 @@ final class PlacementSupervisor {
             pendingChecks[id] = nil; guard let ep = episodes[id], ep.token == entry.token else { continue }
             batch.append((id, ep.request.pid, ep.request.element)); tokens[id] = entry.token
         }
-        armCheckTimer(); if !batch.isEmpty { placer.readFrames(batch) { [weak self] frames in self?.judgeBatch(tokens, frames: frames) } }
+        let dgen = drainGeneration
+        armCheckTimer(); if !batch.isEmpty { placer.readFrames(batch) { [weak self] frames in guard let self, self.drainGeneration == dgen else { return }; self.judgeBatch(tokens, frames: frames) } }
     }
 
     func seedEpisodeForTest(_ request: Request, answered: Bool = true) -> Int {

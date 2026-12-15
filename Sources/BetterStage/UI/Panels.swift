@@ -36,7 +36,7 @@ final class OverlayPanel: NSPanel {
         if self.frame != target { setFrame(target, display: true) }
     }
 
-    func fade(to alpha: CGFloat, duration: TimeInterval, completion: (() -> Void)? = nil) {
+    func fade(to alpha: CGFloat, duration: TimeInterval, completion: (@Sendable @MainActor () -> Void)? = nil) {
         NSAnimationContext.runAnimationGroup { ctx in
             ctx.duration = Motion.reduceMotion ? min(duration, 0.12) : duration
             ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
@@ -44,9 +44,14 @@ final class OverlayPanel: NSPanel {
         } completionHandler: { MainActor.assumeIsolated { completion?() } }
     }
 
-    func dismissFadeOut(duration: TimeInterval, stillClosed: @escaping @MainActor () -> Bool) {
+    func dismissFadeOut(duration: TimeInterval, stillClosed: @escaping @Sendable @MainActor () -> Bool) {
         ignoresMouseEvents = true
         fade(to: 0, duration: duration) { [weak self] in if stillClosed() { self?.orderOut(nil) } }
+    }
+
+    func orderBehindCover(_ cover: UInt32?, defaultLevel: NSWindow.Level, showWhenUncovered: Bool) {
+        if let cover { level = .normal; order(.below, relativeTo: Int(cover)) }
+        else { level = defaultLevel; if showWhenUncovered { orderFrontRegardless() } }
     }
 }
 
@@ -73,7 +78,7 @@ final class FirstMouseHostingView<Content: View>: NSHostingView<Content> {
 enum WallpaperCache {
     private static var images: [String: CGImage] = [:], loading: Set<String> = []
 
-    static func image(for display: DisplayID, maxPixels: Int = 720, completion: @escaping (CGImage?) -> Void) {
+    static func image(for display: DisplayID, maxPixels: Int = 720, completion: @escaping @Sendable @MainActor (CGImage?) -> Void) {
         guard let screen = NSScreen.screen(for: display), let url = NSWorkspace.shared.desktopImageURL(for: screen) else {
             completion(nil); return
         }

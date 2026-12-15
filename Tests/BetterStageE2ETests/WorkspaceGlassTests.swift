@@ -17,7 +17,7 @@ struct WorkspaceGlassTests {
         spacing: (gap: Double, outerInset: Double), shelfPinned: Bool
     ) {
         let visibleFrame = CGRect(x: 160, y: 80, width: 640, height: 480)
-        let settings = StageSettings(gap: spacing.gap, shelfPinned: shelfPinned, shelfHeight: 90)
+        let settings = StageSettings(gap: spacing.gap, shelfPinned: shelfPinned)
         let windowFrame = StageGeometry.availableFrame(visibleFrame: visibleFrame, settings: settings)
         let glassFrame = StageGeometry.workspaceGlassFrame(visibleFrame: visibleFrame, settings: settings)
         let top = shelfPinned ? StageGeometry.shelfFrame(visibleFrame: visibleFrame, settings: settings).maxY : visibleFrame.minY
@@ -165,7 +165,7 @@ struct WorkspaceGlassTests {
         controller.windowsOnScreen = { [] }
         defer { controller.close() }
         let visibleFrame = CGRect(x: 160, y: 80, width: 640, height: 480)
-        let settings = StageSettings(gap: 12, shelfPinned: true, shelfHeight: 90)
+        let settings = StageSettings(gap: 12, shelfPinned: true)
         let workspace = Workspace(id: WorkspaceID(1), index: 1, name: "Code")
         let content = WorkspaceSurfaceModel.Content(workspace: workspace, windows: [:], focus: nil, appName: { _ in "" })
         controller.show(content, visibleFrame: visibleFrame, settings: settings, demo: false)
@@ -179,7 +179,7 @@ struct WorkspaceGlassTests {
         let effect = try #require(glass.subviews.compactMap { $0 as? NSGlassEffectView }.first)
         #expect(backdrop.ignoresMouseEvents)
         #expect(ScreenSpace.toAX(backdrop.frame) == visibleFrame)
-        #expect(glass.frame == CGRect(x: 2, y: 46, width: 636, height: 330))
+        #expect(glass.frame == CGRect(x: 2, y: 46, width: 636, height: 388))
         #expect(glass.hitTest(CGPoint(x: glass.frame.midX, y: glass.frame.midY)) == nil)
         #expect(effect.style == .clear)
         #expect(effect.alphaValue == 1.0)

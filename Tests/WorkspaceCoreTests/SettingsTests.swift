@@ -51,9 +51,7 @@ struct StoredSettingsTests {
 
     @Test func editsSurviveEncoding() throws {
         var settings = StoredSettings()
-        settings.style = "glass"
         settings.shelf[orNew: .init()].pinned = true
-        settings.shelf[orNew: .init()].height = 200
         settings.gaps[orNew: .init()].inner = 4
         settings.layout[orNew: .init()].defaultMode = "deck"
         settings.workspaces = [.init(name: "Code", layout: "free", color: "#FF0000"), .init()]
@@ -64,8 +62,7 @@ struct StoredSettingsTests {
         let result = resolve(decoded)
         #expect(result.warnings.isEmpty)
         let config = result.config
-        #expect(config.style == .glass)
-        #expect(config.stage.shelfPinned && config.stage.shelfHeight == 200)
+        #expect(config.stage.shelfPinned)
         #expect(config.layout.innerGap == 4 && config.layout.defaultMode == .stack)
         #expect(config.workspaces.map(\.label) == ["Code", "2"])
         #expect(config.workspaces[0].layout == .float && config.workspaces[0].color == StageColor(hex: "#FF0000"))
@@ -73,19 +70,11 @@ struct StoredSettingsTests {
         #expect(config.floatRules == [FloatRule(bundleID: "com.tinyspeck.slackmacgap", titleContains: "Huddle")])
     }
 
-    @Test func shelfStylePersistsCompactAndWarnsOnInvalidValue() throws {
-        var settings = StoredSettings()
-        settings.shelf[orNew: .init()].style = "compact"
-        let decoded = try JSONDecoder().decode(StoredSettings.self, from: JSONEncoder().encode(settings))
-        let result = resolve(decoded)
+    @Test func legacyStyleAndShelfKeysDecodeGracefullyWithoutWarnings() throws {
+        let json = #"{"style":"classic","shelf":{"pinned":true,"style":"cards","height":180}}"#
+        let result = try ConfigLoader.resolve(data: Data(json.utf8))
         #expect(result.warnings.isEmpty)
-        #expect(result.config.stage.shelfStyle == .compact)
-
-        var invalid = StoredSettings()
-        invalid.shelf[orNew: .init()].style = "strip"
-        let badResult = resolve(invalid)
-        #expect(badResult.warnings.count == 1)
-        #expect(badResult.config.stage.shelfStyle == .cards)
+        #expect(result.config.stage.shelfPinned)
     }
 }
 
@@ -107,8 +96,8 @@ struct SettingsAcrossVersionsTests {
         }
         """#
         let settings = try JSONDecoder().decode(StoredSettings.self, from: Data(stored.utf8))
-        #expect(settings.theme == "dark" && settings.style == nil)
-        #expect(settings.shelf?.pinned == true && settings.shelf?.height == nil)
+        #expect(settings.theme == "dark")
+        #expect(settings.shelf?.pinned == true)
         #expect(settings.workspaces?.map(\.name) == ["Code", "Web"])
         #expect(settings.workspaces?[0].color == nil && settings.workspaces?[1].layout == "deck")
         #expect(settings.appRules?.map(\.bundleId) == ["com.apple.Safari"])

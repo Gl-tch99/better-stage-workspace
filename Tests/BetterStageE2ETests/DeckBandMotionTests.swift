@@ -119,7 +119,7 @@ struct DeckBandMotionTests {
     // MARK: - Single Backdrop & Overflow Invariants
 
     @Test(arguments: [2, 4, 8])
-    func classicDeckBandUsesExactlyOneVisualEffectView(totalCards: Int) throws {
+    func glassDeckBandRendersSingleBackdropWithoutVisualEffectBloat(totalCards: Int) throws {
         _ = NSApplication.shared
         let peekingCount = totalCards - 1
         let visibleCount = min(peekingCount, WindowStack.maxVisiblePeeking)
@@ -132,7 +132,6 @@ struct DeckBandMotionTests {
                      accent: StageColor.palette[0], animated: false)
 
         let appearance = StageAppearance()
-        appearance.style = .classic
         appearance.theme = .dark
         appearance.effectiveIsDark = true
         appearance.reduceTransparency = false
@@ -146,7 +145,7 @@ struct DeckBandMotionTests {
         win.displayIfNeeded()
         let vfxCount = Self.countVisualEffectViews(in: host)
         win.orderOut(nil)
-        #expect(vfxCount == 1)
+        #expect(vfxCount == 0)
     }
 
     @Test func overflowDeckBandFitsCappedHeightWithRecedingEdges() throws {
@@ -253,15 +252,13 @@ struct DeckBandMotionTests {
 
     @Test func deckBandAndFanRenderCleanlyAcrossFullStyleAccessibilityMatrix() throws {
         _ = NSApplication.shared
-        let styles: [(String, InterfaceStyle, Bool, Bool, Bool)] = [
-            ("Classic Dark", .classic, true, false, false),
-            ("Classic Light", .classic, false, false, false),
-            ("Glass Dark", .glass, true, false, false),
-            ("Glass Light", .glass, false, false, false),
-            ("ReduceTrans Dark", .classic, true, true, false),
-            ("ReduceTrans Light", .classic, false, true, false),
-            ("IncContrast Dark", .classic, true, true, true),
-            ("IncContrast Light", .classic, false, true, true),
+        let styles: [(String, Bool, Bool, Bool)] = [
+            ("Glass Dark", true, false, false),
+            ("Glass Light", false, false, false),
+            ("ReduceTrans Dark", true, true, false),
+            ("ReduceTrans Light", false, true, false),
+            ("IncContrast Dark", true, true, true),
+            ("IncContrast Light", false, true, true),
         ]
 
         let iconBlue = Self.makeSolidIcon(color: .systemBlue, size: 64)
@@ -270,9 +267,8 @@ struct DeckBandMotionTests {
         let iconPurple = Self.makeSolidIcon(color: .systemPurple, size: 64)
         let icons = [iconBlue, iconOrange, iconGreen, iconPurple]
 
-        func makeBandRow(label: String, style: InterfaceStyle, dark: Bool, rt: Bool, ic: Bool, total: Int) -> some View {
+        func makeBandRow(label: String, dark: Bool, rt: Bool, ic: Bool, total: Int) -> some View {
             let app = StageAppearance()
-            app.style = style
             app.theme = dark ? .dark : .light
             app.effectiveIsDark = dark
             app.reduceTransparency = rt
@@ -306,7 +302,6 @@ struct DeckBandMotionTests {
 
         // Verify performance budget on 4 visible + overflow DeckBand
         let perfApp = StageAppearance()
-        perfApp.style = .classic
         perfApp.theme = .dark
         perfApp.effectiveIsDark = true
         let perfIDs = (1...7).map { WindowID(UInt32($0)) }
@@ -329,9 +324,8 @@ struct DeckBandMotionTests {
         #expect(renderSamples[renderSamples.count / 2] < 12.0)
 
         // Verify DeckFanView renders cleanly across configurations
-        func makeFanCell(label: String, style: InterfaceStyle, dark: Bool, rt: Bool, ic: Bool) -> some View {
+        func makeFanCell(label: String, dark: Bool, rt: Bool, ic: Bool) -> some View {
             let app = StageAppearance()
-            app.style = style
             app.theme = dark ? .dark : .light
             app.effectiveIsDark = dark
             app.reduceTransparency = rt
@@ -377,15 +371,15 @@ struct DeckBandMotionTests {
                     .font(.system(size: 15, weight: .bold))
                     .foregroundStyle(.white)
                 ForEach(Array(styles.enumerated()), id: \.offset) { _, cfg in
-                    let (label, style, dark, rt, ic) = cfg
+                    let (label, dark, rt, ic) = cfg
                     HStack(spacing: 12) {
                         Text(label)
                             .font(.system(size: 11, weight: .semibold, design: .monospaced))
                             .foregroundStyle(.white)
                             .frame(width: 145, alignment: .leading)
-                        makeBandRow(label: label, style: style, dark: dark, rt: rt, ic: ic, total: 2)
-                        makeBandRow(label: label, style: style, dark: dark, rt: rt, ic: ic, total: 4)
-                        makeBandRow(label: label, style: style, dark: dark, rt: rt, ic: ic, total: 8)
+                        makeBandRow(label: label, dark: dark, rt: rt, ic: ic, total: 2)
+                        makeBandRow(label: label, dark: dark, rt: rt, ic: ic, total: 4)
+                        makeBandRow(label: label, dark: dark, rt: rt, ic: ic, total: 8)
                     }
                 }
             }
@@ -397,15 +391,15 @@ struct DeckBandMotionTests {
             #expect(bandRep.pixelsWide > 800 && bandRep.pixelsHigh > 600)
 
             let fanSheet = VStack(alignment: .leading, spacing: 12) {
-                Text("DeckFan Matrix: (Classic / Glass / ReduceTrans / IncContrast) × (Dark / Light)")
+                Text("DeckFan Matrix: (Glass / ReduceTrans / IncContrast) × (Dark / Light)")
                     .font(.system(size: 15, weight: .bold))
                     .foregroundStyle(.white)
-                ForEach(0..<4, id: \.self) { row in
+                ForEach(0..<3, id: \.self) { row in
                     let left = styles[row * 2]
                     let right = styles[row * 2 + 1]
                     HStack(spacing: 12) {
-                        makeFanCell(label: left.0, style: left.1, dark: left.2, rt: left.3, ic: left.4)
-                        makeFanCell(label: right.0, style: right.1, dark: right.2, rt: right.3, ic: right.4)
+                        makeFanCell(label: left.0, dark: left.1, rt: left.2, ic: left.3)
+                        makeFanCell(label: right.0, dark: right.1, rt: right.2, ic: right.3)
                     }
                 }
             }
@@ -417,7 +411,7 @@ struct DeckBandMotionTests {
             #expect(fanRep.pixelsWide > 800 && fanRep.pixelsHigh > 600)
         } else {
             // Fast in-memory host verification across all matrix styles.
-            let sample = makeFanCell(label: "Sanity", style: .glass, dark: true, rt: false, ic: false)
+            let sample = makeFanCell(label: "Sanity", dark: true, rt: false, ic: false)
             let host = NSHostingView(rootView: sample)
             host.frame = CGRect(x: 0, y: 0, width: 640, height: 400)
             host.layoutSubtreeIfNeeded()

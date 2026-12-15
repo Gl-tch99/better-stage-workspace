@@ -192,7 +192,8 @@ struct E2EFailure: Error, CustomStringConvertible {
     let description: String
 }
 
-func until(_ timeout: TimeInterval = 5, _ condition: () -> Bool) async throws {
+@MainActor
+func until(_ timeout: TimeInterval = 5, _ condition: @MainActor () -> Bool) async throws {
     let deadline = Date().addingTimeInterval(timeout)
     while !condition() {
         guard Date() < deadline else { throw E2EFailure(description: "timed out after \(timeout) s") }

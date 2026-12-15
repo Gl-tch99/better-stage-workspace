@@ -19,7 +19,7 @@ struct LayoutConfigTests {
           "layout": { "default": "free" },
           "workspaces": [ { "name": "代码", "layout": "tiles" }, { "name": "设计", "layout": "deck" }, { "name": "自由", "layout": "free" } ],
           "gaps": { "outer": 20, "inner": 4 },
-          "shelf": { "pinned": true, "height": 9999 },
+          "shelf": { "pinned": true },
           "overviewKey": "off",
           "fanDeckOnHold": true,
           "holdDelay": 0.5
@@ -28,7 +28,7 @@ struct LayoutConfigTests {
         #expect(result.warnings.isEmpty)
         #expect(result.config.layout == LayoutSettings(defaultMode: .float, innerGap: 4))
         #expect(result.config.workspaces.map(\.layout) == [.bsp, .stack, .float])
-        #expect(result.config.stage == StageSettings(gap: 20, shelfPinned: true, shelfHeight: 220,
+        #expect(result.config.stage == StageSettings(gap: 20, shelfPinned: true,
                                                      overviewKey: .off, fanDeckOnHold: true, holdDelay: 0.5))
     }
 
@@ -160,24 +160,13 @@ struct ThemeConfigTests {
     }
 }
 
-@Suite("Interface style configuration")
-struct InterfaceStyleConfigTests {
-    @Test func styleDefaultsToClassicAndIsRead() throws {
-        #expect(try resolve("{}").config.style == .classic)
-        #expect(try resolve(#"{ "style": "classic" }"#).config.style == .classic)
-        #expect(try resolve(#"{ "style": "glass" }"#).config.style == .glass)
-        #expect(try resolve(#"{ "style": " Glass " }"#).config.style == .glass)
-        #expect(try resolve(#"{ "style": "CLASSIC" }"#).config.style == .classic)
-    }
-
-    @Test func unknownStylesWarnInConfiguredLanguageAndFallBackToClassic() throws {
-        let english = try resolve(#"{ "style": "frosted" }"#)
-        #expect(english.config.style == .classic)
-        #expect(english.warnings == [#"Interface style "frosted" is invalid; expected classic or glass. Using classic"#])
-
-        let chinese = try resolve(#"{ "style": "frosted", "language": "zh" }"#)
-        #expect(chinese.config.style == .classic)
-        #expect(chinese.warnings == ["界面风格“frosted”无效，可选 classic、glass，已使用经典风格"])
+@Suite("Legacy config tolerance")
+struct LegacyInterfaceConfigTests {
+    @Test func removedInterfaceStyleKeyIsIgnoredWithoutWarnings() throws {
+        for raw in ["{}", #"{ "style": "classic" }"#, #"{ "style": "glass" }"#, #"{ "style": "frosted" }"#] {
+            let res = try resolve(raw)
+            #expect(res.warnings.isEmpty)
+        }
     }
 }
 

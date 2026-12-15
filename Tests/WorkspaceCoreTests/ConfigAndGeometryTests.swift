@@ -89,7 +89,7 @@ struct GeometryTests {
                 == glassArea.insetBy(dx: 12, dy: 12))
         #expect(StageGeometry.workspaceGlassFrame(visibleFrame: visible, settings: settings) == glassArea)
         #expect(StageGeometry.shelfFrame(visibleFrame: visible, settings: settings)
-                == CGRect(x: gap, y: 30 + gap, width: 1600 - 2 * gap, height: 104))
+                == CGRect(x: gap, y: 34, width: 1600 - 2 * gap, height: 40))
         #expect(StageGeometry.taskbarFrame(visibleFrame: visible) == CGRect(x: 0, y: 956, width: 1600, height: 44))
     }
 
@@ -112,25 +112,16 @@ struct GeometryTests {
     }
 
     @Test(arguments: [
-        (0.0, CGRect(x: 0, y: 150, width: 1600, height: 806)),
-        (8.0, CGRect(x: 2, y: 160, width: 1596, height: 794)),
+        (0.0, CGRect(x: 0, y: 74, width: 1600, height: 882)),
+        (8.0, CGRect(x: 2, y: 76, width: 1596, height: 878)),
     ])
     func aPinnedShelfReservesItsBand(gap: Double, glassArea: CGRect) {
-        let settings = StageSettings(gap: gap, shelfPinned: true, shelfHeight: 120)
-        #expect(StageGeometry.shelfFrame(visibleFrame: visible, settings: settings)
-                == CGRect(x: gap, y: 30 + gap, width: 1600 - 2 * gap, height: 120))
+        let settings = StageSettings(gap: gap, shelfPinned: true)
+        let expectedShelf = CGRect(x: gap, y: 34, width: 1600 - 2 * gap, height: StageGeometry.compactShelfHeight + 2)
+        #expect(StageGeometry.shelfFrame(visibleFrame: visible, settings: settings) == expectedShelf)
         #expect(StageGeometry.workspaceGlassFrame(visibleFrame: visible, settings: settings) == glassArea)
         #expect(StageGeometry.availableFrame(visibleFrame: visible, settings: settings)
                 == glassArea.insetBy(dx: 12, dy: 12))
-    }
-
-    @Test func aPinnedCompactShelfReservesSlimTopBand() {
-        let settings = StageSettings(gap: 12, shelfPinned: true, shelfHeight: 120, shelfStyle: .compact)
-        let expectedShelf = CGRect(x: 12, y: 34, width: 1576, height: StageGeometry.compactShelfHeight + 2)
-        #expect(StageGeometry.shelfFrame(visibleFrame: visible, settings: settings) == expectedShelf)
-        #expect(expectedShelf.maxY == 74)
-        let glass = StageGeometry.workspaceGlassFrame(visibleFrame: visible, settings: settings)
-        #expect(glass == CGRect(x: 2, y: 76, width: 1596, height: 878))
     }
 
     @Test(arguments: [false, true])

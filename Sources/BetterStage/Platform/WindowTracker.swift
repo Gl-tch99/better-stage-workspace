@@ -1,5 +1,5 @@
 import AppKit
-import ApplicationServices
+@preconcurrency import ApplicationServices
 import WorkspaceCore
 
 struct TrackedWindow {
@@ -60,7 +60,7 @@ final class WindowTracker {
 
     func start() {
         let nc = NSWorkspace.shared.notificationCenter
-        func watch(_ name: Notification.Name, _ body: @escaping @MainActor (NSRunningApplication) -> Void) {
+        func watch(_ name: Notification.Name, _ body: @escaping @Sendable @MainActor (NSRunningApplication) -> Void) {
             tokens.append(nc.addObserver(forName: name, object: nil, queue: .main) { note in
                 if let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication { MainActor.assumeIsolated { body(app) } }
             })
@@ -312,7 +312,8 @@ final class WindowTracker {
             pendingDeferredMenuBarClick = nil
         }
         if activeMenuBarPopup?.pid != pid { activeMenuBarPopup = nil }
-        let candidates = onScreenMenuBarPopups(pid)
+        let needsMenuBarCheck = activeMenuBarPopup != nil || isFreshMenuBarClick() || !allowMenuBarDefer
+        let candidates = needsMenuBarCheck ? onScreenMenuBarPopups(pid) : []
         let endedSession = activeMenuBarPopup?.pid == pid ? activeMenuBarPopup : nil
         if isActiveMenuBarPopupStillVisible(for: pid, in: candidates) {
             transitionMenuBarPopupSessionIfNeeded(for: pid, in: candidates)
@@ -399,5 +400,6 @@ final class WindowTracker {
 private func trackerCallback(_ observer: AXObserver, _ element: AXUIElement, _ notification: CFString, _ refcon: UnsafeMutableRawPointer?) {
     guard let refcon else { return }
     let tracker = Unmanaged<WindowTracker>.fromOpaque(refcon).takeUnretainedValue(), name = notification as String
-    MainActor.assumeIsolated { tracker.handle(name, element: element) }
+    nonisolated(unsafe) let el = element
+    MainActor.assumeIsolated { tracker.handle(name, element: el) }
 }

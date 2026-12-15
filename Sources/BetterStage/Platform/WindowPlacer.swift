@@ -1,12 +1,12 @@
 import AppKit
-import ApplicationServices
+@preconcurrency import ApplicationServices
 import WorkspaceCore
 
 final class WindowPlacer: @unchecked Sendable {
-    enum Action { case show(CGRect), park(CGPoint) }
-    struct Operation { let id: WindowID, pid: pid_t, element: AXUIElement, action: Action }
-    struct Focus { let app: AXUIElement, window: AXUIElement }
-    private struct Stamped { let operation: Operation, serial: UInt64 }
+    enum Action: Sendable { case show(CGRect), park(CGPoint) }
+    struct Operation: @unchecked Sendable { let id: WindowID, pid: pid_t, element: AXUIElement, action: Action }
+    struct Focus: @unchecked Sendable { let app: AXUIElement, window: AXUIElement }
+    private struct Stamped: @unchecked Sendable { let operation: Operation, serial: UInt64 }
 
     struct EnhancedUICache {
         static let falseTTL: Duration = .seconds(30)
@@ -21,16 +21,19 @@ final class WindowPlacer: @unchecked Sendable {
     private let queue = DispatchQueue(label: "dev.betterstage.placer", qos: .userInteractive)
     private let titleQueue = DispatchQueue(label: "dev.betterstage.placer.titles", qos: .utility, attributes: .concurrent)
     private let lock = NSLock()
-    private var newest: [WindowID: UInt64] = [:], serial: UInt64 = 0, titleSerial: UInt64 = 0, latestTitleSerial: [WindowID: UInt64] = [:]
+    private var newest: [WindowID: UInt64] = [:], serial: UInt64 = 0, generation: UInt64 = 0, titleSerial: UInt64 = 0, latestTitleSerial: [WindowID: UInt64] = [:]
     private var enhancedUICache = EnhancedUICache()
 
     var readTitle: @Sendable (AXUIElement) -> String? = { $0.title }
     var readEnhancedUI: @Sendable (pid_t, AXUIElement) -> Bool? = { _, app in app.bool(WindowPlacer.enhancedUserInterface) }
     var writeEnhancedUI: @Sendable (pid_t, AXUIElement, Bool) -> Void = { _, app, v in app.setBool(WindowPlacer.enhancedUserInterface, v) }
 
-    func apply(_ operations: [Operation], focus: Focus?, completion: (@MainActor (_ answered: Set<WindowID>) -> Void)? = nil) {
+    func apply(_ operations: [Operation], focus: Focus?, completion: (@Sendable @MainActor (_ answered: Set<WindowID>) -> Void)? = nil) {
         guard !operations.isEmpty || focus != nil else { return }
-        let stamped = stamp(operations)
+        let (stamped, gen) = lock.withLock {
+            let s = operations.map { serial += 1; newest[$0.id] = serial; return Stamped(operation: $0, serial: serial) }
+            return (s, generation)
+        }
         queue.async {
             let rawShows = stamped.filter { if case .show = $0.operation.action { true } else { false } }
             let rawParks = stamped.filter { if case .park = $0.operation.action { true } else { false } }
@@ -40,26 +43,30 @@ final class WindowPlacer: @unchecked Sendable {
                 if rawParkPIDs.contains(pid) { keptSuspended.update { $0[pid] = app }; return nil }
                 return app
             }
-            if let focus { focus.app.setBool(kAXFrontmostAttribute, true); focus.window.setBool(kAXMainAttribute, true); focus.window.raise() }
+            if let focus, self.lock.withLock({ self.generation == gen }) {
+                focus.app.setBool(kAXFrontmostAttribute, true); focus.window.setBool(kAXMainAttribute, true); focus.window.raise()
+            }
             let claimedParks = rawParks.filter(self.claim), claimedParkPIDs = Set(claimedParks.map(\.operation.pid))
             answered.formUnion(self.runGrouped(claimedParks) { keptSuspended.value[$0] ?? self.suspendEnhancedAnimation(for: $0) })
             let leftover = keptSuspended.value.compactMap { pid, app in !claimedParkPIDs.contains(pid) ? app.map { (pid, $0) } : nil }
             if !leftover.isEmpty { DispatchQueue.concurrentPerform(iterations: leftover.count) { self.writeEnhancedUI(leftover[$0].0, leftover[$0].1, true) } }
-            if let completion { DispatchQueue.main.async { MainActor.assumeIsolated { completion(answered) } } }
+            let finalAnswered = answered
+            if let completion { DispatchQueue.main.async { MainActor.assumeIsolated { completion(finalAnswered) } } }
         }
     }
 
-    func readFrames(_ windows: [(id: WindowID, pid: pid_t, element: AXUIElement)], completion: @escaping @MainActor ([WindowID: CGRect]) -> Void) {
+    func readFrames(_ windows: [(id: WindowID, pid: pid_t, element: AXUIElement)], completion: @escaping @Sendable @MainActor ([WindowID: CGRect]) -> Void) {
         queue.async {
             let groups = Array(Dictionary(grouping: windows, by: \.pid).values), frames = Collector<[WindowID: CGRect]>([:])
             DispatchQueue.concurrentPerform(iterations: groups.count) { i in
                 for w in groups[i] { if let f = w.element.frame { frames.update { $0[w.id] = f } } }
             }
-            DispatchQueue.main.async { MainActor.assumeIsolated { completion(frames.value) } }
+            let result = frames.value
+            DispatchQueue.main.async { MainActor.assumeIsolated { completion(result) } }
         }
     }
 
-    func readTitles(_ windows: [(id: WindowID, pid: pid_t, element: AXUIElement)], completion: @escaping @MainActor ([WindowID: String]) -> Void) {
+    func readTitles(_ windows: [(id: WindowID, pid: pid_t, element: AXUIElement)], completion: @escaping @Sendable @MainActor ([WindowID: String]) -> Void) {
         guard !windows.isEmpty else { DispatchQueue.main.async { MainActor.assumeIsolated { completion([:]) } }; return }
         let stamped: [(id: WindowID, pid: pid_t, element: AXUIElement, serial: UInt64)] = lock.withLock {
             windows.map { titleSerial += 1; latestTitleSerial[$0.id] = titleSerial; return ($0.id, $0.pid, $0.element, titleSerial) }
@@ -85,7 +92,26 @@ final class WindowPlacer: @unchecked Sendable {
 
     func forget(pid: pid_t) { lock.withLock { enhancedUICache.forget(pid: pid) } }
     func forget(window id: WindowID) { lock.withLock { newest[id] = nil; latestTitleSerial[id] = nil } }
-    func applyNow(_ operations: [Operation]) { let s = stamp(operations); queue.sync { _ = runGrouped(s.filter(claim)) { suspendEnhancedAnimation(for: $0) } } }
+    func applyNow(_ operations: [Operation]) {
+        guard !operations.isEmpty else { return }
+        let s = lock.withLock {
+            generation &+= 1
+            newest.removeAll()
+            latestTitleSerial.removeAll()
+            return operations.map { serial += 1; newest[$0.id] = serial; return Stamped(operation: $0, serial: serial) }
+        }
+        queue.sync { _ = runGrouped(s.filter(claim)) { suspendEnhancedAnimation(for: $0) } }
+    }
+
+    /// Cancels queued work and blocks until any in-flight `apply` batch finishes restoring `AXEnhancedUserInterface`.
+    func drain() {
+        lock.withLock {
+            generation &+= 1
+            newest.removeAll()
+            latestTitleSerial.removeAll()
+        }
+        queue.sync {}
+    }
 
     private func stamp(_ ops: [Operation]) -> [Stamped] {
         lock.withLock { ops.map { serial += 1; newest[$0.id] = serial; return Stamped(operation: $0, serial: serial) } }
@@ -94,7 +120,7 @@ final class WindowPlacer: @unchecked Sendable {
         lock.withLock { guard newest[s.operation.id] == s.serial else { return false }; newest[s.operation.id] = nil; return true }
     }
 
-    private func runGrouped(_ ops: [Stamped], begin: (pid_t) -> AXUIElement?) -> Set<WindowID> {
+    private func runGrouped(_ ops: [Stamped], begin: @Sendable (pid_t) -> AXUIElement?) -> Set<WindowID> {
         let groups = Array(Dictionary(grouping: ops, by: \.operation.pid).values); guard !groups.isEmpty else { return [] }
         let answered = Collector<Set<WindowID>>([])
         DispatchQueue.concurrentPerform(iterations: groups.count) { i in
@@ -115,7 +141,12 @@ final class WindowPlacer: @unchecked Sendable {
     private static func perform(_ op: Operation) -> Bool {
         switch op.action {
         case .show(let frame):
-            if let cur = op.element.frame, cur.isAlmostEqual(to: frame, tolerance: 1) { return true }
+            if let cur = op.element.frame {
+                if cur.isAlmostEqual(to: frame, tolerance: 1) { return true }
+                if abs(cur.width - frame.width) <= 1 && abs(cur.height - frame.height) <= 1 {
+                    return op.element.setPosition(frame.origin) != .cannotComplete
+                }
+            }
             guard op.element.setSize(frame.size) != .cannotComplete, op.element.setPosition(frame.origin) != .cannotComplete else { return false }
             if let sz = op.element.size, abs(sz.width - frame.width) > 1 || abs(sz.height - frame.height) > 1 {
                 return op.element.setSize(frame.size) != .cannotComplete

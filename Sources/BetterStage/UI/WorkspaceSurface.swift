@@ -283,8 +283,7 @@ final class WorkspaceTaskbarView: NSView {
     static let capsuleHeight: CGFloat = 38, capsuleCornerRadius: CGFloat = 19, panelMargin: CGFloat = 12
     private static let pillHeight: CGFloat = 28, pillSpacing: CGFloat = 4, innerPadX: CGFloat = 8
     private let model: WorkspaceSurfaceModel, stageAppearance: StageAppearance
-    private let chrome = NSView(), classicView = NSVisualEffectView(), classicBg = CALayer(), classicHi = CALayer()
-    private let opaqueView = NSView(), glassView = NSGlassEffectView(), innerContent = NSView()
+    private let chrome = NSView(), opaqueView = NSView(), glassView = NSGlassEffectView(), innerContent = NSView()
     private let switcherButton = WorkspaceSwitcherButton(), layoutButton = LayoutPickerButton(), dividerLayer = CALayer()
     private let scrollContainer = NSView(), scrollMaskLayer = CAGradientLayer(), scrollView = TaskScrollView(), documentView = NSView()
     private let focusIndicator = CALayer(), focusPip = CALayer(), emptyLabel = NSTextField(labelWithString: tr("No open apps", "没有打开的程序"))
@@ -301,7 +300,6 @@ final class WorkspaceTaskbarView: NSView {
     }
     var currentContent: WorkspaceSurfaceModel.Content? { content }
     var focusIndicatorFrame: CGRect { focusIndicator.frame }
-    var focusIndicatorOpacity: Float { focusIndicator.opacity }
     var switcherLabelColor: NSColor? { switcherButton.labelColor }
     func pillFrame(for pid: pid_t) -> CGRect? { pillFrames[pid] }
     func performTaskSelect(for pid: pid_t) { if let t = content?.tasks.first(where: { $0.id == pid }) { handleTaskSelect(t) } }
@@ -315,9 +313,6 @@ final class WorkspaceTaskbarView: NSView {
 
     private func setUpViews() {
         chrome.wantsLayer = true; chrome.layer?.style(radius: Self.capsuleCornerRadius, keys: []); addSubview(chrome)
-        classicView.blendingMode = .behindWindow; classicView.state = .active; classicView.material = .popover; classicView.wantsLayer = true
-        classicBg.style(radius: Self.capsuleCornerRadius); classicView.layer?.addSublayer(classicBg)
-        classicHi.style(radius: Self.capsuleCornerRadius - 1, keys: ["borderColor", "bounds", "position"]); classicHi.borderWidth = 0.75; classicView.layer?.addSublayer(classicHi)
         opaqueView.wantsLayer = true; opaqueView.layer?.style(radius: Self.capsuleCornerRadius, keys: [])
         glassView.wantsLayer = true; glassView.style = .regular; glassView.cornerRadius = Self.capsuleCornerRadius
         switcherButton.onPopUpMenu = { [weak self] in self?.showWorkspaceMenu(from: $0) }
@@ -396,7 +391,7 @@ final class WorkspaceTaskbarView: NSView {
 
     private func applyMaterialAndAppearance() {
         let isDark = stageAppearance.effectiveIsDark, rt = stageAppearance.reduceTransparency, hc = stageAppearance.increaseContrast
-        self.appearance = stageAppearance.nsAppearance; let mat: NSView = rt ? opaqueView : (stageAppearance.style == .glass ? glassView : classicView)
+        self.appearance = stageAppearance.nsAppearance; let mat: NSView = rt ? opaqueView : glassView
         if mat.superview !== chrome {
             glassView.contentView = nil; chrome.subviews = [mat]
             if mat === glassView { glassView.contentView = innerContent } else { mat.addSubview(innerContent) }
@@ -404,23 +399,18 @@ final class WorkspaceTaskbarView: NSView {
         if rt {
             opaqueView.layer?.backgroundColor = NSColor.dyn(isDark, NSColor(white: 0.13, alpha: 0.98), NSColor(white: 0.96, alpha: 0.98)).cgColor
             opaqueView.layer?.borderWidth = hc ? 1.5 : 1; opaqueView.layer?.borderColor = NSColor.mono(isDark, hc ? 0.36 : 0.24, hc ? 0.30 : 0.20).cgColor
-        } else if stageAppearance.style == .glass {
-            glassView.layer?.borderWidth = hc ? 1 : 0; glassView.layer?.borderColor = NSColor.mono(isDark, 0.32, 0.24).cgColor
         } else {
-            classicView.appearance = stageAppearance.nsAppearance; classicView.maskImage = ClassicBackdropView.cachedMaskImage(cornerRadius: Self.capsuleCornerRadius)
-            classicBg.backgroundColor = NSColor.dyn(isDark, NSColor(white: 0.11, alpha: hc ? 0.74 : 0.50), NSColor(white: 0.98, alpha: hc ? 0.74 : 0.54)).cgColor
-            classicView.layer?.borderWidth = hc ? 1.25 : 1; classicView.layer?.borderColor = NSColor.mono(isDark, hc ? 0.30 : 0.18, hc ? 0.24 : 0.14).cgColor
-            classicHi.borderColor = NSColor.white.withAlphaComponent(isDark ? 0.08 : 0.55).cgColor
+            glassView.layer?.borderWidth = hc ? 1 : 0; glassView.layer?.borderColor = NSColor.mono(isDark, 0.32, 0.24).cgColor
         }
         if let l = chrome.layer {
             l.shadowColor = NSColor.black.cgColor; l.shadowRadius = 10; l.shadowOffset = CGSize(width: 0, height: -2)
-            l.shadowOpacity = (rt || stageAppearance.style != .glass) ? (isDark ? 0.42 : 0.18) : 0
+            l.shadowOpacity = rt ? (isDark ? 0.42 : 0.18) : 0
         }
         dividerLayer.backgroundColor = NSColor.mono(isDark, 0.16, 0.14).cgColor; lastGlassTintKey = nil; if let content { updateGlassTint(content.color, isDark: isDark) }
     }
 
     private func updateGlassTint(_ color: StageColor, isDark: Bool) {
-        guard stageAppearance.style == .glass, !stageAppearance.reduceTransparency else { return }
+        guard !stageAppearance.reduceTransparency else { return }
         if let k = lastGlassTintKey, k.0 == color, k.1 == isDark { return }
         lastGlassTintKey = (color, isDark); glassView.tintColor = color.nsColor.withAlphaComponent(isDark ? 0.12 : 0.08)
     }
@@ -527,9 +517,8 @@ final class WorkspaceTaskbarView: NSView {
         super.layout()
         let cw = fittingCapsuleWidth(maxWidth: max(120, bounds.width - 2 * Self.panelMargin))
         let cr = CGRect(x: ((bounds.width - cw) / 2).rounded(), y: ((bounds.height - Self.capsuleHeight) / 2).rounded(), width: cw, height: Self.capsuleHeight)
-        chrome.frame = cr; let lb = CGRect(origin: .zero, size: cr.size); classicView.frame = lb; opaqueView.frame = lb; glassView.frame = lb; innerContent.frame = lb
+        chrome.frame = cr; let lb = CGRect(origin: .zero, size: cr.size); opaqueView.frame = lb; glassView.frame = lb; innerContent.frame = lb
         CATransaction.begin(); CATransaction.setDisableActions(true)
-        classicBg.frame = lb; classicHi.frame = lb.insetBy(dx: 1, dy: 1)
         chrome.layer?.shadowPath = CGPath(roundedRect: lb, cornerWidth: Self.capsuleCornerRadius, cornerHeight: Self.capsuleCornerRadius, transform: nil)
         var x = Self.innerPadX; let swW = max(60, leftClusterWidth - Self.innerPadX - 45)
         switcherButton.frame = CGRect(x: x, y: (Self.capsuleHeight - 28) / 2, width: swW, height: 28); x += swW + 4
@@ -620,7 +609,7 @@ final class WorkspaceSurfaceController {
         let found = StageGeometry.shelfCover(glass: lastPanelRectAX.insetBy(dx: WorkspaceTaskbarView.panelMargin, dy: WorkspaceTaskbarView.panelMargin),
                                              windows: windowsOnScreen(), ignoring: [UInt32(taskbar.windowNumber)])
         guard found != cover else { return }; cover = found
-        if let found { taskbar.level = .normal; taskbar.order(.below, relativeTo: Int(found)) } else if taskbar.isVisible { taskbar.level = .normal; taskbar.orderFrontRegardless() }
+        taskbar.orderBehindCover(found, defaultLevel: .normal, showWhenUncovered: taskbar.isVisible)
     }
 
     func updateAppearance() {

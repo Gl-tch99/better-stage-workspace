@@ -37,9 +37,9 @@ public struct StoredSettings: Codable, Sendable {
         public init(from decoder: Decoder) throws { self.init(); let c = try decoder.container(keyedBy: SettingKey.self); outer = c.lenient("outer"); inner = c.lenient("inner") }
     }
     public struct Shelf: Codable, Sendable {
-        public var pinned: Bool?, height: Double?, style: String?
+        public var pinned: Bool?
         public init() {}
-        public init(from decoder: Decoder) throws { self.init(); let c = try decoder.container(keyedBy: SettingKey.self); pinned = c.lenient("pinned"); height = c.lenient("height"); style = c.lenient("style") }
+        public init(from decoder: Decoder) throws { self.init(); let c = try decoder.container(keyedBy: SettingKey.self); pinned = c.lenient("pinned") }
     }
     public struct Container: Codable, Sendable {
         public var style: String?, opacity: Double?, blur: Double?
@@ -50,14 +50,14 @@ public struct StoredSettings: Codable, Sendable {
         }
     }
 
-    public var language: String?, theme: String?, style: String?, dimInactiveWindows: Bool?, dimAmount: Double?
+    public var language: String?, theme: String?, dimInactiveWindows: Bool?, dimAmount: Double?
     public var layout: Layout?, workspaces: [WorkspaceEntry]?, appRules: [AppRule]?, floatRules: [FloatRuleEntry]?
     public var gaps: Gaps?, shelf: Shelf?, container: Container?, overviewKey: String?, fanDeckOnHold: Bool?, holdDelay: Double?, hotkeys: [String: String]?
     public init() {}
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: SettingKey.self); self.init()
-        language = c.lenient("language"); theme = c.lenient("theme"); style = c.lenient("style")
+        language = c.lenient("language"); theme = c.lenient("theme")
         dimInactiveWindows = c.lenient("dimInactiveWindows"); dimAmount = c.lenient("dimAmount")
         layout = c.lenient("layout"); workspaces = c.lenientArray("workspaces"); appRules = c.lenientArray("appRules")
         floatRules = c.lenientArray("floatRules"); gaps = c.lenient("gaps"); shelf = c.lenient("shelf"); container = c.lenient("container")
@@ -103,7 +103,6 @@ public struct FloatRule: Equatable, Sendable {
 }
 public struct LayoutSettings: Equatable, Sendable { public var defaultMode: LayoutMode, innerGap: Double; public init(defaultMode: LayoutMode = .bsp, innerGap: Double = 8) { self.defaultMode = defaultMode; self.innerGap = innerGap } }
 public enum Theme: String, Sendable, CaseIterable { case system, dark, light }
-public enum InterfaceStyle: String, Sendable, CaseIterable { case classic, glass }
 public enum ContainerStyle: String, Sendable, CaseIterable {
     case glass, regular
 
@@ -134,12 +133,12 @@ public struct DimSettings: Equatable, Sendable { public var enabled: Bool, amoun
 public struct HotkeyBinding: Hashable, Sendable { public let combo: KeyCombo, command: Command; public init(combo: KeyCombo, command: Command) { self.combo = combo; self.command = command } }
 public struct ResolvedConfig: Equatable, Sendable {
     public var workspaces: [WorkspaceDefinition], appRules: [String: AppRoute], floatRules: [FloatRule], hotkeys: [HotkeyBinding]
-    public var stage: StageSettings, layout: LayoutSettings, theme: Theme, style: InterfaceStyle, container: ContainerSettings, language: Language, dim: DimSettings
+    public var stage: StageSettings, layout: LayoutSettings, theme: Theme, container: ContainerSettings, language: Language, dim: DimSettings
 }
 public struct ConfigLoadResult: Sendable { public let config: ResolvedConfig, warnings: [String]; public init(config: ResolvedConfig, warnings: [String]) { self.config = config; self.warnings = warnings } }
 
 public enum ConfigLoader {
-    public static let defaultWorkspaceCount = 5, gapRange = 0.0...64.0, dimRange = 0.05...0.8, shelfHeightRange = 76.0...220.0, holdDelayRange = 0.1...2.0
+    public static let defaultWorkspaceCount = 5, gapRange = 0.0...64.0, dimRange = 0.05...0.8, holdDelayRange = 0.1...2.0
     public static let containerOpacityRange = 0.0...1.0, containerBlurRange = 0.0...1.0
     public static func resolve(data: Data) throws -> ConfigLoadResult { resolve(try JSONDecoder().decode(StoredSettings.self, from: data)) }
 
@@ -156,7 +155,6 @@ public enum ConfigLoader {
         }
         var layout = LayoutSettings(); if let m = layoutMode(file.layout?.defaultMode, ("Default layout", "默认布局")) { layout.defaultMode = m }
         let theme = parse(file.theme, Theme.init(rawValue:)) { t("Theme \"\($0)\" is invalid; expected system, dark or light. Following the system", "外观“\($0)”无效，可选 system、dark、light，已跟随系统") } ?? .system
-        let style = parse(file.style, InterfaceStyle.init(rawValue:)) { t("Interface style \"\($0)\" is invalid; expected classic or glass. Using classic", "界面风格“\($0)”无效，可选 classic、glass，已使用经典风格") } ?? .classic
 
         let entries = file.workspaces ?? Array(repeating: .init(), count: defaultWorkspaceCount)
         var defs: [WorkspaceDefinition] = [], usedNames = Set<String>()
@@ -188,8 +186,6 @@ public enum ConfigLoader {
         let hotkeys = resolveHotkeys(file.hotkeys, lookup: lookup, language: language, warnings: &warnings)
         let clamp = { (v: Double?, r: ClosedRange<Double>, d: Double) in (v.flatMap { $0.isFinite ? $0.clamped(to: r) : nil }) ?? d }
         var stage = StageSettings(); if let p = file.shelf?.pinned { stage.shelfPinned = p }
-        stage.shelfHeight = clamp(file.shelf?.height, shelfHeightRange, stage.shelfHeight)
-        if let st = parse(file.shelf?.style, ShelfStyle.init(rawValue:), { t("Shelf style \"\($0)\" is invalid; expected cards or compact. Using cards", "预览架样式“\($0)”无效，可选 cards、compact，已使用卡片样式") }) { stage.shelfStyle = st }
         if let k = parse(file.overviewKey, OverviewKey.init(rawValue:), { t("Overview key \"\($0)\" is invalid; expected option or off", "总览键“\($0)”无效，可选 option、off") }) { stage.overviewKey = k }
         if let f = file.fanDeckOnHold { stage.fanDeckOnHold = f }
         stage.holdDelay = clamp(file.holdDelay, holdDelayRange, stage.holdDelay); stage.gap = clamp(file.gaps?.outer, gapRange, stage.gap)
@@ -202,7 +198,7 @@ public enum ConfigLoader {
             blur: clamp(file.container?.blur, containerBlurRange, 1.0)
         )
         return ConfigLoadResult(config: ResolvedConfig(workspaces: defs, appRules: rules, floatRules: floatRules, hotkeys: hotkeys,
-                                                       stage: stage, layout: layout, theme: theme, style: style, container: container, language: language, dim: dim), warnings: warnings)
+                                                       stage: stage, layout: layout, theme: theme, container: container, language: language, dim: dim), warnings: warnings)
     }
 
     static func workspace(_ ref: String, in defs: [WorkspaceDefinition]) -> WorkspaceID? {

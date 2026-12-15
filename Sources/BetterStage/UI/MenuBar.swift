@@ -77,7 +77,6 @@ final class PanelState {
     var currentLayout: LayoutMode?
     var dimEnabled = false
     var shelfPinned = false
-    var shelfStyle = ShelfStyle.cards
     var fanOnHold = false
     var warningCount = 0
     var canFan = false
@@ -85,7 +84,7 @@ final class PanelState {
 
 struct MenuBarActions {
     var select: (WorkspaceID) -> Void = { _ in }, setLayout: (LayoutMode) -> Void = { _ in }, setDim: (Bool) -> Void = { _ in }
-    var setShelfPinned: (Bool) -> Void = { _ in }, setShelfStyle: (ShelfStyle) -> Void = { _ in }, moveFocusedWindow: (WorkspaceID) -> Void = { _ in }, openOverview: () -> Void = {}
+    var setShelfPinned: (Bool) -> Void = { _ in }, moveFocusedWindow: (WorkspaceID) -> Void = { _ in }, openOverview: () -> Void = {}
     var fanDeck: () -> Void = {}, notice: (String) -> Void = { _ in }, openSettings: () -> Void = {}, toggleLaunchAtLogin: () -> Void = {}, warnings: () -> [String] = { [] }, quit: () -> Void = {}
 }
 
@@ -236,36 +235,6 @@ struct PanelView: View {
 
                 VStack(spacing: 8) {
                     quickToggleRow(icon: "rectangle.topthird.inset.filled", title: pinTitle, isOn: Binding(get: { panel.shelfPinned }, set: { actions.setShelfPinned($0) }))
-                    HStack(spacing: 7) {
-                        Image(systemName: "rectangle.on.rectangle")
-                            .font(.system(size: 11.5, weight: .medium))
-                            .foregroundStyle(.secondary)
-                            .frame(width: 16)
-                        Text(tr("Shelf style", "预览架样式")).font(.system(size: 12))
-                        Spacer(minLength: 8)
-                        HStack(spacing: 2) {
-                            ForEach(ShelfStyle.allCases, id: \.self) { style in
-                                let selected = panel.shelfStyle == style
-                                Button { actions.setShelfStyle(style) } label: {
-                                    Text(style == .cards ? tr("Cards", "卡片") : tr("Compact", "精简"))
-                                        .font(.system(size: 11, weight: selected ? .semibold : .medium))
-                                        .foregroundStyle(selected ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
-                                        .padding(.horizontal, 9).padding(.vertical, 3.5)
-                                        .background {
-                                            if selected {
-                                                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                                    .fill(.primary.opacity(isDark ? 0.16 : 0.11))
-                                            }
-                                        }
-                                        .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                        .padding(2)
-                        .background(.primary.opacity(isDark ? 0.07 : 0.05), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                        .animation(Motion.animation(Motion.hover), value: panel.shelfStyle)
-                    }
                     quickToggleRow(icon: "circle.lefthalf.filled", title: dimTitle, isOn: Binding(get: { panel.dimEnabled }, set: { actions.setDim($0) }))
                 }
             }
@@ -515,9 +484,10 @@ final class MenuBarController: NSObject {
     }
 }
 
+@MainActor
 final class ClosureMenuItem: NSMenuItem {
-    private let handler: @MainActor () -> Void
-    init(title: String, key: String = "", handler: @escaping @MainActor () -> Void) { self.handler = handler; super.init(title: title, action: #selector(run), keyEquivalent: key); target = self }
+    private let handler: @Sendable @MainActor () -> Void
+    init(title: String, key: String = "", handler: @escaping @Sendable @MainActor () -> Void) { self.handler = handler; super.init(title: title, action: #selector(run), keyEquivalent: key); target = self }
     @available(*, unavailable) required init(coder: NSCoder) { fatalError() }
     @objc private func run() { MainActor.assumeIsolated { handler() } }
 }

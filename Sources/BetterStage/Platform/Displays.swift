@@ -166,10 +166,6 @@ enum ScreenWindows {
         return pool
     }
 
-    static func hasOnScreenMenuBarPopup(for pid: pid_t, displays: [DisplayInfo]) -> Bool {
-        !onScreenMenuBarPopups(for: pid, displays: displays).isEmpty
-    }
-
     static func hasOnScreenMenuBarPopup(for pid: pid_t, windows info: [[String: Any]], displays: [DisplayInfo]) -> Bool {
         !onScreenMenuBarPopups(for: pid, windows: info, displays: displays).isEmpty
     }

@@ -20,21 +20,17 @@ public struct DisplayInfo: Equatable, Sendable {
 }
 
 public enum OverviewKey: String, Codable, Sendable, CaseIterable { case option, off }
-public enum ShelfStyle: String, Codable, Sendable, CaseIterable { case cards, compact }
 public struct StageSettings: Equatable, Sendable {
-    public var gap: Double, shelfPinned: Bool, shelfHeight: Double, shelfStyle: ShelfStyle, overviewKey: OverviewKey, fanDeckOnHold: Bool, holdDelay: Double
-    public init(gap: Double = 12, shelfPinned: Bool = false, shelfHeight: Double = 104, shelfStyle: ShelfStyle = .cards, overviewKey: OverviewKey = .option, fanDeckOnHold: Bool = false, holdDelay: Double = 1) {
-        self.gap = gap; self.shelfPinned = shelfPinned; self.shelfHeight = shelfHeight; self.shelfStyle = shelfStyle; self.overviewKey = overviewKey; self.fanDeckOnHold = fanDeckOnHold; self.holdDelay = holdDelay
+    public var gap: Double, shelfPinned: Bool, overviewKey: OverviewKey, fanDeckOnHold: Bool, holdDelay: Double
+    public init(gap: Double = 12, shelfPinned: Bool = false, overviewKey: OverviewKey = .option, fanDeckOnHold: Bool = false, holdDelay: Double = 1) {
+        self.gap = gap; self.shelfPinned = shelfPinned; self.overviewKey = overviewKey; self.fanDeckOnHold = fanDeckOnHold; self.holdDelay = holdDelay
     }
 }
 
 public enum StageGeometry {
     public static let compactShelfHeight: CGFloat = 38
     public static func shelfFrame(visibleFrame v: CGRect, settings s: StageSettings) -> CGRect {
-        if s.shelfStyle == .compact {
-            return CGRect(x: v.minX + s.gap, y: v.minY + 4, width: v.width - 2 * s.gap, height: compactShelfHeight + 2)
-        }
-        return CGRect(x: v.minX + s.gap, y: v.minY + s.gap, width: v.width - 2 * s.gap, height: s.shelfHeight)
+        CGRect(x: v.minX + s.gap, y: v.minY + 4, width: v.width - 2 * s.gap, height: compactShelfHeight + 2)
     }
     public static func taskbarFrame(visibleFrame v: CGRect) -> CGRect {
         let h = min(44, v.height); return CGRect(x: v.minX, y: v.maxY - h, width: v.width, height: h)

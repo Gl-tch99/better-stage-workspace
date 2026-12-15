@@ -93,7 +93,7 @@ struct WorkspaceSurfaceTests {
         }
         let controller = ShelfController(model: stage)
         defer { controller.close() }
-        let band = CGRect(x: 80, y: 30, width: 1024, height: 104)
+        let band = CGRect(x: 80, y: 30, width: 1024, height: StageGeometry.compactShelfHeight + 2)
         controller.layout(band: band, count: stage.cards.count, pinned: false)
         controller.shelf.visible = true
         controller.shelf.mode = .drop
@@ -101,15 +101,15 @@ struct WorkspaceSurfaceTests {
         #expect(layout.glassSize.width <= band.width)
         let first = try #require(controller.thumbFrame(of: stage.cards[0].id, in: stage.cards))
         let center = CGPoint(x: first.midX, y: first.midY)
-        let next = CGPoint(x: controller.frame.maxX - ShelfLayout.margin - ShelfLayout.padding - ShelfLayout.arrowWidth / 2, y: center.y)
+        let next = CGPoint(x: controller.frame.maxX - ShelfLayout.margin - ShelfLayout.compactPaddingX - ShelfLayout.compactArrowWidth / 2, y: center.y)
         let previous = CGPoint(x: controller.frame.midX * 2 - next.x, y: center.y)
         #expect(controller.workspace(at: center, in: stage.cards) == stage.cards[0].id)
         #expect(controller.workspace(at: next, in: stage.cards) == nil)
         #expect(controller.workspace(at: next, in: stage.cards) == nil)
         #expect(controller.shelf.page == 1)
         #expect(controller.thumbFrame(of: stage.cards[0].id, in: stage.cards) == nil)
-        #expect(controller.thumbFrame(of: stage.cards[layout.capacity].id, in: stage.cards) == first)
-        #expect(controller.workspace(at: center, in: stage.cards) == stage.cards[layout.capacity].id)
+        let secondPageFirst = stage.cards[layout.pageRange(for: 1).lowerBound].id
+        #expect(controller.thumbFrame(of: secondPageFirst, in: stage.cards) != nil)
         #expect(controller.workspace(at: previous, in: stage.cards) == nil)
         #expect(controller.shelf.page == 0)
     }
@@ -177,21 +177,19 @@ struct WorkspaceSurfaceTests {
             [view.accessibilityIdentifier()] + view.subviews.flatMap(collectIDs)
         }
         let expectedControls: Set<String> = ["workspace-switcher", "workspace-layout", "workspace-task-501", "workspace-task-502"]
-        for (style, theme, reduceT, contrast) in [
-            (InterfaceStyle.classic, Theme.dark, false, false),
-            (InterfaceStyle.classic, Theme.light, false, false),
-            (InterfaceStyle.glass, Theme.dark, false, false),
-            (InterfaceStyle.glass, Theme.light, false, true),
-            (InterfaceStyle.glass, Theme.dark, true, true),
-            (InterfaceStyle.glass, Theme.dark, false, false),
+        for (theme, reduceT, contrast) in [
+            (Theme.dark, false, false),
+            (Theme.light, false, false),
+            (Theme.light, false, true),
+            (Theme.dark, true, true),
         ] {
             appearance.reduceTransparency = reduceT
             appearance.increaseContrast = contrast
-            appearance.apply(theme: theme, style: style)
+            appearance.apply(theme: theme)
             controller.updateAppearance()
             controller.show(content, visibleFrame: visible, demo: true)
             let controls = Set(collectIDs(controller.taskbarView))
-            #expect(expectedControls.isSubset(of: controls), "Taskbar controls must stay attached for \(style), \(theme), reduce transparency \(reduceT)")
+            #expect(expectedControls.isSubset(of: controls), "Taskbar controls must stay attached for \(theme), reduce transparency \(reduceT)")
         }
 
         let band = StageGeometry.taskbarFrame(visibleFrame: visible)
@@ -374,7 +372,7 @@ struct WorkspaceSurfaceTests {
         let content = WorkspaceSurfaceModel.Content(workspace: ws, windows: state.windows, focus: WindowID(1), appName: { _ in "Notes" })
 
         appearance.reduceTransparency = true
-        appearance.apply(theme: .dark, style: .classic)
+        appearance.apply(theme: .dark)
         controller.updateAppearance()
         controller.show(content, visibleFrame: visible, demo: true)
         let darkSwitcher = try #require(controller.taskbarView.switcherLabelColor?.usingColorSpace(.genericGray))
@@ -382,7 +380,7 @@ struct WorkspaceSurfaceTests {
         #expect(darkSwitcher.whiteComponent > 0.8)
         #expect(darkPill.whiteComponent > 0.8)
 
-        appearance.apply(theme: .light, style: .classic)
+        appearance.apply(theme: .light)
         controller.updateAppearance()
         let lightSwitcher = try #require(controller.taskbarView.switcherLabelColor?.usingColorSpace(.genericGray))
         let lightPill = try #require(controller.taskbarView.pillTitleColor(for: 601)?.usingColorSpace(.genericGray))
@@ -462,7 +460,6 @@ struct WorkspaceSurfaceTests {
         // 1. Launch with shelfPinned = true -> shelf must be visible and laid out with non-zero size on first refresh.
         var pinnedSettings = DemoContent.settings()
         pinnedSettings.shelf[orNew: .init()].pinned = true
-        pinnedSettings.shelf?[keyPath: \.height] = 90
         let pinnedCoord = Coordinator(demo: true)
         let pinnedConfig = ConfigLoader.resolve(pinnedSettings).config
         var pinnedState = WorkspaceState(config: pinnedConfig, displays: pinnedCoord.state.displays)
@@ -484,7 +481,6 @@ struct WorkspaceSurfaceTests {
         // 2. Launch unpinned -> shelf starts 0x0 and hidden; enabling in Settings immediately lays out and shows it.
         var unpinnedSettings = DemoContent.settings()
         unpinnedSettings.shelf[orNew: .init()].pinned = false
-        unpinnedSettings.shelf?[keyPath: \.height] = 90
         SettingsStore.demo = unpinnedSettings
         let coord = Coordinator(demo: true)
         coord.setUpStage()
@@ -566,11 +562,10 @@ struct WorkspaceSurfaceTests {
         let controller = ShelfController(model: stage)
         defer { controller.close() }
         let band = CGRect(x: 80, y: 34, width: 720, height: StageGeometry.compactShelfHeight + 2)
-        controller.layout(band: band, cards: stage.cards, pinned: false, style: .compact, activeID: stage.cards[0].id)
+        controller.layout(band: band, cards: stage.cards, pinned: false, activeID: stage.cards[0].id)
         controller.shelf.visible = true
         controller.shelf.mode = .drop
         let layout = controller.shelf.layout
-        #expect(layout.style == .compact)
         #expect(layout.glassSize.height == ShelfLayout.compactDockHeight)
         #expect(layout.glassSize.width <= band.width)
         #expect(layout.isPaged)
@@ -590,7 +585,7 @@ struct WorkspaceSurfaceTests {
         #expect(controller.workspace(at: CGPoint(x: secondPageFrame.midX, y: secondPageFrame.midY), in: stage.cards) == secondPageFirstID)
     }
 
-    @Test func coordinatorSwitchesBetweenCardsAndCompactShelfStyles() throws {
+    @Test func coordinatorUsesCompactShelfAcrossPinnedAndDropStates() throws {
         _ = NSApplication.shared
         let prev = SettingsStore.demo
         let prevLang = L10n.language
@@ -605,19 +600,12 @@ struct WorkspaceSurfaceTests {
         coord.updateSettings { $0.shelf[orNew: .init()].pinned = true }
         defer { coord.tearDownStage() }
 
-        #expect(coord.stage.shelf.shelf.style == .cards)
-        #expect(coord.stage.shelf.shelf.layout.glassSize.height > ShelfLayout.compactDockHeight)
-
-        coord.updateSettings { $0.shelf[orNew: .init()].style = ShelfStyle.compact.rawValue }
-        #expect(coord.state.stage.shelfStyle == .compact)
-        #expect(coord.stage.shelf.shelf.style == .compact)
         #expect(coord.stage.shelf.shelf.layout.glassSize.height == ShelfLayout.compactDockHeight)
-        #expect(coord.stage.menuBar.panel.shelfStyle == .compact)
 
         coord.updateSettings { $0.shelf[orNew: .init()].pinned = false }
         coord.stage.shelf.show(.browse)
         #expect(coord.stage.shelf.isVisible == true)
-        #expect(coord.stage.shelf.shelf.style == .compact)
+        #expect(coord.stage.shelf.shelf.layout.glassSize.height == ShelfLayout.compactDockHeight)
     }
 
     private static func makeSolidIcon(color: NSColor, size: Int) -> CGImage {
@@ -660,6 +648,17 @@ struct WorkspaceSurfaceTests {
         #expect(abs(color.redComponent - expected.redComponent) < 0.01)
         #expect(abs(color.greenComponent - expected.greenComponent) < 0.01)
         #expect(abs(color.blueComponent - expected.blueComponent) < 0.01)
+
+        // Transparent icon center must also show pure backdrop without any opaque icon-tile fill.
+        model.icon = { _ in Self.makeSolidIcon(color: .clear, size: 32) }
+        let clearContent = AnyView(WorkspaceIcons(card: card, model: model, width: 180, height: 96).background(backdrop))
+        let clearRenderer = ImageRenderer(content: clearContent.environment(\.colorScheme, isDark ? .dark : .light))
+        clearRenderer.scale = 1
+        let clearBitmap = NSBitmapImageRep(cgImage: try #require(clearRenderer.cgImage))
+        let centerPixel = try #require(clearBitmap.colorAt(x: 90, y: 48)?.usingColorSpace(.sRGB))
+        #expect(abs(centerPixel.redComponent - expected.redComponent) < 0.01)
+        #expect(abs(centerPixel.greenComponent - expected.greenComponent) < 0.01)
+        #expect(abs(centerPixel.blueComponent - expected.blueComponent) < 0.01)
     }
 
     @Test(arguments: [false, true])
@@ -715,22 +714,19 @@ struct WorkspaceSurfaceTests {
         overview.entered = true
         overview.selected = ws1
 
-        for style in [InterfaceStyle.classic, .glass] {
-            for isDark in [false, true] {
-                for rt in [false, true] {
-                    let appearance = StageAppearance()
-                    appearance.style = style
-                    appearance.theme = isDark ? .dark : .light
-                    appearance.effectiveIsDark = isDark
-                    appearance.reduceTransparency = rt
-                    let view = OverviewView(model: model, overview: overview)
-                        .environment(appearance)
-                        .environment(\.colorScheme, isDark ? .dark : .light)
-                        .frame(width: 960, height: 600)
-                    let renderer = ImageRenderer(content: view)
-                    renderer.scale = 1
-                    #expect(renderer.cgImage != nil)
-                }
+        for isDark in [false, true] {
+            for rt in [false, true] {
+                let appearance = StageAppearance()
+                appearance.theme = isDark ? .dark : .light
+                appearance.effectiveIsDark = isDark
+                appearance.reduceTransparency = rt
+                let view = OverviewView(model: model, overview: overview)
+                    .environment(appearance)
+                    .environment(\.colorScheme, isDark ? .dark : .light)
+                    .frame(width: 960, height: 600)
+                let renderer = ImageRenderer(content: view)
+                renderer.scale = 1
+                #expect(renderer.cgImage != nil)
             }
         }
     }

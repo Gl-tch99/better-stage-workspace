@@ -1,5 +1,6 @@
 import AppKit
-import ApplicationServices
+@preconcurrency import ApplicationServices
+@preconcurrency import CoreFoundation
 
 extension AXUIElement {
     private func copy(_ attribute: String) -> CFTypeRef? {
@@ -42,11 +43,11 @@ extension AXUIElement {
         var isManageableWindow: Bool { role == kAXWindowRole && subrole == kAXStandardWindowSubrole && !isFullScreen }
     }
 
-    private static let frameAttrs = [kAXPositionAttribute as CFString, kAXSizeAttribute as CFString] as CFArray
-    private static let frameFSAttrs = [kAXPositionAttribute as CFString, kAXSizeAttribute as CFString, "AXFullScreen" as CFString] as CFArray
-    private static let snapAttrs = [kAXRoleAttribute as CFString, kAXSubroleAttribute as CFString, "AXFullScreen" as CFString,
-                                    kAXMinimizedAttribute as CFString, kAXTitleAttribute as CFString,
-                                    kAXPositionAttribute as CFString, kAXSizeAttribute as CFString] as CFArray
+    nonisolated(unsafe) private static let frameAttrs = [kAXPositionAttribute as CFString, kAXSizeAttribute as CFString] as CFArray
+    nonisolated(unsafe) private static let frameFSAttrs = [kAXPositionAttribute as CFString, kAXSizeAttribute as CFString, "AXFullScreen" as CFString] as CFArray
+    nonisolated(unsafe) private static let snapAttrs = [kAXRoleAttribute as CFString, kAXSubroleAttribute as CFString, "AXFullScreen" as CFString,
+                                                        kAXMinimizedAttribute as CFString, kAXTitleAttribute as CFString,
+                                                        kAXPositionAttribute as CFString, kAXSizeAttribute as CFString] as CFArray
 
     private static func rect(_ posRef: AnyObject?, _ sizeRef: AnyObject?) -> CGRect? {
         guard let pos = unpack(posRef, type: .cgPoint, initial: CGPoint.zero),

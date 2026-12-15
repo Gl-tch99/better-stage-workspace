@@ -3,6 +3,35 @@ import Foundation
 import Testing
 @testable import WorkspaceCore
 
+/// Reusable property runner with deterministic delta-debugging (ddmin) counterexample shrinking.
+private enum PropertyCheck {
+    static func shrink<T>(_ failing: [T], predicatePasses: ([T]) -> Bool) -> [T] {
+        var current = failing
+        var n = 2
+        while current.count >= 2 {
+            let chunkSize = max(1, current.count / n)
+            var reduced = false
+            var start = 0
+            while start < current.count {
+                let end = min(current.count, start + chunkSize)
+                let candidate = Array(current[..<start]) + Array(current[end...])
+                if !candidate.isEmpty && !predicatePasses(candidate) {
+                    current = candidate
+                    n = max(2, n - 1)
+                    reduced = true
+                    break
+                }
+                start = end
+            }
+            if !reduced {
+                if n >= current.count { break }
+                n = min(current.count, n * 2)
+            }
+        }
+        return current
+    }
+}
+
 /// Deterministic SplitMix64 PRNG so every property run is 100% reproducible.
 struct SeededRNG: RandomNumberGenerator {
     private var state: UInt64
@@ -376,17 +405,25 @@ struct BugHistoryPropertyTests {
             }
             let startDeck = state.deck(of: state.workspaces[1].id)
             #expect(startDeck.count == apps)
-            for _ in 0..<apps { _ = state.perform(.nextDeckApp, now: Fixtures.t0) }
+            var expected = startDeck
+            for _ in 0..<apps {
+                _ = state.perform(.nextDeckApp, now: Fixtures.t0)
+                expected = Array(expected.dropFirst()) + [expected[0]]
+                #expect(state.deck(of: state.workspaces[1].id) == expected)
+            }
             #expect(state.deck(of: state.workspaces[1].id) == startDeck)
-            for _ in 0..<apps { _ = state.perform(.previousDeckApp, now: Fixtures.t0) }
+            for _ in 0..<apps {
+                _ = state.perform(.previousDeckApp, now: Fixtures.t0)
+                expected = [expected.last!] + Array(expected.dropLast())
+                #expect(state.deck(of: state.workspaces[1].id) == expected)
+            }
             #expect(state.deck(of: state.workspaces[1].id) == startDeck)
 
             // 2. Glass + availableFrame >= 1x1 even for tiny or shelf-crowded visibleFrames.
             let vw = rng.cgFloat(in: 1...2000)
             let vh = rng.cgFloat(in: 1...1400)
             let vis = CGRect(x: rng.cgFloat(in: -200...200), y: rng.cgFloat(in: 0...100), width: vw, height: vh)
-            let shelfH = rng.cgFloat(in: 40...220)
-            let st = StageSettings(gap: rng.cgFloat(in: 0...40), shelfPinned: rng.bool(), shelfHeight: shelfH)
+            let st = StageSettings(gap: rng.cgFloat(in: 0...40), shelfPinned: rng.bool())
             let avail = StageGeometry.availableFrame(visibleFrame: vis, settings: st)
             #expect(avail.width >= 1 && avail.height >= 1)
         }
@@ -464,5 +501,59 @@ struct BugHistoryPropertyTests {
                 }
             }
         }
+    }
+
+    // Commit d6200ec: stageHideablePIDs property with delta-debugging shrinker check.
+    @Test func commitD6200ec_stageHideablePIDsRandomizedProperty() throws {
+        var rng = SeededRNG(seed: 0xD6200EC)
+        for _ in 0..<180 {
+            let wsCount = rng.int(in: 2...5)
+            let cfg = try ConfigLoader.resolve(data: Data(#"{"workspaces":[\#(Array(repeating: "{}", count: wsCount).joined(separator: ","))]}"#.utf8)).config
+            let main = DisplayInfo(id: 1, name: "M", frame: CGRect(x: 0, y: 0, width: 1600, height: 1000),
+                                   visibleFrame: CGRect(x: 0, y: 30, width: 1600, height: 970), isMain: true)
+            var state = WorkspaceState(config: cfg, displays: [main])
+            let wCount = rng.int(in: 2...14)
+            var pids: Set<pid_t> = []
+            for k in 1...wCount {
+                let wid = WindowID(UInt32(k))
+                let pid = pid_t(100 + rng.int(in: 1...6))
+                pids.insert(pid)
+                let wsIdx = rng.int(in: 0...(wsCount - 1))
+                _ = state.switchTo(state.workspaces[wsIdx].id, now: Fixtures.t0)
+                _ = state.assignNewWindow(.init(id: wid, pid: pid, bundleID: nil, frame: main.visibleFrame), now: Fixtures.t0)
+                if rng.int(in: 0...7) == 0 { state.setFullscreen(wid, true) }
+            }
+            _ = state.switchTo(state.workspaces[rng.int(in: 0...(wsCount - 1))].id, now: Fixtures.t0)
+            let excluded = rng.bool() && wCount > 0 ? WindowID(UInt32(rng.int(in: 1...wCount))) : nil
+            let unmanaged = Set(pids.filter { _ in rng.int(in: 0...4) == 0 })
+            let blocked = Set(pids.filter { _ in rng.int(in: 0...4) == 0 })
+            let plan = state.placementPlan(excluding: excluded)
+            let hideable = ParkingGeometry.stageHideablePIDs(
+                plan: plan, windows: state.windows, excluding: excluded,
+                unmanagedOnScreenPIDs: unmanaged, blockedPIDs: blocked
+            )
+            // Every hideable PID must have zero visible entries, zero fullscreen windows, not be excluded/unmanaged/blocked, and >= 1 hidden entry.
+            for pid in hideable {
+                #expect(!unmanaged.contains(pid))
+                #expect(!blocked.contains(pid))
+                #expect(excluded.flatMap { state.windows[$0]?.pid } != pid)
+                #expect(!state.windows.values.contains { $0.pid == pid && $0.isFullscreen })
+                #expect(!plan.contains { $0.pid == pid && $0.isVisible })
+                #expect(plan.contains { $0.pid == pid && !$0.isVisible })
+            }
+            // No eligible off-stage PID may be omitted.
+            for pid in pids where !hideable.contains(pid) {
+                let disqualified = unmanaged.contains(pid)
+                    || blocked.contains(pid)
+                    || (excluded.flatMap { state.windows[$0]?.pid } == pid)
+                    || state.windows.values.contains { $0.pid == pid && $0.isFullscreen }
+                    || plan.contains { $0.pid == pid && $0.isVisible }
+                    || !plan.contains { $0.pid == pid && !$0.isVisible }
+                #expect(disqualified)
+            }
+        }
+        // Verify PropertyCheck.shrink reduces an artificial failing trace to minimal element.
+        let shrunk = PropertyCheck.shrink([1, 2, 3, 99, 4, 5]) { !$0.contains(99) }
+        #expect(shrunk == [99])
     }
 }
