@@ -38,6 +38,7 @@ final class Coordinator: WindowTrackerDelegate {
     var iconCache: [pid_t: CGImage] = [:], appNameCache: [pid_t: String] = [:], cachedHotkeys: [WorkspaceID: String] = [:]
     var cachedNotices: [PanelState.Notice] = [], cachedSplits: (workspace: WorkspaceID, splits: [BSPSplit])?, onChange: (() -> Void)?
     var stageHiddenPIDs: Set<pid_t> = []
+    var stageHideDeferredPIDs: Set<pid_t> = []
     var stageHideTime: [pid_t: ContinuousClock.Instant] = [:]
     var stageUnhideTime: [pid_t: ContinuousClock.Instant] = [:]
     var stageHideBlockedUntil: [pid_t: ContinuousClock.Instant] = [:]
@@ -45,6 +46,11 @@ final class Coordinator: WindowTrackerDelegate {
     var stageHideVerifyChecks: [pid_t: DispatchWorkItem] = [:]
     var pendingStageFocus: (window: WindowID, pid: pid_t, since: ContinuousClock.Instant)?
     var pendingStageFocusWork: DispatchWorkItem?
+    var lastMenuBarClickTime: ContinuousClock.Instant?
+    var lastMenuBarClickPoint: CGPoint?
+    var preClickMenuBarPopupIDs: Set<CGWindowID> = []
+    var menuBarClickGeneration: UInt64 = 0
+    var menuBarClickWindow: Duration = .milliseconds(600)
     var reconcileGeneration: UInt64 = 0
     var unhideGraceDelay: TimeInterval = 0.2
     var stageHideVerifyDelay: TimeInterval = 0.25
@@ -55,6 +61,10 @@ final class Coordinator: WindowTrackerDelegate {
     var activateApp: (pid_t) -> Void = { _ = NSRunningApplication(processIdentifier: $0)?.activate() }
     var isAppHidden: (pid_t) -> Bool = { NSRunningApplication(processIdentifier: $0)?.isHidden ?? false }
     var frontmostPID: () -> pid_t? = { NSWorkspace.shared.frontmostApplication?.processIdentifier }
+    var isAccessoryApp: (pid_t) -> Bool = { pid in
+        guard let app = NSRunningApplication(processIdentifier: pid) else { return false }
+        return app.activationPolicy != .regular
+    }
 
     init(demo: Bool, recovery: RecoveryStore = .standard, placer: WindowPlacer = WindowPlacer()) {
         self.recovery = recovery; self.supervisor = PlacementSupervisor(placer: placer)
@@ -122,14 +132,38 @@ final class Coordinator: WindowTrackerDelegate {
         }
     }
 
-    func startTracking() { guard !trackingStarted else { return }; trackingStarted = true; tracker.delegate = self; tracker.start(); refreshUI(animated: false) }
+    func startTracking() {
+        guard !trackingStarted else { return }; trackingStarted = true
+        let isRecentClick: @MainActor () -> Bool = { [weak self] in
+            guard let self, let clickedAt = self.lastMenuBarClickTime else { return false }
+            return clickedAt.duration(to: .now) < self.menuBarClickWindow
+        }
+        tracker.onScreenMenuBarPopups = { [weak self] pid in
+            guard let self else { return [] }
+            return ScreenWindows.onScreenMenuBarPopups(for: pid, displays: self.screens)
+        }
+        tracker.isRecentMenuBarClick = isRecentClick
+        tracker.menuBarClickID = { [weak self] in
+            guard let self, isRecentClick() else { return nil }
+            return self.menuBarClickGeneration
+        }
+        tracker.recentMenuBarClickPoint = { [weak self] in
+            guard let self, isRecentClick() else { return nil }
+            return self.lastMenuBarClickPoint
+        }
+        tracker.preClickMenuBarPopupIDs = { [weak self] in
+            guard let self, isRecentClick() else { return [] }
+            return self.preClickMenuBarPopupIDs
+        }
+        tracker.delegate = self; tracker.start(); refreshUI(animated: false)
+    }
 
     func restoreAllWindows() {
         clearPendingStageFocus()
         deferredUnhideChecks.values.forEach { $0.cancel() }; deferredUnhideChecks.removeAll()
         stageHideVerifyChecks.values.forEach { $0.cancel() }; stageHideVerifyChecks.removeAll()
         let hidden = stageHiddenPIDs
-        stageHiddenPIDs.removeAll(); stageHideTime.removeAll(); stageUnhideTime.removeAll(); stageHideBlockedUntil.removeAll()
+        stageHiddenPIDs.removeAll(); stageHideDeferredPIDs.removeAll(); stageHideTime.removeAll(); stageUnhideTime.removeAll(); stageHideBlockedUntil.removeAll()
         for pid in hidden { _ = unhideApp(pid) }
         let dfs = screenFrames
         let requests: [PlacementSupervisor.Request] = state.windows.compactMap { id, w in
@@ -228,12 +262,14 @@ final class Coordinator: WindowTrackerDelegate {
         var visiblePIDs: Set<pid_t> = []
         for e in trackedPlan where e.isVisible {
             visiblePIDs.insert(e.pid)
+            stageHideDeferredPIDs.remove(e.pid)
             stageHideBlockedUntil[e.pid] = nil
             deferredUnhideChecks.removeValue(forKey: e.pid)?.cancel()
             stageHideVerifyChecks.removeValue(forKey: e.pid)?.cancel()
         }
         if let excluded = interaction?.window, let pid = state.windows[excluded]?.pid {
             visiblePIDs.insert(pid)
+            stageHideDeferredPIDs.remove(pid)
             stageHideBlockedUntil[pid] = nil
             deferredUnhideChecks.removeValue(forKey: pid)?.cancel()
             stageHideVerifyChecks.removeValue(forKey: pid)?.cancel()
@@ -252,11 +288,25 @@ final class Coordinator: WindowTrackerDelegate {
         for (pid, until) in stageHideBlockedUntil {
             if now < until { blockedPIDs.insert(pid) } else { stageHideBlockedUntil[pid] = nil }
         }
+        if focus == nil && observedFocus == nil {
+            for pid in [frontmostPID(), observedDialogPID].compactMap({ $0 }) {
+                guard !visiblePIDs.contains(pid), !stageHiddenPIDs.contains(pid),
+                      trackedPlan.contains(where: { $0.pid == pid && !$0.isVisible }),
+                      !trackedPlan.contains(where: {
+                          guard $0.pid == pid else { return false }
+                          if case .shown = supervisor.target(of: $0.id) { return true }
+                          return false
+                      }) else { continue }
+                blockedPIDs.insert(pid)
+                stageHideDeferredPIDs.insert(pid)
+            }
+        }
 
         let targetHiddenPIDs = ParkingGeometry.stageHideablePIDs(
             plan: trackedPlan, windows: state.windows, excluding: interaction?.window,
             unmanagedOnScreenPIDs: unmanagedOnScreenPIDs, blockedPIDs: blockedPIDs
         )
+        for pid in targetHiddenPIDs { stageHideDeferredPIDs.remove(pid) }
 
         var unhidPIDs: Set<pid_t> = []
         for pid in stageHiddenPIDs.subtracting(targetHiddenPIDs) {
@@ -337,7 +387,12 @@ final class Coordinator: WindowTrackerDelegate {
             clearPendingStageFocus()
             return
         }
-        guard force || frontmostPID() != pending.pid else {
+        let front = frontmostPID()
+        if let front, front != pending.pid, isAccessoryApp(front) {
+            clearPendingStageFocus()
+            return
+        }
+        guard force || front != pending.pid else {
             clearPendingStageFocus()
             return
         }
@@ -346,6 +401,16 @@ final class Coordinator: WindowTrackerDelegate {
         if let target = focusTarget(for: pending.window) {
             supervisor.apply([], focus: target)
         }
+    }
+
+    private func reconcileDeferredStageHides(activePID: pid_t?) {
+        let front = frontmostPID()
+        let ready = stageHideDeferredPIDs.filter { pid in
+            pid != activePID && pid != front && pid != observedDialogPID
+        }
+        guard !ready.isEmpty else { return }
+        stageHideDeferredPIDs.subtract(ready)
+        reconcileWindows(focus: nil)
     }
 
     private func applyStageHides(_ pids: [pid_t]) {
@@ -421,7 +486,14 @@ final class Coordinator: WindowTrackerDelegate {
         if window.isAppHidden, !stageHiddenPIDs.contains(window.pid) { state.setAppHidden(pid: window.pid, true) }; commit(t)
     }
 
-    func trackerWindowDestroyed(_ id: WindowID) { removeAndDrop(id) { state.removeWindow(id, now: Date()) } }
+    func trackerWindowDestroyed(_ id: WindowID) {
+        let focusOutsideManaged = observedFocus == nil
+        removeAndDrop(id) {
+            var t = state.removeWindow(id, now: Date())
+            if focusOutsideManaged { t.focusWindow = nil }
+            return t
+        }
+    }
     func releaseWindow(_ id: WindowID) { removeAndDrop(id) { state.releaseWindow(id); return .none } }
     private func removeAndDrop(_ id: WindowID, _ body: () -> Transition) {
         let pid = state.windows[id]?.pid; forget(id); commit(body()); dropIcon(ifUnusedBy: pid)
@@ -437,7 +509,7 @@ final class Coordinator: WindowTrackerDelegate {
     func dropIcon(ifUnusedBy pid: pid_t?) {
         if let pid, !state.windows.values.contains(where: { $0.pid == pid }) {
             iconCache[pid] = nil; appNameCache[pid] = nil; supervisor.forget(pid: pid)
-            stageHiddenPIDs.remove(pid); stageHideTime[pid] = nil; stageUnhideTime[pid] = nil; stageHideBlockedUntil[pid] = nil
+            stageHiddenPIDs.remove(pid); stageHideDeferredPIDs.remove(pid); stageHideTime[pid] = nil; stageUnhideTime[pid] = nil; stageHideBlockedUntil[pid] = nil
             deferredUnhideChecks.removeValue(forKey: pid)?.cancel()
             stageHideVerifyChecks.removeValue(forKey: pid)?.cancel()
         }
@@ -461,12 +533,18 @@ final class Coordinator: WindowTrackerDelegate {
         if demo == nil, state.windows[id] != nil, !tracker.observesTitleNotifications(for: id) || cardTitles[id] == nil {
             scheduleTitleRefresh(for: [id], force: false, minInterval: .seconds(2))
         }
-        let t = state.noteFocus(id, now: Date()); if t.layoutChanged { commit(t) } else { scheduleFocusRefresh() }
+        let t = state.noteFocus(id, now: Date())
+        if t.layoutChanged { commit(t) } else {
+            reconcileDeferredStageHides(activePID: state.windows[id]?.pid)
+            scheduleFocusRefresh()
+        }
     }
 
     func trackerFocusLeftManagedWindows(dialogOwnerPID: pid_t?) {
-        guard observedFocus != nil || observedDialogPID != dialogOwnerPID else { return }
-        observedFocus = nil; observedDialogPID = dialogOwnerPID; scheduleFocusRefresh()
+        let changed = observedFocus != nil || observedDialogPID != dialogOwnerPID
+        observedFocus = nil; observedDialogPID = dialogOwnerPID
+        reconcileDeferredStageHides(activePID: dialogOwnerPID)
+        if changed { scheduleFocusRefresh() }
     }
 
     func trackerWindowFrameChanged(_ id: WindowID) {
@@ -503,7 +581,8 @@ final class Coordinator: WindowTrackerDelegate {
                     self.deferredUnhideChecks[pid] = nil
                     guard !self.state.windows.values.contains(where: { $0.pid == pid && self.state.isVisible($0.id) }) else { return }
                     guard self.state.windows.values.contains(where: { $0.pid == pid && !$0.isSuspended }) else { return }
-                    if let hiddenAt = self.stageHideTime[pid], hiddenAt.duration(to: .now) < .seconds(1.5) {
+                    if let hiddenAt = self.stageHideTime[pid], hiddenAt.duration(to: .now) < .seconds(1.5),
+                       self.frontmostPID() != pid, self.observedDialogPID != pid {
                         self.stageHideBlockedUntil[pid] = .now + .seconds(10)
                     }
                     self.reconcileWindows(focus: nil)
@@ -523,7 +602,17 @@ final class Coordinator: WindowTrackerDelegate {
     // MARK: Pointer & Dragging
 
     func mouseButton(down: Bool) {
-        guard !down else { press = pressTarget(at: ScreenSpace.toAX(NSEvent.mouseLocation)); stage.overviewTimer?.cancel(); stage.fanTimer?.cancel(); return }
+        guard !down else {
+            let point = ScreenSpace.toAX(NSEvent.mouseLocation)
+            if ScreenWindows.isPointInMenuBar(point, displays: screens) {
+                lastMenuBarClickTime = .now
+                lastMenuBarClickPoint = point
+                preClickMenuBarPopupIDs = ScreenWindows.onScreenMenuBarPopupIDs(displays: screens)
+                menuBarClickGeneration &+= 1
+            }
+            clearPendingStageFocus()
+            press = pressTarget(at: point); stage.overviewTimer?.cancel(); stage.fanTimer?.cancel(); return
+        }
         press = nil; if interaction != nil { finishInteraction() }; if stage.freeDrag != nil { finishFreeDrag() }
         after(0.3) { [weak self] in self?.tracker.collectClosedWindows() }
     }
@@ -633,6 +722,7 @@ final class Coordinator: WindowTrackerDelegate {
 
     func trackerWindowMinimized(_ id: WindowID, minimized: Bool) {
         guard state.windows[id] != nil else { if !minimized { scheduleSettle(id, after: 0.06) }; return }
+        let focusOutsideManaged = observedFocus == nil
         supervisor.invalidate(id); if minimized, observedFocus == id { observedFocus = nil }
         let now = Date(); var t = state.setMinimized(id, minimized, now: now)
         if !minimized, observedFocus == id, state.windows[id]?.isSuspended == false {
@@ -640,6 +730,7 @@ final class Coordinator: WindowTrackerDelegate {
             t.layoutChanged = t.layoutChanged || ft.layoutChanged
             t.focusWindow = ft.focusWindow ?? t.focusWindow; t.focusDisplay = ft.focusDisplay ?? t.focusDisplay
         }
+        if focusOutsideManaged { t.focusWindow = nil }
         commit(t)
     }
 

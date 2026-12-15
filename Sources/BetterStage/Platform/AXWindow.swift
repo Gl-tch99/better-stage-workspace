@@ -116,6 +116,14 @@ enum WindowIdentity {
         }
         return matches.count == 1 ? matches[0][kCGWindowNumber as String] as? CGWindowID : nil
     }
+
+    static func windowLayer(of id: CGWindowID) -> Int? {
+        var ptr = UnsafeRawPointer(bitPattern: UInt(id))
+        guard let list = CFArrayCreate(nil, &ptr, 1, nil),
+              let info = CGWindowListCreateDescriptionFromArray(list) as? [[String: Any]],
+              let first = info.first else { return nil }
+        return first[kCGWindowLayer as String] as? Int
+    }
 }
 
 struct AXElementKey: Hashable {

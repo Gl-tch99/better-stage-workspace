@@ -76,4 +76,101 @@ enum ScreenWindows {
         }
         return frames
     }
+
+    struct MenuBarPopupCandidate: Equatable, Sendable {
+        let id: CGWindowID?
+        let layer: Int
+        let frame: CGRect
+        let distanceToMenuBar: CGFloat
+    }
+
+    static let menuBarPopupPreferredMinLayer = Int(CGWindowLevelForKey(.mainMenuWindow))
+
+    static func menuBarBottom(of display: DisplayInfo) -> CGFloat {
+        display.visibleFrame.minY > display.frame.minY + 2 ? display.visibleFrame.minY : display.frame.minY + 32
+    }
+
+    static func isPointInMenuBar(_ axPoint: CGPoint, displays: [DisplayInfo]) -> Bool {
+        displays.contains { $0.frame.contains(axPoint) && axPoint.y < menuBarBottom(of: $0) }
+    }
+
+    static func isMenuBarPopupFrame(_ frame: CGRect, displays: [DisplayInfo]) -> Bool {
+        guard frame.width >= 60, frame.height >= 40,
+              let displayID = DisplayInfo.display(containing: frame, in: displays),
+              let display = displays.first(where: { $0.id == displayID }) else { return false }
+        let barBottom = menuBarBottom(of: display)
+        return frame.minY >= display.frame.minY - 4 && frame.minY <= barBottom + 16 && frame.maxY > barBottom + 20
+    }
+
+    static func onScreenMenuBarPopups(for pid: pid_t, displays: [DisplayInfo]) -> [MenuBarPopupCandidate] {
+        let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        return onScreenMenuBarPopups(for: pid, windows: info, displays: displays)
+    }
+
+    static func onScreenMenuBarPopups(for pid: pid_t, windows info: [[String: Any]], displays: [DisplayInfo]) -> [MenuBarPopupCandidate] {
+        info.compactMap { e in
+            guard (e[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == pid,
+                  let layer = e[kCGWindowLayer as String] as? Int, layer > 0,
+                  (e[kCGWindowAlpha as String] as? Double ?? 1) > 0,
+                  let b = e[kCGWindowBounds as String] as? NSDictionary,
+                  let frame = CGRect(dictionaryRepresentation: b),
+                  isMenuBarPopupFrame(frame, displays: displays),
+                  let displayID = DisplayInfo.display(containing: frame, in: displays),
+                  let display = displays.first(where: { $0.id == displayID }) else { return nil }
+            let id = (e[kCGWindowNumber as String] as? NSNumber)?.uint32Value
+            let distance = abs(frame.minY - menuBarBottom(of: display))
+            return MenuBarPopupCandidate(id: id, layer: layer, frame: frame, distanceToMenuBar: distance)
+        }
+    }
+
+    static func onScreenMenuBarPopupIDs(displays: [DisplayInfo]) -> Set<CGWindowID> {
+        let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        return Set(info.compactMap { e in
+            guard let layer = e[kCGWindowLayer as String] as? Int,
+                  layer > 0, layer < menuBarPopupPreferredMinLayer,
+                  (e[kCGWindowAlpha as String] as? Double ?? 1) > 0,
+                  let b = e[kCGWindowBounds as String] as? NSDictionary,
+                  let frame = CGRect(dictionaryRepresentation: b),
+                  isMenuBarPopupFrame(frame, displays: displays),
+                  let id = (e[kCGWindowNumber as String] as? NSNumber)?.uint32Value else { return nil }
+            return id
+        })
+    }
+
+    static func selectActiveMenuBarPopups(
+        from candidates: [MenuBarPopupCandidate],
+        clickPoint: CGPoint? = nil,
+        excluding preClickIDs: Set<CGWindowID> = []
+    ) -> [MenuBarPopupCandidate] {
+        guard !candidates.isEmpty else { return [] }
+        var pool = candidates
+        if !preClickIDs.isEmpty {
+            pool = pool.filter { $0.id.map { !preClickIDs.contains($0) } ?? true }
+            guard !pool.isEmpty else { return [] }
+        }
+        if let clickX = clickPoint?.x {
+            let aligned = pool.filter { clickX >= $0.frame.minX - 24 && clickX <= $0.frame.maxX + 24 }
+            if !aligned.isEmpty {
+                pool = aligned
+            } else {
+                pool = pool.filter { $0.layer >= menuBarPopupPreferredMinLayer }
+                guard !pool.isEmpty else { return [] }
+            }
+        }
+        let menuBarTier = pool.filter { $0.layer >= menuBarPopupPreferredMinLayer }
+        if !menuBarTier.isEmpty { pool = menuBarTier }
+        if pool.count > 1 {
+            let flush = pool.filter { $0.distanceToMenuBar <= 4 }
+            if !flush.isEmpty { pool = flush }
+        }
+        return pool
+    }
+
+    static func hasOnScreenMenuBarPopup(for pid: pid_t, displays: [DisplayInfo]) -> Bool {
+        !onScreenMenuBarPopups(for: pid, displays: displays).isEmpty
+    }
+
+    static func hasOnScreenMenuBarPopup(for pid: pid_t, windows info: [[String: Any]], displays: [DisplayInfo]) -> Bool {
+        !onScreenMenuBarPopups(for: pid, windows: info, displays: displays).isEmpty
+    }
 }
