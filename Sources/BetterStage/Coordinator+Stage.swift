@@ -75,6 +75,11 @@ extension Coordinator {
             toggleLaunchAtLogin: { [weak self] in self?.toggleLaunchAtLogin(); self?.refreshSettings() })
         ui.settings.model.isDemo = demo != nil
         if demo != nil { ui.settings.level = NSWindow.Level(rawValue: StageLevel.shelf.rawValue - 1); ui.splitHandle.level = NSWindow.Level(rawValue: StageLevel.demoDesktop.rawValue + 1) }
+        ui.settings.onVisibilityChange = { [weak self] in
+            guard let self, !self.isShutDown else { return }
+            self.updateTileFocusHighlight(animated: false)
+            self.updateDimming(animated: false)
+        }
         ui.modifiers.onChange = { [weak self] in self?.modifiersChanged($0) }
         ui.modifiers.onKeyDown = { [weak self] in self?.stage.overviewTimer?.cancel(); self?.stage.fanTimer?.cancel() }
         ui.modifiers.start()
@@ -136,8 +141,10 @@ extension Coordinator {
         let cards = publishCards(on: main, area: area, buildSlots: full, animated: full && animated)
 
         if canShowStage, let active, let ws = state.workspace(active) {
+            let focusFrame = resolveTileFocusFrame(in: active, display: display, useLiveWindowFrames: true)
             ui.workspaceSurface.show(surfaceContent(for: ws, active: active, cards: cards, focus: demo == nil ? observedFocus : state.focusedWindow),
-                                     visibleFrame: display.visibleFrame, settings: state.stage, demo: demo != nil)
+                                     visibleFrame: display.visibleFrame, settings: state.stage, demo: demo != nil,
+                                     focusFrame: focusFrame, animatedFocus: animated)
         } else { ui.workspaceSurface.close() }
 
         let marks = cards.map { MarksView.Mark(color: $0.color, isActive: $0.id == active, isEmpty: $0.isEmpty) }, layout = active.flatMap(state.workspace)?.layout
@@ -152,9 +159,10 @@ extension Coordinator {
         let canFan = active.map { state.deck(of: $0).count > 1 } ?? false; if panel.canFan != canFan { panel.canFan = canFan }
 
         if let desktop = ui.demoDesktop, let active, let ws = state.workspace(active) {
+            let focusFrame = resolveTileFocusFrame(in: active, display: display, useLiveWindowFrames: false)
             desktop.show(slots: slots(for: ws, in: area, onScreen: true), screen: display.frame, area: area,
                          glassFrame: StageGeometry.workspaceGlassFrame(visibleFrame: display.visibleFrame, settings: state.stage),
-                         wallpaper: ui.wallpaper, tint: ws.color, corner: 14, animated: animated)
+                         wallpaper: ui.wallpaper, tint: ws.color, corner: 14, animated: animated, workspace: active, focusFrame: focusFrame)
         }
         if let active, let ws = state.workspace(active), let band = state.deckBand(of: active) {
             let allPeeking = Array(state.deck(of: active).dropFirst())
@@ -182,16 +190,64 @@ extension Coordinator {
         let ui = stage
         if ui.overview.isOpen || ui.shelf.isVisible || state.stage.shelfPinned || ui.menuBar.isPanelShown { refreshUI(animated: true); return }
         guard let main = state.mainDisplay, let display = state.display(main), canShowStage, let active = state.activeWorkspace[main], let ws = state.workspace(active) else {
-            ui.workspaceSurface.close(); updateDimming(); onChange?(); return
+            ui.workspaceSurface.close(); updateTileFocusHighlight(animated: false); updateDimming(); onChange?(); return
         }
         if ws.name == nil, ui.model.card(active)?.label != workspaceLabel(for: ws) { refreshUI(animated: true); return }
         let focus = demo == nil ? observedFocus : state.focusedWindow, member = focus.flatMap { state.windows[$0] }
         let focusedPID = (member?.workspace == active && member?.isSuspended == false) ? member?.pid : nil
         if !ui.workspaceSurface.fastUpdateFocus(workspace: active, focusedPID: focusedPID, focusedWindow: focusedPID == nil ? nil : focus, expectedMemberCount: ws.windowOrder.count) {
+            let focusFrame = resolveTileFocusFrame(in: active, display: display, useLiveWindowFrames: true)
             ui.workspaceSurface.show(surfaceContent(for: ws, active: active, cards: ui.model.cards, focus: focus),
-                                     visibleFrame: display.visibleFrame, settings: state.stage, demo: demo != nil)
+                                     visibleFrame: display.visibleFrame, settings: state.stage, demo: demo != nil,
+                                     focusFrame: focusFrame, animatedFocus: true)
+            if ui.demoDesktop != nil { updateTileFocusHighlight(animated: true) }
+        } else {
+            updateTileFocusHighlight(animated: true)
         }
         updateDimming(); onChange?()
+    }
+
+    func tileFocusReferenceWindow() -> WindowID? {
+        demo != nil ? state.focusedWindow : dimReferenceWindow()
+    }
+
+    func resolveTileFocusFrame(in workspaceID: WorkspaceID, display: DisplayInfo, useLiveWindowFrames: Bool) -> CGRect? {
+        guard !stage.overview.isOpen, !stage.fan.isOpen, interaction == nil,
+              let focused = state.focusedTiledWindow(in: workspaceID, focus: tileFocusReferenceWindow()) else { return nil }
+        let visibleTiled = state.visibleTiledWindows(in: workspaceID)
+        let planned = state.placedFrames(in: workspaceID)
+        let shouldQueryLive = useLiveWindowFrames && demo == nil
+        let queryIDs = shouldQueryLive ? visibleTiled.filter { !supervisor.isPlacing($0) } : []
+        let live = queryIDs.isEmpty ? [:] : resolveDimFrames(queryIDs)
+        var resolved: [WindowID: CGRect] = [:]
+        resolved.reserveCapacity(visibleTiled.count)
+        for id in visibleTiled {
+            if shouldQueryLive && !supervisor.isPlacing(id) {
+                if let f = live[id], !ParkingGeometry.looksParked(f, displays: screenFrames) {
+                    resolved[id] = f
+                }
+            } else if let p = planned[id] {
+                resolved[id] = p
+            }
+        }
+        guard let focusedFrame = resolved[focused] else { return nil }
+        let otherFrames = visibleTiled.compactMap { $0 == focused ? nil : resolved[$0] }
+        let outerBounds = StageGeometry.workspaceGlassFrame(visibleFrame: display.visibleFrame, settings: state.stage)
+        return StageGeometry.focusedTileContainerFrame(windowFrame: focusedFrame, otherTiledFrames: otherFrames, outerBounds: outerBounds)
+    }
+
+    func updateTileFocusHighlight(animated: Bool, useLiveWindowFrames: Bool = true) {
+        guard canShowStage, let main = state.mainDisplay, let display = state.display(main),
+              let active = state.activeWorkspace[main], let ws = state.workspace(active) else {
+            stage.demoDesktop?.updateFocus(frame: nil, tint: StageColor.palette[0], animated: false)
+            return
+        }
+        let focusFrame = resolveTileFocusFrame(in: active, display: display, useLiveWindowFrames: useLiveWindowFrames)
+        if let desktop = stage.demoDesktop {
+            desktop.updateFocus(frame: focusFrame, tint: ws.color, animated: animated)
+        } else {
+            stage.workspaceSurface.updateFocusHighlight(frame: focusFrame, color: ws.color, visibleFrame: display.visibleFrame, animated: animated)
+        }
     }
 
     func selectTaskWindow(_ id: WindowID) {
@@ -261,7 +317,7 @@ extension Coordinator {
     func openOverview() {
         guard let main = state.mainDisplay, let screen = state.display(main)?.frame, !stage.overview.isOpen else { return }
         ensureStageCardsFresh(); stage.shelf.hide(); stage.splitHandle.hide(); stage.overview.open(on: screen, selecting: state.activeWorkspace[main])
-        updateDimming(animated: false); updatePointerMonitor()
+        updateTileFocusHighlight(animated: false); updateDimming(animated: false); updatePointerMonitor()
         let step = { [weak self] (d: Int) in self?.stepOverview(by: d) }
         stage.transientKeys.register([
             KeyCombo(key: "left", modifiers: [.option]): { step(-1) }, KeyCombo(key: "right", modifiers: [.option]): { step(1) },
@@ -277,7 +333,7 @@ extension Coordinator {
     }
 
     func closeOverview() {
-        guard stage.overview.isOpen else { return }; stage.overview.close(); stage.transientKeys.unregisterAll(); updateDimming(animated: true); updatePointerMonitor()
+        guard stage.overview.isOpen else { return }; stage.overview.close(); stage.transientKeys.unregisterAll(); updateTileFocusHighlight(animated: false); updateDimming(animated: true); updatePointerMonitor()
     }
 
     func commitOverview() { guard stage.overview.isOpen else { return }; let target = stage.overview.overview.selected; closeOverview(); if let target { select(target) } }
@@ -287,19 +343,19 @@ extension Coordinator {
         let deck = state.deck(of: active); guard deck.count > 1 else { return }; stage.fanWorkspace = active
         let cards = deck.compactMap { id in state.windows[id].map { FanModel.Card(id: id, app: appName(for: $0.pid), title: title(of: id), pid: $0.pid) } }
         stage.fan.open(cards, heldByKeys: heldByKeys, screen: screen, area: state.placedFrame(of: deck[0]) ?? area, accent: state.workspace(active)?.color ?? StageColor.palette[0], icon: { [weak self] in self?.icon(for: $0) })
-        updateDimming(animated: false); updatePointerMonitor(); registerHotkeys(); refreshTitlesAsync(for: deck)
+        updateTileFocusHighlight(animated: false); updateDimming(animated: false); updatePointerMonitor(); registerHotkeys(); refreshTitlesAsync(for: deck)
     }
 
     func commitFan() {
         guard stage.fan.isOpen else { return }; let index = stage.fan.fan.selected, cards = stage.fan.fan.cards, pid = cards.indices.contains(index) ? cards[index].pid : nil
         let id = stage.fanWorkspace.flatMap { state.deck(of: $0).first { state.windows[$0]?.pid == pid } }
         stage.fanWorkspace = nil; stage.fan.close(choosing: index); updatePointerMonitor(); registerHotkeys()
-        if let id { commit(state.bringToFront(id)) { [weak self] in self?.stage.fan.placed() } } else { stage.fan.placed(); updateDimming(animated: true) }
+        if let id { commit(state.bringToFront(id)) { [weak self] in self?.stage.fan.placed() } } else { stage.fan.placed(); updateTileFocusHighlight(animated: false); updateDimming(animated: true) }
     }
 
     func cancelFan() {
         guard stage.fan.isOpen else { return }; stage.fanWorkspace = nil; stage.fan.close(choosing: 0); stage.fan.placed()
-        updateDimming(animated: true); updatePointerMonitor(); registerHotkeys()
+        updateTileFocusHighlight(animated: false); updateDimming(animated: true); updatePointerMonitor(); registerHotkeys()
     }
 
     func routeToOpenSurface(_ command: Command, shortcut: KeyCombo?) -> Bool {
@@ -430,8 +486,11 @@ extension Coordinator {
         cachedSplits = nil; if let moved = state.split(in: active, at: split.path) { stage.splitHandle.follow(moved) }
         reflowWorkspace(active); stage.stageCardsDirty = true
         if let desktop = stage.demoDesktop, let main = state.mainDisplay, let d = state.display(main), let area = state.availableFrame(for: main), let ws = state.workspace(active) {
+            let focusFrame = resolveTileFocusFrame(in: active, display: d, useLiveWindowFrames: false)
             desktop.show(slots: slots(for: ws, in: area, onScreen: true), screen: d.frame, area: area,
-                         glassFrame: StageGeometry.workspaceGlassFrame(visibleFrame: d.visibleFrame, settings: state.stage), wallpaper: stage.wallpaper, tint: ws.color, corner: 14, animated: false)
+                         glassFrame: StageGeometry.workspaceGlassFrame(visibleFrame: d.visibleFrame, settings: state.stage), wallpaper: stage.wallpaper, tint: ws.color, corner: 14, animated: false, workspace: active, focusFrame: focusFrame)
+        } else {
+            updateTileFocusHighlight(animated: false, useLiveWindowFrames: false)
         }
     }
 

@@ -43,6 +43,51 @@ public enum StageGeometry {
     public static func availableFrame(visibleFrame v: CGRect, settings s: StageSettings) -> CGRect {
         insetKeepingOnePoint(workspaceGlassFrame(visibleFrame: v, settings: s), by: 12)
     }
+    public static let focusedTilePadding: CGFloat = 6
+    public static let focusedTileMinNeighborGap: CGFloat = 1
+    public static let focusedTileOuterClearance: CGFloat = 2
+    /// Computes an outset frame around a focused tiled window, clamped to neighbor gaps and the outer workspace container.
+    public static func focusedTileContainerFrame(
+        windowFrame: CGRect,
+        otherTiledFrames: [CGRect],
+        outerBounds: CGRect,
+        preferredPadding: CGFloat = focusedTilePadding,
+        minNeighborGap: CGFloat = focusedTileMinNeighborGap
+    ) -> CGRect {
+        let pad = max(0, preferredPadding)
+        var left = pad, right = pad, top = pad, bottom = pad
+        let clearX = min(focusedTileOuterClearance, max(0, (outerBounds.width - windowFrame.width) / 2))
+        let clearY = min(focusedTileOuterClearance, max(0, (outerBounds.height - windowFrame.height) / 2))
+        let limit = outerBounds.insetBy(dx: clearX, dy: clearY)
+        left = min(left, max(0, windowFrame.minX - limit.minX))
+        right = min(right, max(0, limit.maxX - windowFrame.maxX))
+        top = min(top, max(0, windowFrame.minY - limit.minY))
+        bottom = min(bottom, max(0, limit.maxY - windowFrame.maxY))
+        for other in otherTiledFrames {
+            if min(windowFrame.maxY, other.maxY) > max(windowFrame.minY, other.minY) + 1 {
+                if other.maxX <= windowFrame.minX + 1 {
+                    left = min(left, max(0, windowFrame.minX - other.maxX - minNeighborGap))
+                }
+                if other.minX >= windowFrame.maxX - 1 {
+                    right = min(right, max(0, other.minX - windowFrame.maxX - minNeighborGap))
+                }
+            }
+            if min(windowFrame.maxX, other.maxX) > max(windowFrame.minX, other.minX) + 1 {
+                if other.maxY <= windowFrame.minY + 1 {
+                    top = min(top, max(0, windowFrame.minY - other.maxY - minNeighborGap))
+                }
+                if other.minY >= windowFrame.maxY - 1 {
+                    bottom = min(bottom, max(0, other.minY - windowFrame.maxY - minNeighborGap))
+                }
+            }
+        }
+        return CGRect(
+            x: windowFrame.minX - left,
+            y: windowFrame.minY - top,
+            width: windowFrame.width + left + right,
+            height: windowFrame.height + top + bottom
+        )
+    }
     private static func insetKeepingOnePoint(_ frame: CGRect, by inset: CGFloat) -> CGRect {
         frame.insetBy(dx: min(inset, (frame.width - 1) / 2), dy: min(inset, (frame.height - 1) / 2))
     }

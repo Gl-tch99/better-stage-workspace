@@ -70,6 +70,21 @@ public struct WorkspaceState: Sendable {
     }
 
     public func windowsToDim() -> Set<WindowID> { windowsToDim(focusedWindow: focusedWindow) }
+    public func visibleTiledWindows(in workspaceID: WorkspaceID) -> [WindowID] {
+        guard let ws = workspace(workspaceID), ws.layout == .bsp else { return [] }
+        return ws.tree.windows.filter { windows[$0]?.isSuspended == false && isVisible($0) }
+    }
+    /// Returns the focused window ID when it is a visible tiled window in a multi-tile `.bsp` workspace.
+    public func focusedTiledWindow(in workspaceID: WorkspaceID, focus: WindowID?) -> WindowID? {
+        guard let focus, let ws = workspace(workspaceID), ws.layout == .bsp,
+              ws.tree.contains(focus), windows[focus]?.isSuspended == false, isVisible(focus) else { return nil }
+        var count = 0
+        for id in ws.tree.windows where windows[id]?.isSuspended == false && isVisible(id) {
+            count += 1
+            if count >= 2 { return focus }
+        }
+        return nil
+    }
     public func windowsToDim(focusedWindow activeFocus: WindowID?) -> Set<WindowID> {
         guard dim.enabled, let focused = activeFocus, let fw = windows[focused], isVisible(focused),
               let activeDisp = workspace(fw.workspace)?.display else { return [] }

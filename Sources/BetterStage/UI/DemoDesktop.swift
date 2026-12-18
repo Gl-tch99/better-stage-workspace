@@ -69,11 +69,13 @@ private final class DemoDesktopView: NSView { override var isFlipped: Bool { tru
 
 @MainActor final class DemoDesktop {
     var onSelect: (WindowID) -> Void = { _ in }
-    private let wallpaperWindow: OverlayPanel, window: OverlayPanel, wallpaperLayer = DemoWallpaperLayer(), windowsLayer: DemoWindowsLayer, glass: WorkspaceGlassView, appearance: StageAppearance
-    private var slots: [SlotModel] = [], area = CGRect.zero
+    private let wallpaperWindow: OverlayPanel, window: OverlayPanel, wallpaperLayer = DemoWallpaperLayer(), windowsLayer: DemoWindowsLayer, glass: WorkspaceGlassView, focusContainer: TileFocusContainerView, appearance: StageAppearance
+    private var slots: [SlotModel] = [], area = CGRect.zero, lastScreen = CGRect.zero, lastTint = StageColor.palette[0], lastWorkspace: WorkspaceID?
+    var focusContainerFrame: CGRect? { focusContainer.isHidden ? nil : focusContainer.targetFrame }
+    var focusContainerViewFrame: CGRect? { focusContainer.isHidden ? nil : focusContainer.frame }
 
     init(demo: DemoContent, appearance: StageAppearance) {
-        self.appearance = appearance; windowsLayer = DemoWindowsLayer(demo: demo); glass = WorkspaceGlassView(appearance: appearance)
+        self.appearance = appearance; windowsLayer = DemoWindowsLayer(demo: demo); glass = WorkspaceGlassView(appearance: appearance); focusContainer = TileFocusContainerView(appearance: appearance)
         wallpaperWindow = OverlayPanel(level: NSWindow.Level(rawValue: StageLevel.demoDesktop.rawValue - 1), interactive: false)
         wallpaperWindow.isOpaque = true
         let wp = FlippedLayerView(root: wallpaperLayer)
@@ -84,7 +86,7 @@ private final class DemoDesktopView: NSView { override var isFlipped: Bool { tru
         let view = DemoDesktopView(frame: .zero); view.wantsLayer = true
         let wins = FlippedLayerView(root: windowsLayer)
         wins.frame = view.bounds; wins.autoresizingMask = [.width, .height]
-        view.addSubview(glass); view.addSubview(wins); window.contentView = view
+        view.addSubview(glass); view.addSubview(focusContainer); view.addSubview(wins); window.contentView = view
         view.addGestureRecognizer(NSClickGestureRecognizer(target: self, action: #selector(pickPane(_:))))
     }
 
@@ -94,21 +96,28 @@ private final class DemoDesktopView: NSView { override var isFlipped: Bool { tru
         if let pane = slots.last(where: { $0.rect.contains(pt) }) { onSelect(pane.id) }
     }
 
-    func show(slots: [SlotModel], screen: CGRect, area: CGRect, glassFrame: CGRect, wallpaper: CGImage?, tint: StageColor, corner: CGFloat, animated: Bool) {
+    func show(slots: [SlotModel], screen: CGRect, area: CGRect, glassFrame: CGRect, wallpaper: CGImage?, tint: StageColor, corner: CGFloat, animated: Bool, workspace: WorkspaceID? = nil, focusFrame: CGRect? = nil) {
         let target = ScreenSpace.toCocoa(screen)
         if wallpaperWindow.frame != target { wallpaperWindow.setFrame(target, display: false) }
         if window.frame != target { window.setFrame(target, display: false) }
-        self.slots = slots; self.area = area.offsetBy(dx: -screen.minX, dy: -screen.minY)
+        let workspaceChanged = lastWorkspace != nil && workspace != nil && lastWorkspace != workspace
+        self.slots = slots; self.area = area.offsetBy(dx: -screen.minX, dy: -screen.minY); lastScreen = screen; lastTint = tint; lastWorkspace = workspace
         wallpaperLayer.update(image: wallpaper, tint: tint, size: screen.size)
         wallpaperLayer.setGlowVisible(!appearance.container.isTransparent)
         glass.update(frame: glassFrame.offsetBy(dx: -screen.minX, dy: -screen.minY), color: tint)
+        focusContainer.update(frame: focusFrame?.offsetBy(dx: -screen.minX, dy: -screen.minY), color: tint, animated: animated && !workspaceChanged)
         windowsLayer.update(slots: slots, area: self.area, corner: corner, scale: window.screen?.backingScaleFactor ?? 2, animated: animated)
         if !wallpaperWindow.isVisible { wallpaperWindow.orderFrontRegardless() }
         if !window.isVisible { window.orderFrontRegardless() }
         window.order(.above, relativeTo: wallpaperWindow.windowNumber)
     }
 
-    func updateAppearance() { glass.updateAppearance(); wallpaperLayer.setGlowVisible(!appearance.container.isTransparent) }
+    func updateFocus(frame: CGRect?, tint: StageColor, animated: Bool) {
+        lastTint = tint
+        focusContainer.update(frame: frame?.offsetBy(dx: -lastScreen.minX, dy: -lastScreen.minY), color: tint, animated: animated)
+    }
+
+    func updateAppearance() { glass.updateAppearance(); focusContainer.updateAppearance(); wallpaperLayer.setGlowVisible(!appearance.container.isTransparent) }
     var windowNumber: Int { window.windowNumber }
-    func close() { window.orderOut(nil); wallpaperWindow.orderOut(nil) }
+    func close() { lastWorkspace = nil; focusContainer.update(frame: nil, color: lastTint, animated: false); window.orderOut(nil); wallpaperWindow.orderOut(nil) }
 }

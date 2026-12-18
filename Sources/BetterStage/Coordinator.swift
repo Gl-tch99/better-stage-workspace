@@ -88,7 +88,7 @@ final class Coordinator: WindowTrackerDelegate {
         supervisor.displays = { [weak self] in self?.screenFrames ?? [] }
         supervisor.onRefusal = { [weak self] id, size in self?.windowRefusedCell(id, size: size) }
         supervisor.onPlaced = { [weak self] ids in ids.forEach { self?.scheduleSettle($0, after: 0.12) } }
-        supervisor.onSettled = { [weak self] in self?.updateDimming() }
+        supervisor.onSettled = { [weak self] in self?.updateDimming(); self?.updateTileFocusHighlight(animated: false) }
         defaultObservers.append(NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.displaysChanged() }
         })
@@ -271,7 +271,7 @@ final class Coordinator: WindowTrackerDelegate {
 
     func commit(_ transition: Transition, completion: (() -> Void)? = nil) {
         cachedSplits = nil; reconcileWindows(focus: transition.focusWindow) { [weak self] in
-            if let self, !self.isShutDown { self.updateDimming() }
+            if let self, !self.isShutDown { self.updateDimming(); self.updateTileFocusHighlight(animated: false) }
             completion?()
         }
         refreshStage(animated: true); onChange?(); scheduleRecoverySave()
@@ -660,6 +660,7 @@ final class Coordinator: WindowTrackerDelegate {
         pendingFrames.removeValue(forKey: id)?.cancel(); supervisor.record(id, at: start)
         interaction = Interaction(window: id, start: start, grab: pressed?.point ?? currentMousePoint(),
                                   tree: state.windows[id].flatMap { state.workspace($0.workspace)?.tree }, lastFrame: start)
+        updateTileFocusHighlight(animated: false)
         let timer = Timer(timeInterval: 1.0 / 30, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.trackInteraction() } }
         RunLoop.main.add(timer, forMode: .common); interactionTimer = timer; trackInteraction()
     }
@@ -687,7 +688,7 @@ final class Coordinator: WindowTrackerDelegate {
         }
         guard !requests.isEmpty else { return }; reflowInFlight = true
         supervisor.apply(requests, focus: nil) { [weak self] in
-            guard let self else { return }; self.reflowInFlight = false; self.updateDimming()
+            guard let self else { return }; self.reflowInFlight = false; self.updateDimming(); self.updateTileFocusHighlight(animated: false)
             if self.reflowPending, let cur = self.interaction?.window, let ws = self.state.windows[cur]?.workspace { self.reflowPending = false; self.reflowWorkspace(ws, excluding: cur) }
         }
     }
