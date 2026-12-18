@@ -1082,6 +1082,7 @@ private struct AboutPane: View {
 
 @MainActor final class SettingsWindowController: NSObject, NSWindowDelegate {
     let model = SettingsModel(), recorder = ShortcutRecorder(); var actions = SettingsActions(), level = NSWindow.Level.normal
+    var onVisibilityChange: (() -> Void)?
     private var window: NSWindow?, pane = SettingsPane.general
     var isVisible: Bool { window?.isVisible == true }
     func show() {
@@ -1100,6 +1101,7 @@ private struct AboutPane: View {
             window = w
         }
         NSApp.setActivationPolicy(.regular); NSApp.activate(); window?.makeKeyAndOrderFront(nil)
+        onVisibilityChange?()
     }
     func rebuild() {
         guard let window, window.isVisible else { self.window = nil; return }
@@ -1111,8 +1113,12 @@ private struct AboutPane: View {
             self?.pane = next
         })
     }
-    func windowDidResignKey(_ notification: Notification) { recorder.stop() }
-    func windowWillClose(_ notification: Notification) { recorder.stop(); DispatchQueue.main.async { NSApp.setActivationPolicy(.accessory) } }
+    func windowDidBecomeKey(_ notification: Notification) { onVisibilityChange?() }
+    func windowDidResignKey(_ notification: Notification) { recorder.stop(); onVisibilityChange?() }
+    func windowWillClose(_ notification: Notification) {
+        recorder.stop()
+        DispatchQueue.main.async { [weak self] in NSApp.setActivationPolicy(.accessory); self?.onVisibilityChange?() }
+    }
 }
 
 @MainActor @Observable

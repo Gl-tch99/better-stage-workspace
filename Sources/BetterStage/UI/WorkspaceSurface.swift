@@ -530,10 +530,11 @@ final class WorkspaceTaskbarView: NSView {
 }
 
 private final class WorkspaceBackdropView: NSView {
-    let glass: WorkspaceGlassView; private static let glowHeight: CGFloat = 20
+    let glass: WorkspaceGlassView, focusContainer: TileFocusContainerView; private static let glowHeight: CGFloat = 20
     private let gradient = CAGradientLayer(), hairline = CALayer(); private var currentColor: StageColor?, lastDark: Bool?, lastReduced: Bool?, lastHidden: Bool?
     init(appearance: StageAppearance) {
-        glass = WorkspaceGlassView(appearance: appearance); super.init(frame: .zero); wantsLayer = true; addSubview(glass)
+        glass = WorkspaceGlassView(appearance: appearance); focusContainer = TileFocusContainerView(appearance: appearance)
+        super.init(frame: .zero); wantsLayer = true; addSubview(glass); addSubview(focusContainer)
         gradient.startPoint = CGPoint(x: 0.5, y: 0); gradient.endPoint = CGPoint(x: 0.5, y: 1); gradient.style(keys: ["colors", "bounds", "position"]); layer?.addSublayer(gradient)
         hairline.style(); layer?.addSublayer(hairline)
     }
@@ -563,12 +564,14 @@ final class WorkspaceSurfaceController {
     let model = WorkspaceSurfaceModel(); private let appearance: StageAppearance
     private let backdrop = OverlayPanel(level: .init(rawValue: Int(CGWindowLevelForKey(.desktopWindow)) + 1), interactive: false)
     private let backdropView: WorkspaceBackdropView, taskbar = OverlayPanel(level: .normal); let taskbarView: WorkspaceTaskbarView
-    private var lastContent: WorkspaceSurfaceModel.Content?, isDemo = false, isShown = false, lastPanelRectAX = CGRect.zero, cover: UInt32?
+    private var lastContent: WorkspaceSurfaceModel.Content?, lastFocusFrameAX: CGRect?, isDemo = false, isShown = false, lastPanelRectAX = CGRect.zero, cover: UInt32?
     var windowsOnScreen: () -> [ScreenWindow] = { ScreenWindows.onScreen() }
     var taskbarFrame: CGRect { taskbar.frame }
     var taskbarLevel: NSWindow.Level { taskbar.level }
     var taskbarWindowNumber: Int { taskbar.windowNumber }
     var taskbarCover: UInt32? { cover }
+    var focusContainerFrame: CGRect? { backdropView.focusContainer.isHidden ? nil : backdropView.focusContainer.targetFrame }
+    var isFocusContainerVisible: Bool { backdrop.isVisible && !backdropView.focusContainer.isHidden }
     func refreshOpenMenuTitles() { taskbarView.refreshOpenTaskMenuTitles() }
 
     init(appearance: StageAppearance? = nil) {
@@ -586,22 +589,46 @@ final class WorkspaceSurfaceController {
         if !isDemo && (focusedPID == nil || cover != nil) { updateCover() }; return true
     }
 
-    func show(_ content: WorkspaceSurfaceModel.Content, visibleFrame: CGRect, settings: StageSettings = .init(), demo: Bool) {
+    func show(_ content: WorkspaceSurfaceModel.Content, visibleFrame: CGRect, settings: StageSettings = .init(), demo: Bool, focusFrame: CGRect? = nil, animatedFocus: Bool = false) {
         isShown = true; isDemo = demo; let level: NSWindow.Level = demo ? NSWindow.Level(rawValue: StageLevel.demoDesktop.rawValue + 1) : .normal
-        if taskbar.level != level { taskbar.level = level }; let changed = lastContent != content
+        if taskbar.level != level { taskbar.level = level }
+        let workspaceChanged = lastContent != nil && lastContent?.workspace != content.workspace, changed = lastContent != content
         if changed { lastContent = content; model.content = content; taskbarView.update(content) }
         if !demo {
             let transparent = appearance.container.isTransparent
             backdrop.place(visibleFrame); let gf = StageGeometry.workspaceGlassFrame(visibleFrame: visibleFrame, settings: settings)
             backdropView.glass.update(frame: CGRect(x: gf.minX - visibleFrame.minX, y: visibleFrame.maxY - gf.maxY, width: gf.width, height: gf.height), color: content.color)
             backdropView.update(color: content.color, isDark: appearance.effectiveIsDark, reduceTransparency: appearance.reduceTransparency, hidden: transparent, animated: changed)
-            if transparent { if backdrop.isVisible { backdrop.orderOut(nil) } } else if !backdrop.isVisible { backdrop.orderFrontRegardless() }
-        } else if backdrop.isVisible { backdrop.orderOut(nil) }
+            applyFocusFrame(focusFrame, color: content.color, visibleFrame: visibleFrame, animated: animatedFocus && !workspaceChanged && lastFocusFrameAX != nil)
+            syncBackdropVisibility()
+        } else {
+            lastFocusFrameAX = nil
+            backdropView.focusContainer.update(frame: nil, color: content.color, animated: false)
+            if backdrop.isVisible { backdrop.orderOut(nil) }
+        }
         let band = StageGeometry.taskbarFrame(visibleFrame: visibleFrame), m = WorkspaceTaskbarView.panelMargin
         let pw = taskbarView.fittingCapsuleWidth(maxWidth: max(210, band.width - 2 * m)) + 2 * m, ph = WorkspaceTaskbarView.capsuleHeight + 2 * m
         let rect = CGRect(x: band.midX - pw / 2, y: band.minY + (band.height - WorkspaceTaskbarView.capsuleHeight) / 2 - m, width: pw, height: ph)
         lastPanelRectAX = rect; taskbar.place(rect); if !taskbar.isVisible { taskbar.orderFrontRegardless() }
         if demo { cover = nil } else { updateCover() }
+    }
+
+    func updateFocusHighlight(frame: CGRect?, color: StageColor, visibleFrame: CGRect, animated: Bool) {
+        guard isShown, !isDemo else { return }
+        applyFocusFrame(frame, color: color, visibleFrame: visibleFrame, animated: animated)
+        syncBackdropVisibility()
+    }
+
+    private func applyFocusFrame(_ frame: CGRect?, color: StageColor, visibleFrame: CGRect, animated: Bool) {
+        lastFocusFrameAX = frame
+        let local = frame.map { CGRect(x: $0.minX - visibleFrame.minX, y: visibleFrame.maxY - $0.maxY, width: $0.width, height: $0.height) }
+        backdropView.focusContainer.update(frame: local, color: color, animated: animated)
+    }
+
+    private func syncBackdropVisibility() {
+        let needsBackdrop = isShown && !isDemo && (!appearance.container.isTransparent || !backdropView.focusContainer.isHidden)
+        if needsBackdrop { if !backdrop.isVisible { backdrop.orderFrontRegardless() } }
+        else if backdrop.isVisible { backdrop.orderOut(nil) }
     }
 
     func updateCover() {
@@ -620,13 +647,14 @@ final class WorkspaceSurfaceController {
     func updateContainerAppearance() {
         guard let c = lastContent else { return }
         let transparent = appearance.container.isTransparent
-        backdropView.glass.updateAppearance(); backdropView.update(color: c.color, isDark: appearance.effectiveIsDark, reduceTransparency: appearance.reduceTransparency, hidden: transparent, animated: false)
-        guard isShown, !isDemo else {
-            if backdrop.isVisible { backdrop.orderOut(nil) }
-            return
-        }
-        if transparent { if backdrop.isVisible { backdrop.orderOut(nil) } } else if !backdrop.isVisible { backdrop.orderFrontRegardless() }
+        backdropView.glass.updateAppearance(); backdropView.focusContainer.updateAppearance()
+        backdropView.update(color: c.color, isDark: appearance.effectiveIsDark, reduceTransparency: appearance.reduceTransparency, hidden: transparent, animated: false)
+        syncBackdropVisibility()
     }
 
-    func close() { isShown = false; cover = nil; taskbar.orderOut(nil); backdrop.orderOut(nil) }
+    func close() {
+        isShown = false; cover = nil; lastFocusFrameAX = nil
+        backdropView.focusContainer.update(frame: nil, color: lastContent?.color ?? StageColor.palette[0], animated: false)
+        taskbar.orderOut(nil); backdrop.orderOut(nil)
+    }
 }
