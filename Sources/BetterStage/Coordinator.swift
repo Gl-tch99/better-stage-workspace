@@ -52,6 +52,89 @@ final class Coordinator: WindowTrackerDelegate {
     var preClickMenuBarPopupIDs: Set<CGWindowID> = []
     var menuBarClickGeneration: UInt64 = 0
     var menuBarClickWindow: Duration = .milliseconds(600)
+    struct DeferredFocus {
+        let window: WindowID
+        let source: WindowFocusSource
+        let at: Date
+        let generation: UInt64
+    }
+    struct PendingDockClick {
+        let token: UInt64
+        let downPoint: CGPoint
+        let downTime: ContinuousClock.Instant
+        let frontmostAtDown: pid_t?
+        var target: SystemClickTarget? = nil
+        var resolved = false
+        var ended = false
+        var upPoint: CGPoint? = nil
+        var upTime: ContinuousClock.Instant? = nil
+        var deferredFocus: DeferredFocus? = nil
+    }
+    struct ExplicitActivation {
+        enum Source { case dock, menuBar }
+        let pid: pid_t
+        let window: WindowID?
+        let source: Source
+        let at: ContinuousClock.Instant
+    }
+    struct PendingDockMinimizedClick {
+        let title: String?
+        let frontmostAtDown: pid_t?
+        let downTime: ContinuousClock.Instant
+        let clickedAt: ContinuousClock.Instant
+        var confirmedFocus: DeferredFocus? = nil
+        var expired: Bool { clickedAt.duration(to: .now) >= .seconds(1.5) }
+    }
+    struct RecentDeminiaturization {
+        let id: WindowID
+        let pid: pid_t
+        let title: String?
+        let alreadyActivated: Bool
+        let at: ContinuousClock.Instant
+    }
+    struct MenuBarExtraClick {
+        let clickID: UInt64
+        let rawPID: pid_t
+        let managedPID: pid_t
+        let hadPreClickPopup: Bool
+        let clickPoint: CGPoint
+        let at: ContinuousClock.Instant
+    }
+    var dockClickToken: UInt64 = 0
+    var systemClickGeneration: UInt64 = 0
+    var focusEventGeneration: UInt64 = 0
+    var pendingDockClick: PendingDockClick?
+    var recentExplicitActivation: ExplicitActivation?
+    var pendingDockMinimizedClick: PendingDockMinimizedClick?
+    var recentDeminiaturizations: [RecentDeminiaturization] = []
+    var lastMenuBarExtraClick: MenuBarExtraClick?
+    var pendingMenuBarExtraWork: DispatchWorkItem?
+    var dockClickMaxDuration: Duration = .milliseconds(500)
+    var dockClickMaxDragDistance: CGFloat = 40
+    var dockClickResolveTimeout: Duration = .milliseconds(500)
+    var explicitActivationWindow: Duration = .milliseconds(800)
+    var menuBarExtraActivationDelay: TimeInterval = 0.12
+    var resolveSystemClick: (CGPoint, SystemClickResolver.Kind, @escaping @Sendable @MainActor (SystemClickTarget?) -> Void) -> Void = { point, kind, completion in
+        SystemClickResolver.resolve(at: point, kind: kind, completion: completion)
+    }
+    lazy var hasAnyMenuBarPopup: (Set<pid_t>, CGPoint?) -> Bool = { [weak self] pids, point in
+        guard let self else { return false }
+        return ScreenWindows.hasAnyMenuBarPopup(for: pids, near: point, displays: self.screens)
+    }
+    lazy var capturePreClickMenuBarPopupCheck: (CGPoint) -> (Set<pid_t>) -> Bool = { [weak self] point in
+        guard let self else { return { _ in false } }
+        let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        let displays = self.screens
+        return { pids in
+            ScreenWindows.hasAnyMenuBarPopup(for: pids, near: point, windows: info, displays: displays)
+        }
+    }
+    lazy var deminiaturizeWindow: (WindowID) -> Bool = { [weak self] id in
+        self?.tracker.element(for: id)?.setBool(kAXMinimizedAttribute, false) == true
+    }
+    lazy var focusedManagedWindowForPID: (pid_t) -> WindowID? = { [weak self] pid in
+        self?.tracker.focusedManagedWindow(for: pid)
+    }
     var reconcileGeneration: UInt64 = 0
     var isShutDown = false
     var unhideGraceDelay: TimeInterval = 0.2
@@ -79,6 +162,9 @@ final class Coordinator: WindowTrackerDelegate {
         config = loaded.config; warnings = loaded.warnings; L10n.language = loaded.config.language
         screens = Displays.current(); state = WorkspaceState(config: loaded.config, displays: Self.managed(screens))
         if demo { let c = DemoContent(); self.demo = c; c.populate(&state) } else { self.demo = nil }
+        tracker.allowsMainWindowFallback = { [weak self] pid, window in
+            self?.allowsMainWindowFallback(for: pid, window: window) ?? true
+        }
     }
 
     // MARK: Lifecycle
@@ -114,9 +200,13 @@ final class Coordinator: WindowTrackerDelegate {
             }
         }
         if stage.onboarding.isNeeded { stage.onboarding.show() }
-        mouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .leftMouseUp]) { [weak self] e in
-            let down = e.type == .leftMouseDown; MainActor.assumeIsolated { self?.mouseButton(down: down) }
+        mouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .leftMouseUp]) { [weak self] event in
+            MainActor.assumeIsolated { self?.monitoredMouseEvent(event) }
         }
+    }
+
+    func monitoredMouseEvent(_ event: NSEvent) {
+        mouseButton(down: event.type == .leftMouseDown, modifiers: event.modifierFlags)
     }
 
     private func after(_ s: TimeInterval, _ body: @escaping @MainActor @Sendable () -> Void) { DispatchQueue.main.asyncAfter(deadline: .now() + s, execute: body) }
@@ -146,7 +236,9 @@ final class Coordinator: WindowTrackerDelegate {
         }
         tracker.onScreenMenuBarPopups = { [weak self] pid in
             guard let self else { return [] }
-            return ScreenWindows.onScreenMenuBarPopups(for: pid, displays: self.screens)
+            let pids = self.menuBarOwnerPIDs(for: pid)
+            let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+            return pids.flatMap { ScreenWindows.onScreenMenuBarPopups(for: $0, windows: info, displays: self.screens) }
         }
         tracker.isRecentMenuBarClick = isRecentClick
         tracker.menuBarClickID = { [weak self] in
@@ -208,12 +300,14 @@ final class Coordinator: WindowTrackerDelegate {
         interactionTimer?.invalidate(); interactionTimer = nil
         cycleTimer?.invalidate(); cycleTimer = nil
         pendingFrames.values.forEach { $0.cancel() }; pendingFrames.removeAll()
+        invalidatePendingSystemClicks()
         titleRefreshWork?.cancel(); titleRefreshWork = nil; pendingTitleRefreshes.removeAll()
         if let mouseMonitor { NSEvent.removeMonitor(mouseMonitor) }; mouseMonitor = nil
         dimmer.removeAll(); tearDownStage(); restoreAllWindows(); demo?.stop(); tracker.stop(); hotkeys.unregisterAll()
     }
 
     func applySettings() {
+        invalidatePendingSystemClicks()
         let loaded = SettingsStore.load(); warnings = loaded.warnings; let langChanged = config.language != loaded.config.language
         config = loaded.config; L10n.language = config.language
         let old = state; var fresh = WorkspaceState(config: loaded.config, displays: Self.managed(screens))
@@ -230,6 +324,7 @@ final class Coordinator: WindowTrackerDelegate {
         for (d, active) in old.activeWorkspace {
             if let idx = old.workspace(active)?.index, let id = fresh.workspaces.first(where: { $0.index == idx && $0.display == d })?.id { _ = fresh.switchTo(id, now: .distantPast) }
         }
+        fresh.restoreFocusHistory(from: old)
         fresh.restoreFocus(window: old.focusedWindow, display: old.focusedDisplay)
         state = fresh; applyTheme(); rebuildHotkeyCache(); registerHotkeys(); refreshSettings()
         if langChanged { stage.settings.rebuild() }; commit(.init(layoutChanged: true))
@@ -266,11 +361,17 @@ final class Coordinator: WindowTrackerDelegate {
 
     // MARK: Commands & Placement
 
-    func perform(_ command: Command, shortcut: KeyCombo? = nil) { if !routeToOpenSurface(command, shortcut: shortcut) { commit(state.perform(command, now: Date())) } }
-    func select(_ workspace: WorkspaceID) { commit(state.switchTo(workspace, now: Date())) }
+    func perform(_ command: Command, shortcut: KeyCombo? = nil) {
+        invalidatePendingSystemClicks()
+        if !routeToOpenSurface(command, shortcut: shortcut) { commit(state.perform(command, now: Date())) }
+    }
+    func select(_ workspace: WorkspaceID) {
+        invalidatePendingSystemClicks()
+        commit(state.switchTo(workspace, now: Date()))
+    }
 
-    func commit(_ transition: Transition, completion: (() -> Void)? = nil) {
-        cachedSplits = nil; reconcileWindows(focus: transition.focusWindow) { [weak self] in
+    func commit(_ transition: Transition, forceActivate: Bool = false, completion: (() -> Void)? = nil) {
+        cachedSplits = nil; reconcileWindows(focus: transition.focusWindow, forceActivate: forceActivate) { [weak self] in
             if let self, !self.isShutDown { self.updateDimming(); self.updateTileFocusHighlight(animated: false) }
             completion?()
         }
@@ -285,7 +386,7 @@ final class Coordinator: WindowTrackerDelegate {
                      followup: .check)
     }
 
-    func reconcileWindows(focus: WindowID?, completion: (() -> Void)? = nil) {
+    func reconcileWindows(focus: WindowID?, forceActivate: Bool = false, completion: (() -> Void)? = nil) {
         guard !isShutDown else { completion?(); return }
         reconcileGeneration &+= 1
         let gen = reconcileGeneration, now = ContinuousClock.now
@@ -365,9 +466,9 @@ final class Coordinator: WindowTrackerDelegate {
         } == true
         if !keepExistingPending { clearPendingStageFocus() }
         let focusPID = focus.flatMap { state.windows[$0]?.pid }
-        if let focus, let focusPID, unhidPIDs.contains(focusPID) || !pidsToHide.isEmpty {
+        if let focus, let focusPID, unhidPIDs.contains(focusPID) || !pidsToHide.isEmpty || forceActivate {
             pendingStageFocus = (window: focus, pid: focusPID, since: now)
-            if unhidPIDs.contains(focusPID) { activateApp(focusPID) }
+            if unhidPIDs.contains(focusPID) || forceActivate { activateApp(focusPID) }
         }
         let target = focus.flatMap(focusTarget(for:))
         supervisor.apply(requests, focus: target) { [weak self] in
@@ -549,20 +650,163 @@ final class Coordinator: WindowTrackerDelegate {
         if w.isAppHidden, !stageHiddenPIDs.contains(w.pid) { state.setAppHidden(pid: w.pid, true) }; return true
     }
 
-    func trackerWindowFocused(_ id: WindowID) {
+    private func dockAppPID(for click: PendingDockClick) -> pid_t? {
+        guard case .dockApp(let rawPID, let bundleID) = click.target else { return nil }
+        return resolveManagedPID(rawPID: rawPID, bundleID: bundleID) ?? rawPID
+    }
+
+    private func allowsMainWindowFallback(for pid: pid_t, window: WindowID?) -> Bool {
+        if recentExplicitActivation?.source == .dock, isRecentExplicitActivation(for: pid) { return false }
+
+        let downTime: ContinuousClock.Instant
+        let focus: DeferredFocus?
+        if let click = pendingDockClick,
+           click.downTime.duration(to: .now) <= dockClickMaxDuration + dockClickResolveTimeout {
+            if let target = dockAppPID(for: click) { return target != pid }
+            downTime = click.downTime
+            focus = click.deferredFocus
+        } else if let click = pendingDockMinimizedClick, !click.expired {
+            downTime = click.downTime
+            focus = click.confirmedFocus
+        } else {
+            return true
+        }
+
+        if let focus, focus.source == .focusedWindow, focus.generation == focusEventGeneration,
+           state.windows[focus.window]?.pid == pid {
+            return false
+        }
+        // Before the Dock identifies an app, a main window cannot confirm a restore.
+        // Keep ordinary main-window notifications flowing, even for apps with minimized siblings.
+        guard let window else { return true }
+        return state.windows[window]?.isMinimized != true && !recentDeminiaturizations.contains {
+            $0.id == window && $0.at >= downTime
+        }
+    }
+
+    func trackerWindowFocused(_ id: WindowID, source: WindowFocusSource = .focusedWindow) {
+        handleWindowFocused(id, source: source, at: Date(), fromDeferredReplay: false)
+    }
+
+    private func handleWindowFocused(_ id: WindowID, source: WindowFocusSource, at now: Date, fromDeferredReplay: Bool) {
+        let pid = state.windows[id]?.pid
+        if !fromDeferredReplay, var pending = pendingDockClick {
+            if pending.downTime.duration(to: .now) > dockClickMaxDuration + dockClickResolveTimeout {
+                pendingDockClick = nil
+            } else if let w = state.windows[id], !state.isActive(w.workspace),
+                      dockAppPID(for: pending).map({ $0 == w.pid }) ?? true {
+                if source == .mainWindow, let previous = pending.deferredFocus,
+                   previous.source == .focusedWindow, previous.generation == focusEventGeneration { return }
+                pending.deferredFocus = DeferredFocus(window: id, source: source, at: now, generation: focusEventGeneration)
+                pendingDockClick = pending
+                return
+            }
+        }
+        if let pid, let act = recentExplicitActivation, act.pid == pid,
+           act.at.duration(to: .now) < explicitActivationWindow,
+           let pinned = act.window, pinned != id,
+           let w = state.windows[id], !state.isActive(w.workspace) {
+            return
+        }
+        if fromDeferredReplay {
+            let t = state.noteFocus(id, now: now)
+            if !t.layoutChanged, state.windows[id].map({ !state.isActive($0.workspace) }) ?? true {
+                return
+            }
+            focusEventGeneration &+= 1
+            observedFocus = id; observedDialogPID = nil
+            if pendingStageFocus?.window == id { clearPendingStageFocus() }
+            if demo == nil, state.windows[id] != nil, !tracker.observesTitleNotifications(for: id) || cardTitles[id] == nil {
+                scheduleTitleRefresh(for: [id], force: false, minInterval: .seconds(2))
+            }
+            if t.layoutChanged { commit(t) } else {
+                reconcileDeferredStageHides(activePID: pid)
+                scheduleFocusRefresh()
+            }
+            return
+        }
+        // Main-window updates can track another app without invalidating real Dock focus.
+        if source == .focusedWindow || pendingDockClick?.deferredFocus?.source == .mainWindow {
+            focusEventGeneration &+= 1
+            pendingDockClick?.deferredFocus = nil
+        }
+        if source == .focusedWindow, var minClick = pendingDockMinimizedClick {
+            if minClick.expired {
+                pendingDockMinimizedClick = nil
+            } else if let pid, state.windows[id]?.isMinimized == true {
+                let front = frontmostPID()
+                if matchesExpectedMinimizedTitle(minClick.title, windowID: id, recordedTitle: nil),
+                   front == nil || front == pid || front == minClick.frontmostAtDown {
+                    minClick.confirmedFocus = DeferredFocus(window: id, source: source, at: now, generation: focusEventGeneration)
+                    pendingDockMinimizedClick = minClick
+                } else {
+                    pendingDockMinimizedClick?.confirmedFocus = nil
+                }
+            } else {
+                pendingDockMinimizedClick?.confirmedFocus = nil
+            }
+        }
         observedFocus = id; observedDialogPID = nil
         if pendingStageFocus?.window == id { clearPendingStageFocus() }
         if demo == nil, state.windows[id] != nil, !tracker.observesTitleNotifications(for: id) || cardTitles[id] == nil {
             scheduleTitleRefresh(for: [id], force: false, minInterval: .seconds(2))
         }
-        let t = state.noteFocus(id, now: Date())
+        if let pid, let click = lastMenuBarExtraClick, click.managedPID != pid {
+            lastMenuBarExtraClick = nil
+            pendingMenuBarExtraWork?.cancel(); pendingMenuBarExtraWork = nil
+        }
+        if let pid, let act = recentExplicitActivation, act.pid != pid {
+            recentExplicitActivation = nil
+        }
+        let consumedMinimizedFocus = if source == .focusedWindow, let pid, state.windows[id]?.isSuspended == false {
+            consumePendingDockMinimizedClickOnFocus(matching: id, pid: pid)
+        } else {
+            false
+        }
+        let explicit = pid.map {
+            consumedMinimizedFocus || isRecentExplicitActivation(for: $0, window: id) || isRecentMenuBarActivationCandidate(for: $0)
+        } ?? false
+        let alreadyFocusedAndVisible = state.focusedWindow == id && state.isVisible(id) && (pid.map { !stageHiddenPIDs.contains($0) } ?? true)
+        if explicit, let pid {
+            if lastMenuBarExtraClick?.managedPID == pid {
+                lastMenuBarExtraClick = nil
+                pendingMenuBarExtraWork?.cancel(); pendingMenuBarExtraWork = nil
+            }
+            if alreadyFocusedAndVisible {
+                if recentExplicitActivation?.pid == pid { recentExplicitActivation = nil }
+                deferredUnhideChecks.removeValue(forKey: pid)?.cancel()
+                stageHideDeferredPIDs.remove(pid)
+                stageHideBlockedUntil[pid] = nil
+                reconcileDeferredStageHides(activePID: pid)
+                scheduleFocusRefresh()
+                return
+            }
+            deferredUnhideChecks.removeValue(forKey: pid)?.cancel()
+            stageHideDeferredPIDs.remove(pid)
+            stageHideBlockedUntil[pid] = nil
+            commit(state.switchToWindow(id, now: now), forceActivate: true)
+            return
+        }
+        let t = state.noteFocus(id, now: now)
         if t.layoutChanged { commit(t) } else {
-            reconcileDeferredStageHides(activePID: state.windows[id]?.pid)
+            reconcileDeferredStageHides(activePID: pid)
             scheduleFocusRefresh()
         }
     }
 
+    private func replayDeferredFocus(_ deferred: DeferredFocus?) {
+        guard let deferred,
+              deferred.generation == focusEventGeneration,
+              let w = state.windows[deferred.window],
+              !w.isSuspended else { return }
+        if let front = frontmostPID(), front != w.pid { return }
+        handleWindowFocused(deferred.window, source: deferred.source, at: deferred.at, fromDeferredReplay: true)
+    }
+
     func trackerFocusLeftManagedWindows(dialogOwnerPID: pid_t?) {
+        focusEventGeneration &+= 1
+        pendingDockClick?.deferredFocus = nil
+        pendingDockMinimizedClick?.confirmedFocus = nil
         let changed = observedFocus != nil || observedDialogPID != dialogOwnerPID
         observedFocus = nil; observedDialogPID = dialogOwnerPID
         reconcileDeferredStageHides(activePID: dialogOwnerPID)
@@ -596,7 +840,12 @@ final class Coordinator: WindowTrackerDelegate {
             if stageHiddenPIDs.contains(pid) {
                 stageHiddenPIDs.remove(pid)
                 stageHideVerifyChecks.removeValue(forKey: pid)?.cancel()
-                if NSWorkspace.shared.frontmostApplication?.processIdentifier == pid { tracker.reportFrontmostFocus() }
+                if isRecentExplicitActivation(for: pid) {
+                    let explicit = recentExplicitActivation?.window ?? liveActiveWorkspaceFocusedWindow(for: pid)
+                    _ = activateAppInWorkspace(pid: pid, explicitWindow: explicit)
+                    return
+                }
+                if frontmostPID() == pid { tracker.reportFrontmostFocus() }
                 deferredUnhideChecks.removeValue(forKey: pid)?.cancel()
                 let work = DispatchWorkItem { [weak self] in
                     guard let self else { return }
@@ -618,25 +867,558 @@ final class Coordinator: WindowTrackerDelegate {
             guard state.windows.values.contains(where: { $0.pid == pid && $0.isAppHidden }) else { return }
         }
         for (id, w) in state.windows where w.pid == pid { supervisor.invalidate(id) }
-        state.setAppHidden(pid: pid, hidden); commit(.init(layoutChanged: true))
+        state.setAppHidden(pid: pid, hidden)
+        if !hidden,
+           isRecentExplicitActivation(for: pid),
+           let target = recentExplicitActivation?.window,
+           let w = state.windows[target], w.pid == pid, !w.isSuspended {
+            focusEventGeneration &+= 1
+            let t = state.switchToWindow(target, now: Date())
+            observedFocus = target
+            observedDialogPID = nil
+            commit(t, forceActivate: true)
+            return
+        }
+        commit(.init(layoutChanged: true))
     }
 
     // MARK: Pointer & Dragging
 
-    func mouseButton(down: Bool) {
+    func mouseButton(down: Bool, modifiers: NSEvent.ModifierFlags = []) {
+        // Leave Finder reveal, hiding and shortcut menus to the Dock.
+        let nativeDockAction = !modifiers.intersection([.command, .option, .control]).isEmpty
         guard !down else {
             let point = currentMousePoint()
+            dockClickToken &+= 1
+            pendingDockClick = nil
+            pendingDockMinimizedClick = nil
+            recentDeminiaturizations.removeAll()
+            recentExplicitActivation = nil
+            pendingMenuBarExtraWork?.cancel(); pendingMenuBarExtraWork = nil
+            systemClickGeneration &+= 1
             if ScreenWindows.isPointInMenuBar(point, displays: screens) {
+                lastMenuBarExtraClick = nil
                 lastMenuBarClickTime = .now
                 lastMenuBarClickPoint = point
                 preClickMenuBarPopupIDs = ScreenWindows.onScreenMenuBarPopupIDs(displays: screens)
                 menuBarClickGeneration &+= 1
+                beginMenuBarExtraTracking(at: point, clickID: menuBarClickGeneration, systemClickID: systemClickGeneration)
+            } else {
+                if let prev = lastMenuBarExtraClick {
+                    let owners = menuBarOwnerPIDs(for: prev.managedPID)
+                    let popupOpen = hasAnyMenuBarPopup(owners, prev.clickPoint)
+                        || tracker.activeMenuBarPopupPID() == prev.managedPID
+                        || tracker.activeMenuBarPopupPID() == prev.rawPID
+                    if !popupOpen { lastMenuBarExtraClick = nil }
+                }
+                if !nativeDockAction, ScreenWindows.isPointNearDock(point, displays: screens) {
+                    beginDockClickTracking(at: point)
+                }
             }
             clearPendingStageFocus()
             press = pressTarget(at: point); stage.overviewTimer?.cancel(); stage.fanTimer?.cancel(); return
         }
+        if nativeDockAction {
+            pendingDockClick = nil
+        } else if var dock = pendingDockClick {
+            dock.upPoint = currentMousePoint()
+            dock.upTime = .now
+            dock.ended = true
+            pendingDockClick = dock
+            if dock.resolved { finishPendingDockClick() }
+        }
         press = nil; if interaction != nil { finishInteraction() }; if stage.freeDrag != nil { finishFreeDrag() }
         after(0.3) { [weak self] in guard let self, !self.isShutDown else { return }; self.tracker.collectClosedWindows() }
+    }
+
+    func invalidatePendingSystemClicks() {
+        dockClickToken &+= 1
+        systemClickGeneration &+= 1
+        focusEventGeneration &+= 1
+        pendingDockClick = nil
+        pendingDockMinimizedClick = nil
+        recentDeminiaturizations.removeAll()
+        pendingMenuBarExtraWork?.cancel()
+        pendingMenuBarExtraWork = nil
+        lastMenuBarExtraClick = nil
+        recentExplicitActivation = nil
+    }
+
+    private func beginDockClickTracking(at point: CGPoint) {
+        dockClickToken &+= 1
+        let token = dockClickToken
+        pendingDockClick = PendingDockClick(token: token, downPoint: point, downTime: .now, frontmostAtDown: frontmostPID())
+        resolveSystemClick(point, .dock) { [weak self] target in
+            guard let self, !self.isShutDown, var pending = self.pendingDockClick, pending.token == token else { return }
+            guard let target else {
+                let deferred = pending.deferredFocus
+                self.pendingDockClick = nil
+                self.replayDeferredFocus(deferred)
+                return
+            }
+            pending.target = target
+            pending.resolved = true
+            self.pendingDockClick = pending
+            if pending.ended { self.finishPendingDockClick() }
+        }
+    }
+
+    private func finishPendingDockClick() {
+        guard let click = pendingDockClick else { return }
+        pendingDockClick = nil
+        let deferredFocus = click.deferredFocus
+        guard let upPoint = click.upPoint, let upTime = click.upTime,
+              hypot(upPoint.x - click.downPoint.x, upPoint.y - click.downPoint.y) <= dockClickMaxDragDistance,
+              click.downTime.duration(to: upTime) <= dockClickMaxDuration,
+              upTime.duration(to: .now) <= dockClickResolveTimeout else {
+            replayDeferredFocus(deferredFocus)
+            return
+        }
+
+        switch click.target {
+        case .dockApp(let pid, let bundleID):
+            guard let targetPID = resolveManagedPID(rawPID: pid, bundleID: bundleID) else {
+                replayDeferredFocus(deferredFocus)
+                return
+            }
+            let explicit = liveActiveWorkspaceFocusedWindow(for: targetPID)
+            _ = activateAppInWorkspace(pid: targetPID, explicitWindow: explicit, source: .dock)
+        case .dockMinimizedWindow(let expectedTitle):
+            // Fallback is useful for replaying a missed Dock hit, but cannot confirm a thumbnail.
+            let focused = deferredFocus?.source == .focusedWindow ? deferredFocus : nil
+            pruneRecentDeminiaturizations()
+            let candidates = recentDeminiaturizations.filter {
+                $0.at >= click.downTime && state.windows[$0.id] != nil && state.windows[$0.id]?.isFullscreen == false
+            }
+            let front = frontmostPID()
+            var liveAXByPID: [pid_t: WindowID?] = [:]
+            let evaluated: [(entry: RecentDeminiaturization, evidence: DockMinimizedEvidence)] = candidates.compactMap { candidate in
+                let liveAXFocused: WindowID?
+                if let cached = liveAXByPID[candidate.pid] {
+                    liveAXFocused = cached
+                } else {
+                    let queried = focusedManagedWindowForPID(candidate.pid)
+                    liveAXByPID[candidate.pid] = queried
+                    liveAXFocused = queried
+                }
+                let deferredMatch = focused?.window == candidate.id && focused?.generation == focusEventGeneration
+                guard let evidence = evaluateDockMinimizedCandidate(
+                    expectedTitle: expectedTitle,
+                    frontmostAtDown: click.frontmostAtDown,
+                    windowID: candidate.id,
+                    pid: candidate.pid,
+                    recordedTitle: candidate.title,
+                    clickDownTime: click.downTime,
+                    liveAXFocused: liveAXFocused,
+                    frontmost: front,
+                    alreadyActivated: candidate.alreadyActivated,
+                    confirmedByFocus: deferredMatch
+                ) else { return nil }
+                return (candidate, evidence)
+            }
+            let winner: RecentDeminiaturization? = {
+                guard let best = evaluated.map(\.evidence).max() else { return nil }
+                let top = evaluated.filter { $0.evidence == best }
+                switch best {
+                case .alreadyActivated, .explicitFocus:
+                    return top.last?.entry
+                case .foregroundAX, .unambiguousRestore:
+                    return top.count == 1 ? top[0].entry : nil
+                }
+            }()
+            if let matched = winner {
+                recentDeminiaturizations.removeAll()
+                if matched.alreadyActivated || (state.focusedWindow == matched.id && state.isVisible(matched.id)) {
+                    return
+                }
+                if state.windows[matched.id]?.isAppHidden == true {
+                    recentExplicitActivation = ExplicitActivation(pid: matched.pid, window: matched.id, source: .dock, at: .now)
+                } else if state.windows[matched.id]?.isSuspended == false {
+                    _ = activateAppInWorkspace(pid: matched.pid, explicitWindow: matched.id, source: .dock)
+                }
+            } else {
+                let carriedFocus = validatedCarriedMinimizedFocus(
+                    focused,
+                    expectedTitle: expectedTitle,
+                    frontmostAtDown: click.frontmostAtDown,
+                    downTime: click.downTime,
+                    frontmost: front
+                )
+                pendingDockMinimizedClick = PendingDockMinimizedClick(
+                    title: expectedTitle,
+                    frontmostAtDown: click.frontmostAtDown,
+                    downTime: click.downTime,
+                    clickedAt: .now,
+                    confirmedFocus: carriedFocus
+                )
+            }
+        case .menuBarExtra, nil:
+            replayDeferredFocus(deferredFocus)
+        }
+    }
+
+    private func beginMenuBarExtraTracking(at point: CGPoint, clickID: UInt64, systemClickID: UInt64) {
+        let activePopupPID = tracker.activeMenuBarPopupPID()
+        let downTime = ContinuousClock.now
+        let checkPreClickPopup = capturePreClickMenuBarPopupCheck(point)
+        resolveSystemClick(point, .menuBar) { [weak self] target in
+            guard let self, !self.isShutDown,
+                  self.systemClickGeneration == systemClickID,
+                  self.menuBarClickGeneration == clickID else { return }
+            guard case .menuBarExtra(let rawPID, let bundleID)? = target,
+                  let managedPID = self.resolveManagedPID(rawPID: rawPID, bundleID: bundleID) else { return }
+            var owners: Set<pid_t> = [rawPID, managedPID]
+            owners.formUnion(self.menuBarOwnerPIDs(for: managedPID))
+            let hadPreClickPopup = (activePopupPID == managedPID || activePopupPID == rawPID) || checkPreClickPopup(owners)
+            self.lastMenuBarExtraClick = MenuBarExtraClick(
+                clickID: clickID, rawPID: rawPID, managedPID: managedPID,
+                hadPreClickPopup: hadPreClickPopup, clickPoint: point, at: downTime
+            )
+            self.scheduleMenuBarExtraActivationCheck(clickID: clickID)
+        }
+    }
+
+    private func scheduleMenuBarExtraActivationCheck(clickID: UInt64) {
+        pendingMenuBarExtraWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.pendingMenuBarExtraWork = nil
+                self.evaluateMenuBarExtraActivation(clickID: clickID)
+            }
+        }
+        pendingMenuBarExtraWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + menuBarExtraActivationDelay, execute: work)
+    }
+
+    func evaluateMenuBarExtraActivation(clickID: UInt64) {
+        guard !isShutDown, let click = lastMenuBarExtraClick, click.clickID == clickID else { return }
+        guard !click.hadPreClickPopup else { return }
+        let owners = menuBarOwnerPIDs(for: click.managedPID)
+        guard !hasAnyMenuBarPopup(owners, click.clickPoint),
+              tracker.activeMenuBarPopupPID() != click.managedPID,
+              tracker.activeMenuBarPopupPID() != click.rawPID else { return }
+        guard frontmostPID() == click.managedPID else { return }
+        if let observedFocus,
+           state.windows[observedFocus]?.pid == click.managedPID,
+           state.isVisible(observedFocus) {
+            return
+        }
+        let explicit = liveActiveWorkspaceFocusedWindow(for: click.managedPID)
+        _ = activateAppInWorkspace(pid: click.managedPID, explicitWindow: explicit, source: .menuBar)
+    }
+
+    func resolveManagedPID(rawPID: pid_t, bundleID: String?) -> pid_t? {
+        if state.windows.values.contains(where: { $0.pid == rawPID }) { return rawPID }
+        guard let bundleID else { return nil }
+        if let activeHit = state.windows.values.first(where: { $0.bundleID == bundleID && state.isActive($0.workspace) }) {
+            return activeHit.pid
+        }
+        return state.windows.values.first(where: { $0.bundleID == bundleID })?.pid
+    }
+
+    func menuBarOwnerPIDs(for managedPID: pid_t) -> Set<pid_t> {
+        var pids: Set<pid_t> = [managedPID]
+        if let click = lastMenuBarExtraClick, click.managedPID == managedPID {
+            pids.insert(click.rawPID)
+        }
+        if demo == nil,
+           let bundleID = state.windows.values.first(where: { $0.pid == managedPID })?.bundleID ?? tracker.application(for: managedPID)?.bundleIdentifier {
+            for app in NSWorkspace.shared.runningApplications where !app.isTerminated && app.bundleIdentifier == bundleID {
+                pids.insert(app.processIdentifier)
+            }
+        }
+        return pids
+    }
+
+    private func liveActiveWorkspaceFocusedWindow(for pid: pid_t) -> WindowID? {
+        guard frontmostPID() == pid,
+              let id = focusedManagedWindowForPID(pid),
+              let w = state.windows[id],
+              w.pid == pid,
+              !w.isSuspended,
+              state.isActive(w.workspace) else { return nil }
+        return id
+    }
+
+    private func isRecentExplicitActivation(for pid: pid_t, window: WindowID? = nil) -> Bool {
+        guard let act = recentExplicitActivation, act.pid == pid,
+              act.at.duration(to: .now) < explicitActivationWindow else { return false }
+        if let window, let pinned = act.window { return pinned == window }
+        return true
+    }
+
+    private func pruneRecentDeminiaturizations() {
+        let now = ContinuousClock.now
+        recentDeminiaturizations.removeAll { $0.at.duration(to: now) >= .seconds(1.5) }
+    }
+
+    private func normalizedWindowTitle(for id: WindowID, recordedTitle: String? = nil) -> String? {
+        guard let raw = (recordedTitle ?? title(of: id) ?? tracker.element(for: id)?.title)?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty else { return nil }
+        return raw
+    }
+
+    private func hasOtherFocusedSamePIDSurface(
+        for pid: pid_t,
+        excluding windowID: WindowID,
+        liveAXFocused: WindowID?
+    ) -> Bool {
+        if let liveAXFocused {
+            return liveAXFocused != windowID
+        }
+        if observedDialogPID == pid {
+            return true
+        }
+        return observedFocus != nil
+            && observedFocus != windowID
+            && state.windows[observedFocus!]?.pid == pid
+            && state.isVisible(observedFocus!)
+    }
+
+    private func hasAmbiguousMinimizedOrRestoredSibling(
+        excluding windowID: WindowID,
+        expectedTitle: String?,
+        pid: pid_t? = nil,
+        recentSince: ContinuousClock.Instant? = nil,
+        candidatePID: pid_t? = nil,
+        frontmost: pid_t? = nil
+    ) -> Bool {
+        let expected = expectedTitle?.trimmingCharacters(in: .whitespacesAndNewlines)
+        func matchesTitle(_ id: WindowID, _ recorded: String?) -> Bool {
+            guard let expected, !expected.isEmpty else { return true }
+            return normalizedWindowTitle(for: id, recordedTitle: recorded) == expected
+        }
+        if state.windows.values.contains(where: { other in
+            guard other.id != windowID, other.isMinimized else { return false }
+            if let pid, other.pid != pid { return false }
+            return matchesTitle(other.id, nil)
+        }) {
+            return true
+        }
+        guard let recentSince else { return false }
+        return recentDeminiaturizations.contains { other in
+            guard other.id != windowID, !other.alreadyActivated, other.at >= recentSince else { return false }
+            if let pid, other.pid != pid { return false }
+            if let candidatePID, frontmost == candidatePID, other.pid != candidatePID {
+                return false
+            }
+            return matchesTitle(other.id, other.title)
+        }
+    }
+
+    private enum DockMinimizedEvidence: Int, Comparable {
+        case unambiguousRestore = 1
+        case foregroundAX = 2
+        case explicitFocus = 3
+        case alreadyActivated = 4
+
+        static func < (lhs: Self, rhs: Self) -> Bool { lhs.rawValue < rhs.rawValue }
+    }
+
+    private func matchesExpectedMinimizedTitle(
+        _ expectedTitle: String?,
+        windowID: WindowID,
+        recordedTitle: String?
+    ) -> Bool {
+        let expected = expectedTitle?.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let expected, !expected.isEmpty else { return true }
+        if let actual = normalizedWindowTitle(for: windowID, recordedTitle: recordedTitle) {
+            return actual == expected
+        }
+        return !state.windows.keys.contains {
+            $0 != windowID && normalizedWindowTitle(for: $0) == expected
+        }
+    }
+
+    private func validatedCarriedMinimizedFocus(
+        _ deferredFocus: DeferredFocus?,
+        expectedTitle: String?,
+        frontmostAtDown: pid_t?,
+        downTime: ContinuousClock.Instant,
+        frontmost: pid_t?
+    ) -> DeferredFocus? {
+        guard let df = deferredFocus,
+              df.generation == focusEventGeneration,
+              let w = state.windows[df.window],
+              !w.isFullscreen else { return nil }
+        let isMinimizedOrRestored = w.isMinimized || recentDeminiaturizations.contains {
+            $0.id == df.window && !$0.alreadyActivated && $0.at >= downTime
+        }
+        guard isMinimizedOrRestored,
+              matchesExpectedMinimizedTitle(expectedTitle, windowID: df.window, recordedTitle: nil),
+              frontmost == nil || frontmost == w.pid || frontmost == frontmostAtDown else { return nil }
+        return df
+    }
+
+    private func evaluateDockMinimizedCandidate(
+        expectedTitle: String?,
+        frontmostAtDown: pid_t?,
+        windowID: WindowID,
+        pid: pid_t,
+        recordedTitle: String? = nil,
+        clickDownTime: ContinuousClock.Instant? = nil,
+        liveAXFocused: WindowID?,
+        frontmost: pid_t?,
+        alreadyActivated: Bool = false,
+        confirmedByFocus: Bool = false
+    ) -> DockMinimizedEvidence? {
+        guard matchesExpectedMinimizedTitle(expectedTitle, windowID: windowID, recordedTitle: recordedTitle) else {
+            return nil
+        }
+        if let liveAXFocused, liveAXFocused != windowID {
+            return nil
+        }
+        let isKnownForegroundPID = frontmost == pid
+        let isForegroundOrUnknown = frontmost == nil || frontmost == pid
+        if alreadyActivated {
+            return .alreadyActivated
+        }
+        if confirmedByFocus || observedFocus == windowID {
+            if isForegroundOrUnknown { return .explicitFocus }
+            guard frontmost == frontmostAtDown else { return nil }
+            let ambiguous = hasAmbiguousMinimizedOrRestoredSibling(
+                excluding: windowID,
+                expectedTitle: expectedTitle,
+                recentSince: clickDownTime,
+                candidatePID: pid,
+                frontmost: frontmost
+            )
+            return ambiguous ? nil : .explicitFocus
+        }
+        if liveAXFocused == windowID && isKnownForegroundPID {
+            return .foregroundAX
+        }
+        if hasOtherFocusedSamePIDSurface(for: pid, excluding: windowID, liveAXFocused: nil) {
+            return nil
+        }
+        if let frontmost, frontmost != pid, frontmost != frontmostAtDown {
+            return nil
+        }
+        let ambiguous = hasAmbiguousMinimizedOrRestoredSibling(
+            excluding: windowID,
+            expectedTitle: expectedTitle,
+            pid: (frontmost == pid && frontmost != frontmostAtDown) ? pid : nil,
+            recentSince: clickDownTime,
+            candidatePID: pid,
+            frontmost: frontmost
+        )
+        return ambiguous ? nil : .unambiguousRestore
+    }
+
+    private func consumePendingDockMinimizedClick(
+        matching id: WindowID,
+        pid: pid_t,
+        liveAXFocused: WindowID?,
+        frontmost: pid_t?
+    ) -> Bool {
+        guard let click = pendingDockMinimizedClick else { return false }
+        if click.expired {
+            pendingDockMinimizedClick = nil
+            return false
+        }
+        var confirmedFocusMatch = false
+        if let cf = click.confirmedFocus, cf.generation == focusEventGeneration {
+            if cf.window == id {
+                confirmedFocusMatch = true
+            } else if !(liveAXFocused == id && frontmost == pid) {
+                return false
+            }
+        }
+        guard evaluateDockMinimizedCandidate(
+            expectedTitle: click.title,
+            frontmostAtDown: click.frontmostAtDown,
+            windowID: id,
+            pid: pid,
+            clickDownTime: click.downTime,
+            liveAXFocused: liveAXFocused,
+            frontmost: frontmost,
+            confirmedByFocus: confirmedFocusMatch
+        ) != nil else { return false }
+        pendingDockMinimizedClick = nil
+        recentDeminiaturizations.removeAll()
+        return true
+    }
+
+    private func consumePendingDockMinimizedClickOnFocus(matching id: WindowID, pid: pid_t) -> Bool {
+        guard let click = pendingDockMinimizedClick else { return false }
+        if click.expired {
+            pendingDockMinimizedClick = nil
+            return false
+        }
+        pruneRecentDeminiaturizations()
+        guard let restored = recentDeminiaturizations.last(where: {
+            $0.id == id && !$0.alreadyActivated && $0.at >= click.downTime
+        }) else { return false }
+        let liveAXFocused = focusedManagedWindowForPID(pid)
+        let front = frontmostPID()
+        guard evaluateDockMinimizedCandidate(
+            expectedTitle: click.title,
+            frontmostAtDown: click.frontmostAtDown,
+            windowID: id,
+            pid: pid,
+            recordedTitle: restored.title,
+            clickDownTime: click.downTime,
+            liveAXFocused: liveAXFocused,
+            frontmost: front,
+            confirmedByFocus: true
+        ) != nil else { return false }
+        pendingDockMinimizedClick = nil
+        recentDeminiaturizations.removeAll()
+        recentExplicitActivation = ExplicitActivation(pid: pid, window: id, source: .dock, at: .now)
+        return true
+    }
+
+    private func isRecentMenuBarActivationCandidate(for pid: pid_t) -> Bool {
+        guard let click = lastMenuBarExtraClick, click.managedPID == pid,
+              click.clickID == menuBarClickGeneration,
+              !click.hadPreClickPopup,
+              click.at.duration(to: .now) < .seconds(5) else { return false }
+        return !hasAnyMenuBarPopup(menuBarOwnerPIDs(for: pid), click.clickPoint)
+    }
+
+    @discardableResult
+    func activateAppInWorkspace(
+        pid: pid_t,
+        explicitWindow: WindowID?,
+        source: ExplicitActivation.Source? = nil
+    ) -> WindowID? {
+        guard !isShutDown else { return nil }
+        deferredUnhideChecks.removeValue(forKey: pid)?.cancel()
+        stageHideDeferredPIDs.remove(pid)
+        stageHideBlockedUntil[pid] = nil
+
+        let targetID: WindowID? = if let explicitWindow,
+                                     let w = state.windows[explicitWindow],
+                                     w.pid == pid, !w.isFullscreen {
+            explicitWindow
+        } else {
+            state.preferredActivationWindow(for: pid, preferActiveWorkspace: true, includeMinimized: true, includeHidden: true)
+        }
+        guard let targetID, let w = state.windows[targetID] else { return nil }
+
+        if w.isAppHidden {
+            stageUnhideTime[pid] = .now
+            _ = unhideApp(pid)
+            for (id, win) in state.windows where win.pid == pid { supervisor.invalidate(id) }
+            state.setAppHidden(pid: pid, false)
+        }
+        if w.isMinimized {
+            guard deminiaturizeWindow(targetID) else { return nil }
+            supervisor.invalidate(targetID)
+            state.setMinimized(targetID, false)
+        }
+
+        if let source {
+            recentExplicitActivation = ExplicitActivation(pid: pid, window: targetID, source: source, at: .now)
+        }
+        focusEventGeneration &+= 1
+        let t = state.switchToWindow(targetID, now: Date())
+        observedFocus = targetID
+        observedDialogPID = nil
+        commit(t, forceActivate: true)
+        return targetID
     }
 
     func isGrabbed(_ id: WindowID, claim: Bool = true) -> Bool {
@@ -744,14 +1526,73 @@ final class Coordinator: WindowTrackerDelegate {
     }
 
     func trackerWindowMinimized(_ id: WindowID, minimized: Bool) {
-        guard state.windows[id] != nil else { if !minimized { scheduleSettle(id, after: 0.06) }; return }
+        guard let winBefore = state.windows[id] else { if !minimized { scheduleSettle(id, after: 0.06) }; return }
+        if !minimized && !winBefore.isMinimized { return }
         let focusOutsideManaged = observedFocus == nil
         supervisor.invalidate(id); if minimized, observedFocus == id { observedFocus = nil }
         let now = Date(); var t = state.setMinimized(id, minimized, now: now)
-        if !minimized, observedFocus == id, state.windows[id]?.isSuspended == false {
-            let ft = state.noteFocus(id, now: now)
+        if !minimized { pruneRecentDeminiaturizations() }
+        let front = frontmostPID()
+        let liveAXFocused = focusedManagedWindowForPID(winBefore.pid)
+        let matchedMinimizedClick = !minimized && consumePendingDockMinimizedClick(
+            matching: id,
+            pid: winBefore.pid,
+            liveAXFocused: liveAXFocused,
+            frontmost: front
+        )
+        if matchedMinimizedClick, state.windows[id]?.isSuspended == true {
+            if state.windows[id]?.isAppHidden == true && state.windows[id]?.isFullscreen == false {
+                recentExplicitActivation = ExplicitActivation(pid: winBefore.pid, window: id, source: .dock, at: .now)
+            }
+            if focusOutsideManaged { t.focusWindow = nil }
+            commit(t)
+            return
+        }
+        let explicitFromDockOrClick = !minimized && (matchedMinimizedClick || isRecentExplicitActivation(for: winBefore.pid, window: id))
+        let corroboratedByFocusOrAX: Bool = if explicitFromDockOrClick || observedFocus == id {
+            true
+        } else if hasOtherFocusedSamePIDSurface(for: winBefore.pid, excluding: id, liveAXFocused: liveAXFocused) {
+            false
+        } else if pendingDockMinimizedClick != nil {
+            false
+        } else if front != winBefore.pid {
+            false
+        } else if let pending = pendingDockClick {
+            liveAXFocused == id || !hasAmbiguousMinimizedOrRestoredSibling(
+                excluding: id,
+                expectedTitle: nil,
+                pid: front == pending.frontmostAtDown ? nil : winBefore.pid,
+                recentSince: pending.downTime,
+                candidatePID: winBefore.pid,
+                frontmost: front
+            )
+        } else {
+            true
+        }
+        let shouldFocusDeminiaturized = !minimized && state.windows[id]?.isSuspended == false && corroboratedByFocusOrAX
+        if shouldFocusDeminiaturized {
+            let ft = explicitFromDockOrClick ? state.switchToWindow(id, now: now) : state.noteFocus(id, now: now)
             t.layoutChanged = t.layoutChanged || ft.layoutChanged
             t.focusWindow = ft.focusWindow ?? t.focusWindow; t.focusDisplay = ft.focusDisplay ?? t.focusDisplay
+            if explicitFromDockOrClick || ft.focusWindow == id {
+                if pendingDockClick != nil {
+                    recentDeminiaturizations.append(
+                        RecentDeminiaturization(id: id, pid: winBefore.pid, title: title(of: id), alreadyActivated: true, at: .now)
+                    )
+                }
+                if matchedMinimizedClick || (ft.focusWindow == id && pendingDockClick != nil) {
+                    recentExplicitActivation = ExplicitActivation(pid: winBefore.pid, window: id, source: .dock, at: .now)
+                }
+                focusEventGeneration &+= 1
+                observedFocus = id; observedDialogPID = nil
+                commit(t, forceActivate: true)
+                return
+            }
+        }
+        if !minimized, (pendingDockClick != nil || pendingDockMinimizedClick != nil) {
+            recentDeminiaturizations.append(
+                RecentDeminiaturization(id: id, pid: winBefore.pid, title: title(of: id), alreadyActivated: false, at: .now)
+            )
         }
         if focusOutsideManaged { t.focusWindow = nil }
         commit(t)

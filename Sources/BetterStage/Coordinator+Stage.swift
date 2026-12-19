@@ -34,7 +34,7 @@ extension Coordinator {
         let s = ui.workspaceSurface.model
         s.icon = ui.model.icon; s.title = { [weak self] in self?.title(of: $0) }; s.prepareTitles = { [weak self] in self?.prepareTitlesForDisplay($0) }
         s.select = { [weak self] in self?.selectTaskWindow($0) }; s.setLayout = { [weak self] in self?.perform(.setLayout($0)) }
-        s.switchWorkspace = { [weak self] in self?.select($0) }; s.moveWindow = { [weak self] id, ws in if let self { self.commit(self.state.moveWindow(id, to: ws, now: Date())) } }; s.openOverview = { [weak self] in self?.openOverview() }
+        s.switchWorkspace = { [weak self] in self?.select($0) }; s.moveWindow = { [weak self] id, ws in if let self { self.invalidatePendingSystemClicks(); self.commit(self.state.moveWindow(id, to: ws, now: Date())) } }; s.openOverview = { [weak self] in self?.openOverview() }
         ui.shelf.shelf.onSelect = { [weak self] id in self?.stage.shelf.hide(); self?.select(id) }
         ui.shelf.shelf.onMoveFocusedWindow = { [weak self] in self?.perform(.moveWindow($0)) }
         ui.shelf.onBeforeShow = { [weak self] in self?.ensureStageCardsFresh() }; ui.shelf.stepsBehindCovers = demo == nil
@@ -59,7 +59,7 @@ extension Coordinator {
         ui.overview.overview.onSelect = { [weak self] in self?.stage.overview.select($0) }
         ui.overview.overview.onCommit = { [weak self] id in self?.stage.overview.select(id); self?.commitOverview() }
         ui.overview.overview.onCancel = { [weak self] in self?.closeOverview() }
-        ui.deckBand.model.onSelect = { [weak self] id in if let self { self.commit(self.state.bringToFront(id)) } }
+        ui.deckBand.model.onSelect = { [weak self] id in if let self { self.invalidatePendingSystemClicks(); self.commit(self.state.bringToFront(id)) } }
         ui.deckBand.model.onOpenFan = { [weak self] in self?.openFan() }
         ui.fan.onPick = { [weak self] idx in guard let self else { return }; if idx == self.stage.fan.fan.selected { self.commitFan() } else { self.stage.fan.select(idx) } }
         ui.fan.onCancel = { [weak self] in self?.cancelFan() }
@@ -251,6 +251,7 @@ extension Coordinator {
     }
 
     func selectTaskWindow(_ id: WindowID) {
+        invalidatePendingSystemClicks()
         guard let w = state.windows[id], state.isActive(w.workspace), !w.isFullscreen else { return }
         if w.isAppHidden {
             guard tracker.application(for: w.pid) != nil || NSRunningApplication(processIdentifier: w.pid) != nil else { return }
@@ -347,6 +348,7 @@ extension Coordinator {
     }
 
     func commitFan() {
+        invalidatePendingSystemClicks()
         guard stage.fan.isOpen else { return }; let index = stage.fan.fan.selected, cards = stage.fan.fan.cards, pid = cards.indices.contains(index) ? cards[index].pid : nil
         let id = stage.fanWorkspace.flatMap { state.deck(of: $0).first { state.windows[$0]?.pid == pid } }
         stage.fanWorkspace = nil; stage.fan.close(choosing: index); updatePointerMonitor(); registerHotkeys()
@@ -405,6 +407,7 @@ extension Coordinator {
     }
 
     func flyAndMove(_ id: WindowID, to target: WorkspaceID) {
+        invalidatePendingSystemClicks()
         guard let w = state.windows[id], let main = state.mainDisplay, let screen = state.display(main)?.frame else { return }; ensureStageCardsFresh()
         let start = tracker.element(for: id)?.frame ?? state.placedFrame(of: id) ?? .zero, end = stage.shelf.thumbFrame(of: target, in: stage.model.cards) ?? start
         let label = stage.model.card(target)?.label ?? "", app = appName(for: w.pid), accent = state.workspace(target)?.color ?? StageColor.palette[0]

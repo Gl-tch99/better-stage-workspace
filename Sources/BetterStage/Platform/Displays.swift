@@ -85,6 +85,7 @@ enum ScreenWindows {
     }
 
     static let menuBarPopupPreferredMinLayer = Int(CGWindowLevelForKey(.mainMenuWindow))
+    static let popUpMenuMinLayer = Int(CGWindowLevelForKey(.popUpMenuWindow))
 
     static func menuBarBottom(of display: DisplayInfo) -> CGFloat {
         display.visibleFrame.minY > display.frame.minY + 2 ? display.visibleFrame.minY : display.frame.minY + 32
@@ -92,6 +93,23 @@ enum ScreenWindows {
 
     static func isPointInMenuBar(_ axPoint: CGPoint, displays: [DisplayInfo]) -> Bool {
         displays.contains { $0.frame.contains(axPoint) && axPoint.y < menuBarBottom(of: $0) }
+    }
+
+    static func isPointNearDock(_ axPoint: CGPoint, displays: [DisplayInfo]) -> Bool {
+        guard !isPointInMenuBar(axPoint, displays: displays),
+              let d = displays.first(where: { $0.frame.contains(axPoint) }) else { return false }
+        let f = d.frame, v = d.visibleFrame
+        let leftInset = v.minX > f.minX + 2
+        let rightInset = v.maxX < f.maxX - 2
+        let bottomInset = v.maxY < f.maxY - 2
+        if leftInset || rightInset || bottomInset {
+            if leftInset && axPoint.x <= v.minX + 16 { return true }
+            if rightInset && axPoint.x >= v.maxX - 16 { return true }
+            if bottomInset && axPoint.y >= v.maxY - 16 { return true }
+            return false
+        }
+        // Auto-hide Dock fallback: any non-top edge band up to 140pt.
+        return axPoint.x <= f.minX + 140 || axPoint.x >= f.maxX - 140 || axPoint.y >= f.maxY - 140
     }
 
     static func isMenuBarPopupFrame(_ frame: CGRect, displays: [DisplayInfo]) -> Bool {
@@ -168,5 +186,27 @@ enum ScreenWindows {
 
     static func hasOnScreenMenuBarPopup(for pid: pid_t, windows info: [[String: Any]], displays: [DisplayInfo]) -> Bool {
         !onScreenMenuBarPopups(for: pid, windows: info, displays: displays).isEmpty
+    }
+
+    static func hasAnyMenuBarPopup(for pids: Set<pid_t>, near clickPoint: CGPoint?, displays: [DisplayInfo]) -> Bool {
+        let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        return hasAnyMenuBarPopup(for: pids, near: clickPoint, windows: info, displays: displays)
+    }
+
+    static func hasAnyMenuBarPopup(for pids: Set<pid_t>, near clickPoint: CGPoint?, windows info: [[String: Any]], displays: [DisplayInfo]) -> Bool {
+        if pids.contains(where: { !onScreenMenuBarPopups(for: $0, windows: info, displays: displays).isEmpty }) {
+            return true
+        }
+        return info.contains { e in
+            guard let layer = e[kCGWindowLayer as String] as? Int, layer >= popUpMenuMinLayer,
+                  (e[kCGWindowAlpha as String] as? Double ?? 1) > 0,
+                  let b = e[kCGWindowBounds as String] as? NSDictionary,
+                  let frame = CGRect(dictionaryRepresentation: b),
+                  isMenuBarPopupFrame(frame, displays: displays) else { return false }
+            if let clickX = clickPoint?.x {
+                return clickX >= frame.minX - 24 && clickX <= frame.maxX + 24
+            }
+            return true
+        }
     }
 }

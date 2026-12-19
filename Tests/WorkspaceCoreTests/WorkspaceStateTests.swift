@@ -485,4 +485,117 @@ struct ReservedAreaTests {
             #expect(entry.frame == state.placedFrame(of: entry.id))
         }
     }
+
+    @Test func preferredActivationWindowAndSwitchToWindowRespectRecencyAndBypassEcho() throws {
+        let config = try Fixtures.config(#"{"workspaces":[{"name":"One"},{"name":"Two"},{"name":"Three","layout":"deck"}]}"#)
+        var state = WorkspaceState(config: config, displays: [Fixtures.laptop])
+        let ws1 = state.id("One"), ws2 = state.id("Two"), ws3 = state.id("Three")
+
+        // App 100 has windows on ws1 (win 1), ws2 (win 2), and ws3 deck (win 3 behind win 4 of app 200).
+        _ = state.switchTo(ws1, now: Fixtures.t0)
+        _ = state.assignNewWindow(window(1, pid: 100), now: Fixtures.t0)
+        _ = state.switchTo(ws2, now: Fixtures.t0)
+        _ = state.assignNewWindow(window(2, pid: 100), now: Fixtures.t0)
+        _ = state.switchTo(ws3, now: Fixtures.t0)
+        _ = state.assignNewWindow(window(3, pid: 100), now: Fixtures.t0)
+        _ = state.assignNewWindow(window(4, pid: 200), now: Fixtures.t0)
+
+        // When active ws3 already has a non-suspended window of pid 100, preferActiveWorkspace chooses win 3.
+        #expect(state.preferredActivationWindow(for: 100) == WindowID(3))
+
+        // Focus win 2 on ws2, then win 1 on ws1, then switch to empty/other ws (or focus win 4 on ws3 after removing win 3).
+        _ = state.noteFocus(WindowID(2), now: Fixtures.t0.addingTimeInterval(1))
+        _ = state.noteFocus(WindowID(1), now: Fixtures.t0.addingTimeInterval(2))
+        _ = state.removeWindow(WindowID(3), now: Fixtures.t0.addingTimeInterval(3))
+        _ = state.switchTo(ws3, now: Fixtures.t0.addingTimeInterval(4))
+
+        // Neither ws3 has pid 100 -> picks most recently focused window (win 1 on ws1).
+        #expect(state.preferredActivationWindow(for: 100) == WindowID(1))
+
+        // switchToWindow bypasses programmaticUntil (< 0.6s) and echoUntil, jumping straight to ws1 and focusing win 1.
+        let t = state.switchToWindow(WindowID(1), now: Fixtures.t0.addingTimeInterval(4.1))
+        #expect(t.layoutChanged)
+        #expect(t.focusWindow == WindowID(1))
+        #expect(state.activeLabel(on: 1) == "One")
+        #expect(state.focusedWindow == WindowID(1))
+
+        // Minimized-only fallback: minimize win 1, win 2 is still active; minimize win 2 -> falls back to minimized win 1 (higher rank).
+        state.setMinimized(WindowID(1), true)
+        #expect(state.preferredActivationWindow(for: 100) == WindowID(2))
+        state.setMinimized(WindowID(2), true)
+        #expect(state.preferredActivationWindow(for: 100) == WindowID(1))
+        #expect(state.preferredActivationWindow(for: 100, includeMinimized: false) == nil)
+
+        // Hidden-only fallback when includeHidden: true.
+        state.setAppHidden(pid: 100, true)
+        state.setMinimized(WindowID(1), false)
+        state.setMinimized(WindowID(2), false)
+        #expect(state.preferredActivationWindow(for: 100, includeHidden: false) == nil)
+        #expect(state.preferredActivationWindow(for: 100, includeHidden: true) == WindowID(1))
+
+        // Zero-window app returns nil.
+        #expect(state.preferredActivationWindow(for: 999) == nil)
+    }
+
+    @Test func restoreFocusHistoryPreservesCrossWorkspaceRecencyAcrossRebuilds() throws {
+        let config = try Fixtures.config(#"{"workspaces":[{"name":"One"},{"name":"Two"},{"name":"Three"}]}"#)
+        var old = WorkspaceState(config: config, displays: [Fixtures.laptop])
+        let ws1 = old.id("One"), ws2 = old.id("Two"), ws3 = old.id("Three")
+
+        _ = old.switchTo(ws1, now: Fixtures.t0)
+        _ = old.assignNewWindow(window(1, pid: 100), now: Fixtures.t0)
+        _ = old.switchTo(ws2, now: Fixtures.t0)
+        _ = old.assignNewWindow(window(2, pid: 100), now: Fixtures.t0)
+
+        // Focus win 1 (ws1), then win 2 (ws2), then move to empty ws3.
+        _ = old.noteFocus(WindowID(1), now: Fixtures.t0.addingTimeInterval(1))
+        _ = old.noteFocus(WindowID(2), now: Fixtures.t0.addingTimeInterval(2))
+        _ = old.switchTo(ws3, now: Fixtures.t0.addingTimeInterval(3))
+        #expect(old.preferredActivationWindow(for: 100) == WindowID(2))
+
+        // Rebuild state (simulating applySettings) and migrate focus history.
+        var fresh = WorkspaceState(config: config, displays: [Fixtures.laptop])
+        for ws in old.workspaces {
+            let hint = fresh.workspaces.first { $0.index == ws.index }?.id
+            for id in ws.windowOrder {
+                guard let w = old.windows[id] else { continue }
+                fresh.adoptExistingWindow(window(id.rawValue, pid: w.pid), workspaceHint: hint)
+            }
+        }
+        for (d, active) in old.activeWorkspace {
+            if let idx = old.workspace(active)?.index,
+               let id = fresh.workspaces.first(where: { $0.index == idx && $0.display == d })?.id {
+                _ = fresh.switchTo(id, now: .distantPast)
+            }
+        }
+        fresh.restoreFocusHistory(from: old)
+        fresh.restoreFocus(window: old.focusedWindow, display: old.focusedDisplay)
+
+        #expect(fresh.preferredActivationWindow(for: 100) == WindowID(2))
+    }
+
+    @Test func moveFocusedWindowAndFollowDoesNotPolluteRemainingSourceWindowRecency() throws {
+        let config = try Fixtures.config(#"{"workspaces":[{"name":"One"},{"name":"Two"},{"name":"Three"}]}"#)
+        var state = WorkspaceState(config: config, displays: [Fixtures.laptop])
+        let ws1 = state.id("One"), ws2 = state.id("Two"), ws3 = state.id("Three")
+
+        // App B (pid 200) has B1 on ws1 and B2 on ws2. App A (pid 100) has A on ws1.
+        _ = state.switchTo(ws1, now: Fixtures.t0)
+        _ = state.assignNewWindow(window(11, pid: 200), now: Fixtures.t0) // B1
+        _ = state.assignNewWindow(window(10, pid: 100), now: Fixtures.t0) // A
+        _ = state.switchTo(ws2, now: Fixtures.t0)
+        _ = state.assignNewWindow(window(12, pid: 200), now: Fixtures.t0) // B2
+
+        // Focus B1 first, then B2 last, then return to ws1 focusing A (not B1).
+        _ = state.noteFocus(WindowID(11), now: Fixtures.t0.addingTimeInterval(1))
+        _ = state.noteFocus(WindowID(12), now: Fixtures.t0.addingTimeInterval(2))
+        _ = state.noteFocus(WindowID(10), now: Fixtures.t0.addingTimeInterval(3))
+        #expect(state.focusedWindow == WindowID(10))
+
+        // Move A to ws3 and follow -> B1 on ws1 must NOT become newer than B2!
+        let t = state.moveFocusedWindowAndFollow(to: ws3, now: Fixtures.t0.addingTimeInterval(4))
+        #expect(t.focusWindow == WindowID(10))
+        #expect(state.activeLabel(on: 1) == "Three")
+        #expect(state.preferredActivationWindow(for: 200) == WindowID(12))
+    }
 }

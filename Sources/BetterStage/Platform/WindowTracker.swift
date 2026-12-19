@@ -7,12 +7,16 @@ struct TrackedWindow {
     var descriptor: WindowDescriptor { WindowDescriptor(id: id, pid: pid, bundleID: bundleID, frame: frame, title: title, isResizable: isResizable) }
 }
 
+enum WindowFocusSource {
+    case focusedWindow, mainWindow
+}
+
 @MainActor
 protocol WindowTrackerDelegate: AnyObject {
     func trackerDidDiscover(_ windows: [TrackedWindow], atLaunch: Bool)
     func trackerWindowCreated(_ window: TrackedWindow)
     func trackerWindowDestroyed(_ id: WindowID)
-    func trackerWindowFocused(_ id: WindowID)
+    func trackerWindowFocused(_ id: WindowID, source: WindowFocusSource)
     func trackerWindowFrameChanged(_ id: WindowID)
     func trackerWindowMinimized(_ id: WindowID, minimized: Bool)
     func trackerWindowTitleChanged(_ id: WindowID)
@@ -40,7 +44,14 @@ final class WindowTracker {
     var recentMenuBarClickPoint: () -> CGPoint? = { nil }
     var preClickMenuBarPopupIDs: () -> Set<CGWindowID> = { [] }
     var frontmostPID: () -> pid_t? = { NSWorkspace.shared.frontmostApplication?.processIdentifier }
+    // A main window can be different from the window that has keyboard focus.
+    var readFocusedWindowElement: (pid_t, AXUIElement) -> AXUIElement? = { _, app in
+        app.element(kAXFocusedWindowAttribute)
+    }
+    var readMainWindowElement: (AXUIElement) -> AXUIElement? = { $0.element(kAXMainWindowAttribute) }
+    var allowsMainWindowFallback: (pid_t, WindowID?) -> Bool = { _, _ in true }
     var menuBarActivationGraceDelay: TimeInterval = 0.1
+    var focusRetryDelay: TimeInterval = 0.05
     private struct ActiveMenuBarPopup {
         let pid: pid_t
         var windowIDs: Set<CGWindowID>
@@ -57,6 +68,7 @@ final class WindowTracker {
     }
     private var deferredMenuBarFocusWork: DispatchWorkItem?, activeMenuBarPopup: ActiveMenuBarPopup?
     private var pendingDeferredMenuBarClick: DeferredMenuBarClick?, consumedMenuBarClick: ConsumedMenuBarClick?
+    private var pendingFocusRetryWork: DispatchWorkItem?
 
     func start() {
         let nc = NSWorkspace.shared.notificationCenter
@@ -77,6 +89,7 @@ final class WindowTracker {
 
     func stop() {
         deferredMenuBarFocusWork?.cancel(); deferredMenuBarFocusWork = nil
+        pendingFocusRetryWork?.cancel(); pendingFocusRetryWork = nil
         activeMenuBarPopup = nil; pendingDeferredMenuBarClick = nil; consumedMenuBarClick = nil
         tokens.forEach { NSWorkspace.shared.notificationCenter.removeObserver($0) }; tokens.removeAll()
         sweepTimer?.invalidate(); sweepTimer = nil; apps.values.forEach(removeObserver); apps.removeAll(); elements.removeAll(); titleNotificationObserved.removeAll()
@@ -87,9 +100,25 @@ final class WindowTracker {
     func registerElementForTesting(_ element: AXUIElement, id: WindowID, observesTitle: Bool = true) {
         elements[id] = element; if observesTitle { titleNotificationObserved.insert(id) } else { titleNotificationObserved.remove(id) }
     }
+    func registerAppWindowForTesting(_ windowElement: AXUIElement, id: WindowID, app: NSRunningApplication) {
+        let pid = app.processIdentifier
+        let entry = apps[pid] ?? { let e = AppEntry(app: app); apps[pid] = e; return e }()
+        entry.windows[AXElementKey(element: windowElement)] = id
+        elements[id] = windowElement
+    }
     var windowIDs: [WindowID] { Array(elements.keys) }
     func appElement(for pid: pid_t) -> AXUIElement? { apps[pid]?.element }
     func application(for pid: pid_t) -> NSRunningApplication? { apps[pid]?.app }
+    func activeMenuBarPopupPID() -> pid_t? { activeMenuBarPopup?.pid }
+    func focusedManagedWindow(for pid: pid_t) -> WindowID? {
+        guard let entry = apps[pid], let focused = readFocusedWindowElement(pid, entry.element) else { return nil }
+        if let id = entry.windows[AXElementKey(element: focused)] { return id }
+        if let raw = WindowIdentity.windowID(of: focused, pid: pid) {
+            let wid = WindowID(raw)
+            if elements[wid] != nil { return wid }
+        }
+        return nil
+    }
 
     func describe(_ id: WindowID) -> TrackedWindow? {
         guard let el = elements[id], let pid = el.pid, let entry = apps[pid], let snap = el.snapshot(), let frame = snap.frame else { return nil }
@@ -98,7 +127,7 @@ final class WindowTracker {
     }
 
     func reportFrontmostFocus() {
-        if let front = NSWorkspace.shared.frontmostApplication { reportFocus(of: front.processIdentifier) }
+        if let pid = frontmostPID() { reportFocus(of: pid) }
         else { delegate?.trackerFocusLeftManagedWindows(dialogOwnerPID: nil) }
     }
 
@@ -167,7 +196,7 @@ final class WindowTracker {
     }
 
     private static let appNotifications = [
-        kAXWindowCreatedNotification, kAXFocusedWindowChangedNotification, kAXWindowMovedNotification,
+        kAXWindowCreatedNotification, kAXFocusedWindowChangedNotification, kAXMainWindowChangedNotification, kAXWindowMovedNotification,
         kAXWindowResizedNotification, kAXWindowMiniaturizedNotification, kAXWindowDeminiaturizedNotification,
     ]
 
@@ -211,16 +240,17 @@ final class WindowTracker {
         switch notification {
         case kAXWindowCreatedNotification:
             if let w = register(element, in: entry) {
-                delegate?.trackerWindowCreated(w); if isFocused(w.id, in: entry) { delegate?.trackerWindowFocused(w.id) }
+                reportCreatedWindow(w, in: entry)
             } else if entry.windows[key] == nil {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
                     guard let self, let entry = self.apps[pid], let w = self.register(element, in: entry) else { return }
-                    self.delegate?.trackerWindowCreated(w); if self.isFocused(w.id, in: entry) { self.delegate?.trackerWindowFocused(w.id) }
+                    self.reportCreatedWindow(w, in: entry)
                 }
             }
         case kAXUIElementDestroyedNotification:
             if let id = entry.windows.removeValue(forKey: key) { elements[id] = nil; titleNotificationObserved.remove(id); delegate?.trackerWindowDestroyed(id) }
-        case kAXFocusedWindowChangedNotification: if NSWorkspace.shared.frontmostApplication?.processIdentifier == pid { reportFocus(of: pid) }
+        case kAXFocusedWindowChangedNotification, kAXMainWindowChangedNotification:
+            if frontmostPID() == pid { reportFocus(of: pid) }
         case kAXWindowMovedNotification, kAXWindowResizedNotification: if let id = entry.windows[key] { delegate?.trackerWindowFrameChanged(id) }
         case kAXWindowMiniaturizedNotification, kAXWindowDeminiaturizedNotification:
             if let id = entry.windows[key] { delegate?.trackerWindowMinimized(id, minimized: notification == kAXWindowMiniaturizedNotification) }
@@ -306,7 +336,8 @@ final class WindowTracker {
         )
     }
 
-    func dispatchManagedWindowFocus(_ id: WindowID, pid: pid_t, allowMenuBarDefer: Bool, onDeferredCheck: @escaping @MainActor () -> Void) {
+    func dispatchManagedWindowFocus(_ id: WindowID, pid: pid_t, source: WindowFocusSource = .focusedWindow,
+                                    allowMenuBarDefer: Bool, onDeferredCheck: @escaping @MainActor () -> Void) {
         if allowMenuBarDefer {
             deferredMenuBarFocusWork?.cancel(); deferredMenuBarFocusWork = nil
             pendingDeferredMenuBarClick = nil
@@ -350,29 +381,58 @@ final class WindowTracker {
                 return
             }
         }
-        delegate?.trackerWindowFocused(id)
+        delegate?.trackerWindowFocused(id, source: source)
     }
 
-    private func reportFocus(of pid: pid_t, allowMenuBarDefer: Bool = true) {
+    func reportFocus(of pid: pid_t, allowMenuBarDefer: Bool = true, retryAttempt: Int = 0) {
         deferredMenuBarFocusWork?.cancel(); deferredMenuBarFocusWork = nil
+        pendingFocusRetryWork?.cancel(); pendingFocusRetryWork = nil
         if allowMenuBarDefer { pendingDeferredMenuBarClick = nil }
         if activeMenuBarPopup?.pid != pid { activeMenuBarPopup = nil }
         if apps[pid] == nil, let app = NSRunningApplication(processIdentifier: pid), shouldTrack(app) {
             let found = attachNow(app); if !found.isEmpty { delegate?.trackerDidDiscover(found, atLaunch: false) }
         }
-        guard let entry = apps[pid], let focused = entry.element.element(kAXFocusedWindowAttribute) else {
-            activeMenuBarPopup = nil
-            delegate?.trackerFocusLeftManagedWindows(dialogOwnerPID: nil); return
+        let entry = apps[pid]
+        let focusedWindow = entry.flatMap { readFocusedWindowElement(pid, $0.element) }
+        let mainWindow = focusedWindow == nil ? entry.flatMap { readMainWindowElement($0.element) } : nil
+        let fallback = mainWindow.flatMap { main -> AXUIElement? in
+            let id = entry?.windows[AXElementKey(element: main)]
+            return allowsMainWindowFallback(pid, id) ? main : nil
         }
+        guard let entry, let focused = focusedWindow ?? fallback else {
+            // A transient main window during Dock restoration neither confirms a new
+            // target nor invalidates the last focus notification. Retry the AX read.
+            if mainWindow == nil {
+                activeMenuBarPopup = nil
+                if retryAttempt == 0 { delegate?.trackerFocusLeftManagedWindows(dialogOwnerPID: nil) }
+            }
+            if let entry, !entry.windows.isEmpty, frontmostPID() == pid, retryAttempt < 2 {
+                let work = DispatchWorkItem { [weak self] in
+                    MainActor.assumeIsolated {
+                        guard let self else { return }
+                        self.pendingFocusRetryWork = nil
+                        if self.frontmostPID() == pid {
+                            self.reportFocus(of: pid, allowMenuBarDefer: allowMenuBarDefer, retryAttempt: retryAttempt + 1)
+                        }
+                    }
+                }
+                pendingFocusRetryWork = work
+                DispatchQueue.main.asyncAfter(deadline: .now() + focusRetryDelay, execute: work)
+            }
+            return
+        }
+        let source: WindowFocusSource = focusedWindow == nil ? .mainWindow : .focusedWindow
         if let id = entry.windows[AXElementKey(element: focused)] {
-            dispatchManagedWindowFocus(id, pid: pid, allowMenuBarDefer: allowMenuBarDefer) { [weak self] in
+            dispatchManagedWindowFocus(id, pid: pid, source: source, allowMenuBarDefer: allowMenuBarDefer) { [weak self] in
                 self?.reportFocus(of: pid, allowMenuBarDefer: false)
             }
             return
         }
         AXUIElementSetMessagingTimeout(focused, 0.75); let snap = focused.snapshot()
-        if let w = register(focused, in: entry, snapshot: snap) { delegate?.trackerWindowCreated(w); delegate?.trackerWindowFocused(w.id) }
-        else if let snap, snap.role == kAXWindowRole, !snap.isFullScreen {
+        if let w = register(focused, in: entry, snapshot: snap) {
+            delegate?.trackerWindowCreated(w)
+            delegate?.trackerWindowFocused(w.id, source: source)
+        } else if let snap, snap.role == kAXWindowRole, !snap.isFullScreen {
             if !allowMenuBarDefer || isFreshMenuBarClick() {
                 let candidates = onScreenMenuBarPopups(pid)
                 let deferred = !allowMenuBarDefer ? pendingDeferredMenuBarClick : nil
@@ -390,10 +450,14 @@ final class WindowTracker {
         }
     }
 
-    private func isFocused(_ id: WindowID, in entry: AppEntry) -> Bool {
-        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == entry.app.processIdentifier,
-              let focused = entry.element.element(kAXFocusedWindowAttribute) else { return false }
-        return entry.windows[AXElementKey(element: focused)] == id || WindowIdentity.windowID(of: focused, pid: entry.app.processIdentifier) == id.rawValue
+    private func reportCreatedWindow(_ window: TrackedWindow, in entry: AppEntry) {
+        delegate?.trackerWindowCreated(window)
+        let pid = entry.app.processIdentifier
+        guard frontmostPID() == pid else { return }
+        let focused = readFocusedWindowElement(pid, entry.element)
+        guard let element = focused ?? (allowsMainWindowFallback(pid, window.id) ? readMainWindowElement(entry.element) : nil),
+              entry.windows[AXElementKey(element: element)] == window.id || WindowIdentity.windowID(of: element, pid: pid) == window.id.rawValue else { return }
+        delegate?.trackerWindowFocused(window.id, source: focused == nil ? .mainWindow : .focusedWindow)
     }
 }
 

@@ -30,7 +30,9 @@ extension AXUIElement {
     }
 
     var role: String? { string(kAXRoleAttribute) }
+    var subrole: String? { string(kAXSubroleAttribute) }
     var title: String? { string(kAXTitleAttribute) }
+    var url: URL? { copy(kAXURLAttribute) as? URL }
     var isFullScreen: Bool { bool("AXFullScreen") ?? false }
     var isResizable: Bool {
         var settable: DarwinBoolean = false

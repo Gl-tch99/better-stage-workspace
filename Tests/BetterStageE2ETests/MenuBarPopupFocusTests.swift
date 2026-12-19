@@ -238,7 +238,7 @@ struct MenuBarPopupFocusTests {
             func trackerDidDiscover(_ windows: [TrackedWindow], atLaunch: Bool) {}
             func trackerWindowCreated(_ window: TrackedWindow) {}
             func trackerWindowDestroyed(_ id: WindowID) {}
-            func trackerWindowFocused(_ id: WindowID) { focused.append(id) }
+            func trackerWindowFocused(_ id: WindowID, source: WindowFocusSource) { focused.append(id) }
             func trackerWindowFrameChanged(_ id: WindowID) {}
             func trackerWindowMinimized(_ id: WindowID, minimized: Bool) {}
             func trackerWindowTitleChanged(_ id: WindowID) {}

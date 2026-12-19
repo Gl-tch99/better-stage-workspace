@@ -12,6 +12,7 @@ public struct WorkspaceState: Sendable {
     public private(set) var focusedWindow: WindowID?, focusedDisplay: DisplayID?
     public let appRules: [String: AppRoute], floatRules: [FloatRule], stage: StageSettings, layout: LayoutSettings, dim: DimSettings
     private var programmaticUntil: Date = .distantPast, echoUntil: [WindowID: Date] = [:], minimumCount = 0
+    private var focusSequence: UInt64 = 0, lastFocusedRank: [WindowID: UInt64] = [:]
 
     public init(config: ResolvedConfig, displays: [DisplayInfo]) {
         workspaces = config.workspaces.map { var ws = Workspace(id: $0.id, index: $0.index, name: $0.name, color: $0.color); ws.layout = $0.layout ?? config.layout.defaultMode; return ws }
@@ -168,6 +169,66 @@ public struct WorkspaceState: Sendable {
     }
 
     public mutating func switchTo(_ id: WorkspaceID, now: Date) -> Transition { switchTo(id, focusing: nil, now: now) }
+    public mutating func switchToWindow(_ id: WindowID, now: Date) -> Transition {
+        guard let w = windows[id], !w.isSuspended else { return .none }
+        return switchTo(w.workspace, focusing: id, now: now)
+    }
+
+    public func preferredActivationWindow(
+        for pid: Int32,
+        preferActiveWorkspace: Bool = true,
+        includeMinimized: Bool = true,
+        includeHidden: Bool = false
+    ) -> WindowID? {
+        func best(in candidates: [WindowID], prioritizeFocused: Bool) -> WindowID? {
+            candidates.min { lhs, rhs in
+                if prioritizeFocused {
+                    let lf = lhs == focusedWindow, rf = rhs == focusedWindow
+                    if lf != rf { return lf }
+                }
+                let lr = lastFocusedRank[lhs] ?? 0, rr = lastFocusedRank[rhs] ?? 0
+                if lr != rr { return lr > rr }
+                guard let lw = windows[lhs], let rw = windows[rhs],
+                      let lws = workspace(lw.workspace), let rws = workspace(rw.workspace) else {
+                    return lhs < rhs
+                }
+                let li = lws.windowOrder.firstIndex(of: lhs) ?? .max
+                let ri = rws.windowOrder.firstIndex(of: rhs) ?? .max
+                if li != ri { return li < ri }
+                if lws.index != rws.index { return lws.index < rws.index }
+                return lhs < rhs
+            }
+        }
+
+        let appWindows = windows.values.filter { $0.pid == pid && !$0.isFullscreen }
+        guard !appWindows.isEmpty else { return nil }
+
+        let nonSuspended = appWindows.filter { !$0.isSuspended }
+        if preferActiveWorkspace {
+            let activeNonSuspended = nonSuspended.filter { isActive($0.workspace) }.map(\.id)
+            if let hit = best(in: activeNonSuspended, prioritizeFocused: true) { return hit }
+        }
+        if let hit = best(in: nonSuspended.map(\.id), prioritizeFocused: false) { return hit }
+
+        if includeHidden {
+            let hiddenOnly = appWindows.filter { $0.isAppHidden && !$0.isMinimized }
+            if preferActiveWorkspace, let hit = best(in: hiddenOnly.filter { isActive($0.workspace) }.map(\.id), prioritizeFocused: false) {
+                return hit
+            }
+            if let hit = best(in: hiddenOnly.map(\.id), prioritizeFocused: false) { return hit }
+        }
+
+        if includeMinimized {
+            let minimizedOnly = appWindows.filter { $0.isMinimized }
+            if preferActiveWorkspace, let hit = best(in: minimizedOnly.filter { isActive($0.workspace) }.map(\.id), prioritizeFocused: false) {
+                return hit
+            }
+            if let hit = best(in: minimizedOnly.map(\.id), prioritizeFocused: false) { return hit }
+        }
+
+        return nil
+    }
+
     private mutating func switchTo(_ id: WorkspaceID, focusing preferred: WindowID?, now: Date) -> Transition {
         guard let ws = workspace(id), let d = ws.display else { return .none }
         let changed = activeWorkspace[d] != id
@@ -186,17 +247,23 @@ public struct WorkspaceState: Sendable {
 
     public mutating func moveFocusedWindow(to target: WorkspaceID, now: Date) -> Transition { focusedWindow.map { moveWindow($0, to: target, now: now) } ?? .none }
     public mutating func moveWindow(_ id: WindowID, to target: WorkspaceID, now: Date) -> Transition {
+        moveWindow(id, to: target, now: now, focusSourceFallback: true)
+    }
+
+    private mutating func moveWindow(_ id: WindowID, to target: WorkspaceID, now: Date, focusSourceFallback: Bool) -> Transition {
         guard let win = windows[id], win.workspace != target, let td = workspace(target)?.display else { return .none }
         let src = win.workspace, sd = workspace(src)?.display; detach(win); windows[id]?.workspace = target
         if let sd, sd != td, let from = availableFrame(for: sd), let to = availableFrame(for: td) { windows[id]?.frame = FrameMath.remap(win.frame, from: from, to: to) }
         joinPane(id, in: target, atFront: true); echoUntil[id] = now.addingTimeInterval(Self.echoWindow)
         guard focusedWindow == id else { return Transition(layoutChanged: true) }
-        focusedWindow = nil; let next = isActive(src) ? nextFocus(in: src) : nil; if let next { _ = focusWindow(next) }
+        focusedWindow = nil
+        guard focusSourceFallback else { return Transition(layoutChanged: true, focusDisplay: sd) }
+        let next = isActive(src) ? nextFocus(in: src) : nil; if let next { _ = focusWindow(next) }
         return Transition(layoutChanged: true, focusWindow: next, focusDisplay: sd)
     }
 
     public mutating func moveFocusedWindowAndFollow(to target: WorkspaceID, now: Date) -> Transition {
-        guard let id = focusedWindow, moveFocusedWindow(to: target, now: now) != .none else { return .none }
+        guard let id = focusedWindow, moveWindow(id, to: target, now: now, focusSourceFallback: false) != .none else { return .none }
         var t = switchTo(target, focusing: id, now: now); t.layoutChanged = true; return t
     }
 
@@ -219,7 +286,7 @@ public struct WorkspaceState: Sendable {
     public mutating func removeWindow(_ id: WindowID, now: Date) -> Transition {
         guard let win = windows[id] else { return .none }
         let changed = detach(win); if win.minimumSize != .zero { minimumCount -= 1 }
-        windows[id] = nil; echoUntil[id] = nil; programmaticUntil = now.addingTimeInterval(Self.echoWindow)
+        windows[id] = nil; echoUntil[id] = nil; lastFocusedRank[id] = nil; programmaticUntil = now.addingTimeInterval(Self.echoWindow)
         guard focusedWindow == id else { return Transition(layoutChanged: changed) }
         focusedWindow = nil; guard let next = isActive(win.workspace) ? nextFocus(in: win.workspace) : nil else { return Transition(layoutChanged: changed) }
         var t = focusWindow(next); t.layoutChanged = t.layoutChanged || changed; return t
@@ -227,7 +294,7 @@ public struct WorkspaceState: Sendable {
 
     public mutating func releaseWindow(_ id: WindowID) {
         guard let win = windows[id] else { return }; detach(win); if win.minimumSize != .zero { minimumCount -= 1 }
-        windows[id] = nil; echoUntil[id] = nil; if focusedWindow == id { focusedWindow = nil }
+        windows[id] = nil; echoUntil[id] = nil; lastFocusedRank[id] = nil; if focusedWindow == id { focusedWindow = nil }
     }
 
     public mutating func focusWindow(_ id: WindowID) -> Transition {
@@ -245,9 +312,22 @@ public struct WorkspaceState: Sendable {
     }
 
     public mutating func noteFocusedDisplay(_ display: DisplayID) -> Transition { if self.display(display) != nil { focusedDisplay = display }; return .none }
+    public mutating func restoreFocusHistory(from previous: WorkspaceState) {
+        var maxRank: UInt64 = 0
+        lastFocusedRank.removeAll(keepingCapacity: true)
+        for (id, rank) in previous.lastFocusedRank where windows[id] != nil {
+            lastFocusedRank[id] = rank
+            if rank > maxRank { maxRank = rank }
+        }
+        focusSequence = maxRank
+    }
+
     public mutating func restoreFocus(window: WindowID?, display: DisplayID?) {
         if let display, self.display(display) != nil { focusedDisplay = display }
-        if let window, let m = windows[window], isVisible(window), let d = workspace(m.workspace)?.display { focusedWindow = window; focusedDisplay = d } else { focusedWindow = nil }
+        if let window, let m = windows[window], isVisible(window), let d = workspace(m.workspace)?.display {
+            focusedWindow = window; focusedDisplay = d
+            if lastFocusedRank[window] != focusSequence || focusSequence == 0 { touchFocusRank(window) }
+        } else { focusedWindow = nil }
     }
 
     @discardableResult
@@ -578,8 +658,12 @@ public struct WorkspaceState: Sendable {
         if ws.layout == .stack { missing.reverse() }; var prev: WindowID?
         for w in missing { insertTiled(w, in: id, nextTo: prev); prev = w }
     }
+    private mutating func touchFocusRank(_ id: WindowID) {
+        focusSequence &+= 1
+        lastFocusedRank[id] = focusSequence
+    }
     private mutating func selectWindow(_ win: ManagedWindow, in ws: Workspace, on display: DisplayID) -> Bool {
-        let prev = representative(for: win.pid, in: ws); focusedWindow = win.id; focusedDisplay = display; insertInOrder(win.id, in: ws.id, atFront: true)
+        let prev = representative(for: win.pid, in: ws); focusedWindow = win.id; focusedDisplay = display; touchFocusRank(win.id); insertInOrder(win.id, in: ws.id, atFront: true)
         let replaced = updateAppPane(for: win.pid, in: ws.id, replacing: prev), revealed = reveal(win.id)
         return (ws.layout != .bsp && replaced) || revealed
     }
