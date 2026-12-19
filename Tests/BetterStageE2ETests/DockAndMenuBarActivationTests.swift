@@ -709,6 +709,135 @@ struct DockAndMenuBarActivationTests {
         return saved.value!
     }
 
+    // Queue a read behind the submitted placements without triggering another layout.
+    private func waitForPlacements(_ coord: Coordinator) async {
+        await withCheckedContinuation { done in
+            coord.supervisor.readFrames([]) { _ in done.resume() }
+        }
+    }
+
+    @Test func dockAppClickWhileParkingKeepsTheRealFocusNotification() async throws {
+        let prev = SettingsStore.demo, prevLang = L10n.language
+        defer { SettingsStore.demo = prev; L10n.language = prevLang }
+        let e = try makeEnv()
+        let c = e.coord
+        defer { c.shutdown() }
+        let id = WindowID(101)
+        let handoffs = Box<[pid_t]>([])
+        c.relinquishFocusFromParkedApp = { handoffs.value.append($0) }
+        c.probeMenuBarExtra = { _, done in done(true) }
+        e.frontmost.value = 7101
+        _ = c.state.switchTo(e.ws1, now: .distantPast)
+        registerWindow(c, id: id.rawValue, pid: 7101)
+        _ = c.state.focusWindow(id)
+        c.observedFocus = id
+        await reconcileAndWait(c)
+
+        c.select(e.ws2)
+        #expect(c.supervisor.isPlacing(id))
+        #expect(c.state.isFocusEcho(id, now: Date()))
+        let resolve = beginDeferredTap(e)
+        c.trackerWindowFocused(id)
+        #expect(c.pendingDockClick?.deferredFocus?.window == id)
+        resolve(.dockApp(pid: 7101, bundleID: nil))
+        await waitForPlacements(c)
+        #expect(c.state.activeWorkspace[1] == e.ws1)
+        #expect(c.observedFocus == id)
+        #expect(handoffs.value.isEmpty)
+    }
+
+    enum DockRestoreOrder: CaseIterable {
+        case resolveBeforeRestore, resolveAfterFocus, parkBeforeFocus, parkAfterFocus
+    }
+
+    @Test(arguments: DockRestoreOrder.allCases, [false, true])
+    func dockThumbnailRestoreKeepsFocusWhileParking(order: DockRestoreOrder, sameTitle: Bool) async throws {
+        let prev = SettingsStore.demo, prevLang = L10n.language
+        defer { SettingsStore.demo = prev; L10n.language = prevLang }
+        let e = try makeEnv()
+        let c = e.coord
+        defer { c.shutdown() }
+        let id = WindowID(101)
+        let handoffs = Box<[pid_t]>([])
+        c.relinquishFocusFromParkedApp = { [weak c, weak e] pid in
+            handoffs.value.append(pid)
+            e?.frontmost.value = ProcessInfo.processInfo.processIdentifier
+            c?.trackerFocusLeftManagedWindows(dialogOwnerPID: nil)
+        }
+        c.probeMenuBarExtra = { pid, done in done(pid == 7101) }
+        _ = c.state.switchTo(e.ws1, now: .distantPast)
+        registerWindow(c, id: id.rawValue, pid: 7101)
+        c.cardTitles[id] = "README.md"
+        c.state.setMinimized(id, true)
+        // Keep a normal window so the app is already known to park on workspace switches.
+        registerWindow(c, id: 104, pid: 7101)
+        _ = c.state.switchTo(e.ws2, now: .distantPast)
+        registerWindow(c, id: 102, pid: 7101)
+        c.cardTitles[WindowID(102)] = sameTitle ? "README.md" : "Other"
+        c.state.setMinimized(WindowID(102), true)
+        _ = c.state.switchTo(e.ws3, now: Date())
+        registerWindow(c, id: 103, pid: 7103)
+        e.frontmost.value = 7103
+        c.trackerWindowFocused(WindowID(103))
+        await reconcileAndWait(c)
+
+        let resolve = beginDeferredTap(e)
+        let thumbnail = SystemClickTarget.dockMinimizedWindow(title: "README.md")
+        if order == .resolveBeforeRestore { resolve(thumbnail) }
+        e.frontmost.value = 7101
+        c.trackerWindowMinimized(id, minimized: false)
+        if order == .parkBeforeFocus { await waitForPlacements(c) }
+
+        // Only one AX notification arrives. The separate live focus query returns nil.
+        try #require(e.frontmost.value == 7101)
+        c.trackerWindowFocused(id)
+        if order != .resolveBeforeRestore {
+            #expect(c.pendingDockClick?.deferredFocus?.window == id)
+            if order == .parkAfterFocus { await waitForPlacements(c) }
+            resolve(thumbnail)
+        }
+        await waitForPlacements(c)
+        #expect(c.state.activeWorkspace[1] == e.ws1)
+        #expect(c.observedFocus == id)
+        #expect(e.activatedCalls.value == [7101])
+        #expect(c.pendingDockMinimizedClick == nil)
+        #expect(handoffs.value.isEmpty)
+    }
+
+    enum UnrelatedDockRestore: CaseIterable { case otherApp, expired, drag }
+
+    @Test(arguments: UnrelatedDockRestore.allCases)
+    func unrelatedDockRestoreDoesNotBlockParkedFocusHandoff(reason: UnrelatedDockRestore) async throws {
+        let prev = SettingsStore.demo, prevLang = L10n.language
+        defer { SettingsStore.demo = prev; L10n.language = prevLang }
+        let e = try makeEnv()
+        let c = e.coord
+        defer { c.shutdown() }
+        let handoffs = Box<[pid_t]>([])
+        c.relinquishFocusFromParkedApp = { handoffs.value.append($0) }
+        c.probeMenuBarExtra = { _, done in done(true) }
+        _ = c.state.switchTo(e.ws1, now: .distantPast)
+        registerWindow(c, id: 101, pid: 7101)
+        registerWindow(c, id: 102, pid: reason == .otherApp ? 7102 : 7101)
+        c.state.setMinimized(WindowID(102), true)
+        _ = c.state.switchTo(e.ws2, now: Date())
+        registerWindow(c, id: 103, pid: 7103)
+        e.frontmost.value = 7103
+        c.trackerWindowFocused(WindowID(103))
+        await reconcileAndWait(c)
+
+        e.resolverHandler.value = { _, _, _ in } // Dock hit testing is still pending.
+        e.mousePoint.value = CGPoint(x: 1568, y: 400)
+        c.mouseButton(down: true)
+        if reason == .drag { e.mousePoint.value.y += 80 }
+        c.mouseButton(down: false)
+        if reason == .expired { c.dockClickResolveTimeout = .zero }
+        e.frontmost.value = 7101
+        c.trackerWindowMinimized(WindowID(102), minimized: false)
+        await waitForPlacements(c)
+        #expect(handoffs.value == [7101])
+    }
+
     @Test func recheckAXBeforeDockResolution() async throws {
         let prev = SettingsStore.demo, prevLang = L10n.language
         defer { SettingsStore.demo = prev; L10n.language = prevLang }
@@ -2246,5 +2375,295 @@ struct DockAndMenuBarActivationTests {
         let activeAfter = env.coord.state.activeWorkspace[1].flatMap { env.coord.state.workspace($0)?.index }
         #expect(activeAfter == 2)
         #expect(env.coord.observedFocus == WindowID(2002))
+    }
+
+    @Test func toggleCloseActivatingMenuBarPanelSuppressesOffStageJumpAndRestoresActiveFocus() async throws {
+        let prev = SettingsStore.demo, prevLang = L10n.language
+        defer { SettingsStore.demo = prev; L10n.language = prevLang }
+
+        let env = try makeEnv()
+        defer { env.coord.shutdown() }
+        env.coord.probeMenuBarExtra = { pid, done in done(pid == 9101) }
+
+        _ = env.coord.state.switchTo(env.ws1, now: .distantPast)
+        registerWindow(env.coord, id: 2101, pid: 9101)
+        _ = env.coord.state.switchTo(env.ws2, now: .distantPast)
+        registerWindow(env.coord, id: 2102, pid: 9102)
+        _ = env.coord.state.focusWindow(WindowID(2102))
+        await reconcileAndWait(env.coord, focus: WindowID(2102))
+        env.coord.observedFocus = WindowID(2102)
+        env.frontmost.value = 9102
+        env.activatedCalls.value.removeAll()
+
+        env.resolverHandler.value = { _, kind, completion in
+            completion(kind == .menuBar ? .menuBarExtra(rawPID: 9101, bundleID: nil) : nil)
+        }
+        env.mousePoint.value = CGPoint(x: 1320, y: 16)
+
+        // Click 1 opens popup (dialog owner becomes 9101, observedFocus nil).
+        env.popupPIDs.value = [9101]
+        env.frontmost.value = 9101
+        env.coord.mouseButton(down: true)
+        env.coord.mouseButton(down: false)
+        env.coord.trackerFocusLeftManagedWindows(dialogOwnerPID: 9101)
+        try await Task.sleep(for: .milliseconds(30))
+
+        // Click 2 toggle-closes popup (hadPreClickPopup == true via observedDialogPID/popupPIDs).
+        env.coord.mouseButton(down: true)
+        env.popupPIDs.value = []
+        env.coord.mouseButton(down: false)
+        #expect(env.coord.lastMenuBarExtraClick?.hadPreClickPopup == true)
+
+        // OS briefly focuses 9101's off-stage main window 2101 as the popup closes.
+        env.coord.trackerWindowFocused(WindowID(2101))
+        #expect(env.coord.state.activeWorkspace[1] == env.ws2)
+        #expect(env.coord.observedFocus == WindowID(2102))
+        #expect(env.coord.observedDialogPID == nil)
+        #expect(env.activatedCalls.value.contains(9102))
+    }
+
+    @Test func rapidDoubleClickOnNoPopupMenuBarIconSwitchesWorkspace() async throws {
+        let prev = SettingsStore.demo, prevLang = L10n.language
+        defer { SettingsStore.demo = prev; L10n.language = prevLang }
+
+        let env = try makeEnv()
+        defer { env.coord.shutdown() }
+        let aPID: pid_t = 9151
+        let bPID: pid_t = 9152
+        env.coord.probeMenuBarExtra = { pid, done in done(pid == aPID) }
+
+        _ = env.coord.state.switchTo(env.ws1, now: .distantPast)
+        registerWindow(env.coord, id: 2151, pid: aPID)
+        _ = env.coord.state.switchTo(env.ws2, now: .distantPast)
+        registerWindow(env.coord, id: 2152, pid: bPID)
+        _ = env.coord.state.focusWindow(WindowID(2152))
+        await reconcileAndWait(env.coord, focus: WindowID(2152))
+        env.coord.observedFocus = WindowID(2152)
+        env.frontmost.value = bPID
+
+        env.coord.tracker.delegate = env.coord
+        env.coord.tracker.menuBarActivationGraceDelay = 0.25
+        env.coord.menuBarExtraActivationDelay = 0.25
+        env.coord.tracker.onScreenMenuBarPopups = { _ in [] }
+        env.coord.tracker.isRecentMenuBarClick = {
+            guard let clickedAt = env.coord.lastMenuBarClickTime else { return false }
+            return clickedAt.duration(to: .now) < env.coord.menuBarClickWindow
+        }
+        env.coord.tracker.menuBarClickID = { env.coord.menuBarClickGeneration }
+        env.coord.tracker.frontmostPID = { env.frontmost.value }
+        env.resolverHandler.value = { _, kind, completion in
+            completion(kind == .menuBar ? .menuBarExtra(rawPID: aPID, bundleID: nil) : nil)
+        }
+        env.popupPIDs.value = []
+        env.mousePoint.value = CGPoint(x: 1320, y: 16)
+
+        // Click 1: no popup, A becomes frontmost and tracker defers focus for 250ms.
+        env.coord.mouseButton(down: true)
+        env.coord.mouseButton(down: false)
+        env.frontmost.value = aPID
+        env.coord.tracker.dispatchManagedWindowFocus(WindowID(2151), pid: aPID, allowMenuBarDefer: true) {
+            env.coord.tracker.dispatchManagedWindowFocus(WindowID(2151), pid: aPID, allowMenuBarDefer: false) {}
+        }
+        #expect(env.coord.tracker.pendingMenuBarDeferPID == aPID)
+
+        // Click 2 arrives 70ms later while still inside the 250ms defer window, still with no popup.
+        try await Task.sleep(for: .milliseconds(70))
+        env.coord.mouseButton(down: true)
+        env.coord.mouseButton(down: false)
+        #expect(env.coord.lastMenuBarExtraClick?.hadPreClickPopup == false)
+
+        env.coord.tracker.dispatchManagedWindowFocus(WindowID(2151), pid: aPID, allowMenuBarDefer: true) {
+            env.coord.tracker.dispatchManagedWindowFocus(WindowID(2151), pid: aPID, allowMenuBarDefer: false) {}
+        }
+        try await Task.sleep(for: .milliseconds(320))
+        #expect(env.coord.state.activeWorkspace[1] == env.ws1)
+        #expect(env.coord.observedFocus == WindowID(2151))
+    }
+
+    @Test func toggleCloseRestoresSameAppVisibleWindowFocusAcrossWorkspaces() async throws {
+        let prev = SettingsStore.demo, prevLang = L10n.language
+        defer { SettingsStore.demo = prev; L10n.language = prevLang }
+
+        let env = try makeEnv()
+        defer { env.coord.shutdown() }
+        let appPID: pid_t = 9181
+        env.coord.probeMenuBarExtra = { pid, done in done(pid == appPID) }
+
+        _ = env.coord.state.switchTo(env.ws1, now: .distantPast)
+        registerWindow(env.coord, id: 2181, pid: appPID)
+        _ = env.coord.state.switchTo(env.ws2, now: .distantPast)
+        registerWindow(env.coord, id: 2182, pid: appPID)
+        _ = env.coord.state.focusWindow(WindowID(2182))
+        await reconcileAndWait(env.coord, focus: WindowID(2182))
+        env.coord.observedFocus = WindowID(2182)
+        env.frontmost.value = appPID
+        env.activatedCalls.value.removeAll()
+
+        env.resolverHandler.value = { _, kind, completion in
+            completion(kind == .menuBar ? .menuBarExtra(rawPID: appPID, bundleID: nil) : nil)
+        }
+        env.mousePoint.value = CGPoint(x: 1320, y: 16)
+
+        // Click 1 opens popup.
+        env.popupPIDs.value = [appPID]
+        env.coord.mouseButton(down: true)
+        env.coord.mouseButton(down: false)
+        env.coord.trackerFocusLeftManagedWindows(dialogOwnerPID: appPID)
+        try await Task.sleep(for: .milliseconds(30))
+
+        // Click 2 toggle-closes popup; OS briefly reports focus on W1 (ws1).
+        env.coord.mouseButton(down: true)
+        env.popupPIDs.value = []
+        env.coord.mouseButton(down: false)
+        #expect(env.coord.lastMenuBarExtraClick?.hadPreClickPopup == true)
+
+        env.coord.trackerWindowFocused(WindowID(2181))
+        #expect(env.coord.state.activeWorkspace[1] == env.ws2)
+        #expect(env.coord.observedFocus == WindowID(2182))
+        #expect(env.coord.observedDialogPID == nil)
+        #expect(env.activatedCalls.value.isEmpty)
+    }
+
+    @Test func delayedMenuBarPopupWithinGraceWindowStaysOnCurrentWorkspace() async throws {
+        let prev = SettingsStore.demo, prevLang = L10n.language
+        defer { SettingsStore.demo = prev; L10n.language = prevLang }
+
+        let env = try makeEnv()
+        defer { env.coord.shutdown() }
+        // Assert production defaults cover 150ms delayed popups (makeEnv overrides menuBarExtraActivationDelay to 0.05).
+        let defaults = Coordinator(demo: true)
+        defer { defaults.shutdown() }
+        #expect(defaults.tracker.menuBarActivationGraceDelay >= 0.25)
+        #expect(defaults.menuBarExtraActivationDelay >= 0.25)
+
+        let display = env.coord.screens[0]
+        let popupEntry: [String: Any] = [
+            kCGWindowNumber as String: NSNumber(value: CGWindowID(9921)),
+            kCGWindowOwnerPID as String: NSNumber(value: pid_t(9201)),
+            kCGWindowLayer as String: 25,
+            kCGWindowAlpha as String: 1.0,
+            kCGWindowBounds as String: CGRectCreateDictionaryRepresentation(CGRect(x: 1120, y: 36, width: 300, height: 340)) as NSDictionary,
+        ]
+        let showPopup = Box(false)
+        env.coord.tracker.delegate = env.coord
+        env.coord.tracker.onScreenMenuBarPopups = { pid in
+            guard pid == 9201, showPopup.value else { return [] }
+            return ScreenWindows.onScreenMenuBarPopups(for: pid, windows: [popupEntry], displays: [display])
+        }
+        env.coord.tracker.isRecentMenuBarClick = { true }
+        env.coord.tracker.frontmostPID = { 9201 }
+
+        _ = env.coord.state.switchTo(env.ws1, now: .distantPast)
+        registerWindow(env.coord, id: 2201, pid: 9201)
+        _ = env.coord.state.switchTo(env.ws2, now: .distantPast)
+        registerWindow(env.coord, id: 2202, pid: 9202)
+        await reconcileAndWait(env.coord, focus: WindowID(2202))
+
+        env.coord.tracker.dispatchManagedWindowFocus(WindowID(2201), pid: 9201, allowMenuBarDefer: true) {
+            env.coord.tracker.dispatchManagedWindowFocus(WindowID(2201), pid: 9201, allowMenuBarDefer: false) {}
+        }
+        // Popup appears 150ms later (inside 0.25s grace window).
+        try await Task.sleep(for: .milliseconds(150))
+        showPopup.value = true
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(env.coord.state.activeWorkspace[1] == env.ws2)
+        #expect(env.coord.observedDialogPID == 9201)
+        #expect(env.coord.observedFocus == nil)
+    }
+
+    // Finding #4: Closing A's non-activating popup while B is frontmost, then Cmd+Tab to A within 900ms,
+    // must NOT be misclassified as toggle-close bounce that re-activates B.
+    @Test func cmdTabAfterClosingNonActivatingMenuBarPopupDoesNotReactivatePreviousApp() async throws {
+        let prev = SettingsStore.demo, prevLang = L10n.language
+        defer { SettingsStore.demo = prev; L10n.language = prevLang }
+
+        let env = try makeEnv()
+        defer { env.coord.shutdown() }
+        let aPID: pid_t = 9301
+        let bPID: pid_t = 9302
+        env.coord.probeMenuBarExtra = { pid, done in done(pid == aPID) }
+
+        _ = env.coord.state.switchTo(env.ws1, now: .distantPast)
+        registerWindow(env.coord, id: 2301, pid: aPID)
+        _ = env.coord.state.switchTo(env.ws2, now: .distantPast)
+        registerWindow(env.coord, id: 2302, pid: bPID)
+        _ = env.coord.state.focusWindow(WindowID(2302))
+        await reconcileAndWait(env.coord, focus: WindowID(2302))
+        env.coord.observedFocus = WindowID(2302)
+        env.frontmost.value = bPID
+        env.activatedCalls.value.removeAll()
+
+        env.resolverHandler.value = { _, kind, completion in
+            completion(kind == .menuBar ? .menuBarExtra(rawPID: aPID, bundleID: nil) : nil)
+        }
+        env.mousePoint.value = CGPoint(x: 1320, y: 16)
+
+        // B stays frontmost while A has a non-activating menu bar popup open.
+        env.popupPIDs.value = [aPID]
+        env.coord.mouseButton(down: true)
+        env.popupPIDs.value = []
+        env.coord.mouseButton(down: false)
+        #expect(env.coord.lastMenuBarExtraClick?.hadPreClickPopup == true)
+        #expect(env.coord.lastMenuBarExtraClick?.hadActivatingPreClickPopup == false)
+
+        // 300ms later user Cmd+Tabs to A; focus arrives after 250ms tracker grace (~550ms < 900ms).
+        try await Task.sleep(for: .milliseconds(300))
+        env.frontmost.value = aPID
+        env.coord.tracker.delegate = env.coord
+        env.coord.tracker.menuBarActivationGraceDelay = 0.25
+        env.coord.tracker.onScreenMenuBarPopups = { _ in [] }
+        env.coord.tracker.isRecentMenuBarClick = {
+            guard let clickedAt = env.coord.lastMenuBarClickTime else { return false }
+            return clickedAt.duration(to: .now) < env.coord.menuBarClickWindow
+        }
+        env.coord.tracker.menuBarClickID = { env.coord.menuBarClickGeneration }
+        env.coord.tracker.frontmostPID = { env.frontmost.value }
+        env.coord.tracker.dispatchManagedWindowFocus(WindowID(2301), pid: aPID, allowMenuBarDefer: true) {
+            env.coord.tracker.dispatchManagedWindowFocus(WindowID(2301), pid: aPID, allowMenuBarDefer: false) {}
+        }
+        try await Task.sleep(for: .milliseconds(320))
+        #expect(env.coord.state.activeWorkspace[1] == env.ws1)
+        #expect(env.coord.observedFocus == WindowID(2301))
+        #expect(!env.activatedCalls.value.contains(bPID))
+    }
+
+    // Finding #5: Ordinary dialog setting observedDialogPID without a menu bar popup must NOT set hadPreClickPopup.
+    @Test func ordinaryDialogDoesNotSetHadPreClickPopupOnMenuBarClick() async throws {
+        let prev = SettingsStore.demo, prevLang = L10n.language
+        defer { SettingsStore.demo = prev; L10n.language = prevLang }
+
+        let env = try makeEnv()
+        defer { env.coord.shutdown() }
+        let aPID: pid_t = 9401
+        let bPID: pid_t = 9402
+        env.coord.probeMenuBarExtra = { pid, done in done(pid == aPID) }
+
+        _ = env.coord.state.switchTo(env.ws1, now: .distantPast)
+        registerWindow(env.coord, id: 2401, pid: aPID)
+        _ = env.coord.state.switchTo(env.ws2, now: .distantPast)
+        registerWindow(env.coord, id: 2402, pid: bPID)
+        _ = env.coord.state.focusWindow(WindowID(2402))
+        await reconcileAndWait(env.coord, focus: WindowID(2402))
+
+        // Ordinary dialog owned by A sets observedDialogPID with NO menu bar popup open.
+        env.coord.trackerFocusLeftManagedWindows(dialogOwnerPID: aPID)
+        #expect(env.coord.observedDialogPID == aPID)
+        #expect(env.coord.tracker.activeMenuBarPopupPID() == nil)
+        env.popupPIDs.value = []
+
+        env.resolverHandler.value = { _, kind, completion in
+            completion(kind == .menuBar ? .menuBarExtra(rawPID: aPID, bundleID: nil) : nil)
+        }
+        env.mousePoint.value = CGPoint(x: 1320, y: 16)
+        env.coord.mouseButton(down: true)
+        env.coord.mouseButton(down: false)
+        #expect(env.coord.lastMenuBarExtraClick?.hadPreClickPopup == false)
+        #expect(env.coord.lastMenuBarExtraClick?.hadActivatingPreClickPopup == false)
+
+        // Clicking A's menu bar icon raises A's main window 2401 -> switches cleanly to ws1.
+        env.frontmost.value = aPID
+        env.coord.trackerWindowFocused(WindowID(2401))
+        #expect(env.coord.state.activeWorkspace[1] == env.ws1)
+        #expect(env.coord.observedFocus == WindowID(2401))
     }
 }

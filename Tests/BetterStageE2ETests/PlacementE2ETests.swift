@@ -172,6 +172,15 @@ struct PlacementE2ETests {
         #expect(window.frame.map { PlacementCheck.matches($0, cell) } == true)
         #expect(host.app.bool("AXEnhancedUserInterface") == true)
     }
+
+    @Test func extrasMenuBarDetectionMatchesLiveStatusItem() async throws {
+        _ = try await host.open("statuscheck", start)
+        #expect(SystemClickResolver.hasExtrasMenuBarItem(for: host.pid) == false)
+        try await host.send("status on", reply: "status_on")
+        try await until(3) { SystemClickResolver.hasExtrasMenuBarItem(for: host.pid) }
+        try await host.send("status off", reply: "status_off")
+        try await until(3) { !SystemClickResolver.hasExtrasMenuBarItem(for: host.pid) }
+    }
 }
 
 // MARK: Support

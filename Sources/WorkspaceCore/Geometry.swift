@@ -198,7 +198,7 @@ public enum FrameMath {
 }
 
 public enum ParkingGeometry {
-    public static func parkedOrigin(windowSize sz: CGSize, display d: CGRect, allDisplays: [CGRect]) -> CGPoint {
+    public static func safeParkedOrigin(windowSize sz: CGSize, display d: CGRect, allDisplays: [CGRect]) -> CGPoint? {
         let others = allDisplays.filter { $0 != d }
         let bottom = [CGPoint(x: d.maxX - 1, y: d.maxY - 1), CGPoint(x: d.minX - sz.width + 1, y: d.maxY - 1)]
         let top = [CGPoint(x: d.maxX - 1, y: d.minY - sz.height + 1), CGPoint(x: d.minX - sz.width + 1, y: d.minY - sz.height + 1)]
@@ -206,9 +206,34 @@ public enum ParkingGeometry {
             let rect = CGRect(origin: o, size: sz)
             return others.reduce(CGFloat(0)) { sum, od in let i = od.intersection(rect); return i.isNull ? sum : sum + i.width * i.height }
         }
-        if let clean = bottom.first(where: { overlapArea($0) == 0 }) { return clean }
+        if let clean = bottom.first(where: { overlapArea($0) == 0 && looksParked(CGRect(origin: $0, size: sz), displays: allDisplays) }) {
+            return clean
+        }
         let parkedBottom = bottom.filter { looksParked(CGRect(origin: $0, size: sz), displays: allDisplays) }
-        if !parkedBottom.isEmpty { return parkedBottom.min { overlapArea($0) < overlapArea($1) }! }
+        if !parkedBottom.isEmpty { return parkedBottom.min { overlapArea($0) < overlapArea($1) } }
+        let parkedTop = top.filter { looksParked(CGRect(origin: $0, size: sz), displays: allDisplays) }
+        if !parkedTop.isEmpty { return parkedTop.min { overlapArea($0) < overlapArea($1) } }
+
+        var edges: [CGPoint] = []
+        if sz.width <= d.width {
+            edges.append(CGPoint(x: d.midX - sz.width / 2, y: d.maxY - 1))
+            edges.append(CGPoint(x: d.midX - sz.width / 2, y: d.minY - sz.height + 1))
+        }
+        if sz.height <= d.height {
+            edges.append(CGPoint(x: d.maxX - 1, y: d.midY - sz.height / 2))
+            edges.append(CGPoint(x: d.minX - sz.width + 1, y: d.midY - sz.height / 2))
+        }
+        return edges.first { overlapArea($0) == 0 && looksParked(CGRect(origin: $0, size: sz), displays: allDisplays) }
+    }
+    public static func parkedOrigin(windowSize sz: CGSize, display d: CGRect, allDisplays: [CGRect]) -> CGPoint {
+        if let safe = safeParkedOrigin(windowSize: sz, display: d, allDisplays: allDisplays) { return safe }
+        let others = allDisplays.filter { $0 != d }
+        let bottom = [CGPoint(x: d.maxX - 1, y: d.maxY - 1), CGPoint(x: d.minX - sz.width + 1, y: d.maxY - 1)]
+        let top = [CGPoint(x: d.maxX - 1, y: d.minY - sz.height + 1), CGPoint(x: d.minX - sz.width + 1, y: d.minY - sz.height + 1)]
+        func overlapArea(_ o: CGPoint) -> CGFloat {
+            let rect = CGRect(origin: o, size: sz)
+            return others.reduce(CGFloat(0)) { sum, od in let i = od.intersection(rect); return i.isNull ? sum : sum + i.width * i.height }
+        }
         return (bottom + top).min { overlapArea($0) < overlapArea($1) } ?? bottom[0]
     }
     public static func looksParked(_ frame: CGRect, displays: [CGRect]) -> Bool {

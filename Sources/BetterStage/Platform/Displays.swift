@@ -145,7 +145,7 @@ enum ScreenWindows {
         let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
         return Set(info.compactMap { e in
             guard let layer = e[kCGWindowLayer as String] as? Int,
-                  layer > 0, layer < menuBarPopupPreferredMinLayer,
+                  layer >= 0, layer < menuBarPopupPreferredMinLayer,
                   (e[kCGWindowAlpha as String] as? Double ?? 1) > 0,
                   let b = e[kCGWindowBounds as String] as? NSDictionary,
                   let frame = CGRect(dictionaryRepresentation: b),

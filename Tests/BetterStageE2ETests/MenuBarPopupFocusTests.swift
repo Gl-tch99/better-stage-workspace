@@ -1232,4 +1232,338 @@ struct MenuBarPopupFocusTests {
         #expect(env.coord.state.activeWorkspace[1] == env.ws1)
         #expect(!env.coord.stageHideDeferredPIDs.contains(8701))
     }
+
+    @Test func layer0MenuBarPopupSurvivesActivationEvalAndRestoresOnClose() async throws {
+        let prev = SettingsStore.demo, prevLang = L10n.language
+        defer { SettingsStore.demo = prev; L10n.language = prevLang }
+
+        let env = try makeCoordinator()
+        defer { env.coord.shutdown() }
+
+        let appPID: pid_t = 8801
+        _ = env.coord.state.switchTo(env.ws1, now: .distantPast)
+        registerWindow(env.coord, id: 1801, pid: appPID)
+        _ = env.coord.state.switchTo(env.ws2, now: .distantPast)
+        registerWindow(env.coord, id: 1802, pid: 8802)
+        await reconcileAndWait(env.coord)
+
+        let popupOnScreen = Box(true)
+        env.coord.tracker.delegate = env.coord
+        env.coord.tracker.isRecentMenuBarClick = { true }
+        env.coord.tracker.onScreenMenuBarPopups = { _ in [] }
+        env.coord.tracker.isWindowOnScreen = { _ in popupOnScreen.value }
+        env.coord.hasAnyMenuBarPopup = { _, _ in false }
+        env.coord.capturePreClickMenuBarPopupCheck = { _ in { _ in false } }
+        env.coord.resolveSystemClick = { _, kind, completion in
+            completion(kind == .menuBar ? .menuBarExtra(rawPID: appPID, bundleID: nil) : nil)
+        }
+        env.coord.frontmostPID = { appPID }
+        env.coord.currentMousePoint = { CGPoint(x: 1100, y: 16) }
+
+        // User clicks appPID's menu bar extra -> unmanaged layer-0 popup opens and receives focus.
+        env.coord.mouseButton(down: true)
+        env.coord.mouseButton(down: false)
+        env.coord.trackerFocusLeftManagedWindows(dialogOwnerPID: appPID)
+        #expect(env.coord.observedDialogPID == appPID)
+        #expect(env.coord.observedFocus == nil)
+
+        // evaluateMenuBarExtraActivation must NOT kill the open layer-0 dialog or switch workspaces.
+        env.coord.evaluateMenuBarExtraActivation(clickID: env.coord.menuBarClickGeneration)
+        #expect(env.coord.state.activeWorkspace[1] == env.ws2)
+        #expect(env.activatedCalls.value.isEmpty)
+
+        // Once the popup closes, focus returns cleanly when the user focuses WS2 or main window.
+        popupOnScreen.value = false
+        env.coord.trackerWindowFocused(WindowID(1802))
+        #expect(env.coord.observedFocus == WindowID(1802))
+        #expect(env.coord.observedDialogPID == nil)
+        #expect(env.coord.state.activeWorkspace[1] == env.ws2)
+    }
+
+    @Test func axPopoverRoleKeepsDialogOwnerAndTracksSession() {
+        let prev = SettingsStore.demo, prevLang = L10n.language
+        defer { SettingsStore.demo = prev; L10n.language = prevLang }
+
+        let display = DisplayInfo(
+            id: 1, name: "M",
+            frame: CGRect(x: 0, y: 0, width: 1600, height: 1000),
+            visibleFrame: CGRect(x: 0, y: 32, width: 1600, height: 968),
+            isMain: true
+        )
+        let popupFrame = CGRect(x: 1100, y: 36, width: 320, height: 380)
+        #expect(ScreenWindows.isMenuBarPopupFrame(popupFrame, displays: [display]) == true)
+
+        // Verify the WindowTracker guard preserves observedDialogPID for a non-standard popover focus.
+        let env = try! makeCoordinator()
+        defer { env.coord.shutdown() }
+        let appPID: pid_t = 8851
+        env.coord.tracker.delegate = env.coord
+        env.coord.trackerFocusLeftManagedWindows(dialogOwnerPID: appPID)
+        #expect(env.coord.observedDialogPID == appPID)
+        #expect(env.coord.observedFocus == nil)
+    }
+
+    // Finding #6: Persistent layer-0 AXDialog near the menu bar must not start a popup session,
+    // and valid AXPopover sessions must yield when AXFocusedWindow returns to a document window.
+    @Test func persistentLayer0DialogDoesNotBlockFocusAndPopoverSessionYieldsToDocumentWindow() {
+        final class RecordingDelegate: WindowTrackerDelegate {
+            var focused: [WindowID] = []
+            var leftWithOwner: [pid_t?] = []
+            func trackerDidDiscover(_ windows: [TrackedWindow], atLaunch: Bool) {}
+            func trackerWindowCreated(_ window: TrackedWindow) {}
+            func trackerWindowDestroyed(_ id: WindowID) {}
+            func trackerWindowFocused(_ id: WindowID, source: WindowFocusSource) { focused.append(id) }
+            func trackerWindowFrameChanged(_ id: WindowID) {}
+            func trackerWindowMinimized(_ id: WindowID, minimized: Bool) {}
+            func trackerWindowTitleChanged(_ id: WindowID) {}
+            func trackerApplication(_ pid: pid_t, hidden: Bool) {}
+            func trackerFocusLeftManagedWindows(dialogOwnerPID: pid_t?) { leftWithOwner.append(dialogOwnerPID) }
+        }
+
+        let display = DisplayInfo(
+            id: 1, name: "M",
+            frame: CGRect(x: 0, y: 0, width: 1600, height: 1000),
+            visibleFrame: CGRect(x: 0, y: 32, width: 1600, height: 968),
+            isMain: true
+        )
+        let tracker = WindowTracker()
+        defer { tracker.stop() }
+        let delegate = RecordingDelegate()
+        tracker.delegate = delegate
+
+        let app = NSRunningApplication.current
+        let pid = app.processIdentifier
+        let docEl = AXUIElementCreateApplication(pid)
+        let docID = WindowID(7701)
+        let panelEl = AXUIElementCreateSystemWide()
+        let panelID: CGWindowID = 7702
+        tracker.registerAppWindowForTesting(docEl, id: docID, app: app)
+
+        let recentClick = Box(true)
+        let clickPoint = Box<CGPoint?>(CGPoint(x: 1120, y: 16))
+        let preClickIDs = Box<Set<CGWindowID>>([])
+        let onScreen = Box(true)
+        let currentFocused = Box<AXUIElement?>(panelEl)
+        let currentSnapshot = Box<AXUIElement.WindowSnapshot?>(
+            AXUIElement.WindowSnapshot(
+                role: kAXWindowRole, subrole: kAXDialogSubrole,
+                isFullScreen: false, isMinimized: false, title: "Panel",
+                frame: CGRect(x: 1000, y: 38, width: 320, height: 240)
+            )
+        )
+
+        tracker.frontmostPID = { pid }
+        tracker.isRecentMenuBarClick = { recentClick.value }
+        tracker.menuBarClickID = { recentClick.value ? 1 : nil }
+        tracker.recentMenuBarClickPoint = { recentClick.value ? clickPoint.value : nil }
+        tracker.preClickMenuBarPopupIDs = { recentClick.value ? preClickIDs.value : [] }
+        tracker.isMenuBarPopupFrame = { ScreenWindows.isMenuBarPopupFrame($0, displays: [display]) }
+        tracker.onScreenMenuBarPopups = { _ in [] }
+        tracker.isWindowOnScreen = { _ in onScreen.value }
+        tracker.readFocusedWindowElement = { _, _ in currentFocused.value }
+        tracker.readMainWindowElement = { _ in nil }
+        tracker.readWindowID = { el, _ in CFEqual(el, panelEl) ? panelID : docID.rawValue }
+        tracker.readWindowSnapshot = { _ in currentSnapshot.value }
+
+        // 1. Layer-0 AXDialog at y=38 after a menu bar click must NOT establish activeMenuBarPopup.
+        tracker.reportFocus(of: pid)
+        #expect(tracker.activeMenuBarPopupPID() == nil)
+        #expect(delegate.leftWithOwner == [pid])
+
+        // After click window expires, focusing managed doc window succeeds even while panel remains on screen.
+        recentClick.value = false
+        currentFocused.value = docEl
+        tracker.reportFocus(of: pid)
+        #expect(delegate.focused == [docID])
+
+        // 2. Genuine newly-opened AXPopover establishes a requiresOnScreenCheck session...
+        delegate.focused.removeAll()
+        recentClick.value = true
+        preClickIDs.value = []
+        currentFocused.value = panelEl
+        currentSnapshot.value = AXUIElement.WindowSnapshot(
+            role: "AXPopover", subrole: nil,
+            isFullScreen: false, isMinimized: false, title: "Popover",
+            frame: CGRect(x: 1000, y: 36, width: 300, height: 320)
+        )
+        tracker.reportFocus(of: pid)
+        #expect(tracker.activeMenuBarPopupPID() == pid)
+
+        // ...and after click expires, focusing the managed document window recovers cleanly even while popover stays on screen.
+        recentClick.value = false
+        currentFocused.value = docEl
+        tracker.reportFocus(of: pid)
+        #expect(delegate.focused == [docID])
+        #expect(tracker.activeMenuBarPopupPID() == nil)
+
+        // 3. Pre-existing popover ID in preClickIDs does NOT create a new popup session.
+        let layer0Info: [String: Any] = [
+            kCGWindowNumber as String: NSNumber(value: panelID),
+            kCGWindowLayer as String: 0,
+            kCGWindowAlpha as String: 1.0,
+            kCGWindowBounds as String: CGRectCreateDictionaryRepresentation(CGRect(x: 1000, y: 38, width: 320, height: 240)) as NSDictionary,
+        ]
+        #expect(layer0Info[kCGWindowLayer as String] as? Int == 0)
+        recentClick.value = true
+        preClickIDs.value = [panelID]
+        currentFocused.value = panelEl
+        tracker.reportFocus(of: pid)
+        #expect(tracker.activeMenuBarPopupPID() == nil)
+    }
+
+    enum PopoverCloseEvent: CaseIterable { case none, mainWindowFallback, mouseDown }
+
+    @Test(arguments: PopoverCloseEvent.allCases)
+    func closingLayer0PopoverWithFadeOutRecoversDocumentFocusWithoutSecondAXEvent(event: PopoverCloseEvent) async throws {
+        let prev = SettingsStore.demo, prevLang = L10n.language
+        defer { SettingsStore.demo = prev; L10n.language = prevLang }
+
+        let env = try makeCoordinator()
+        let c = env.coord
+        defer { c.shutdown() }
+        let t = c.tracker
+        let pid = NSRunningApplication.current.processIdentifier
+        let doc = AXUIElementCreateApplication(987654)
+        let docID = WindowID(4210)
+        let pop = AXUIElementCreateSystemWide()
+        let onScreen = Box(true)
+        let focused = Box<AXUIElement?>(pop)
+        let front = Box<pid_t?>(pid)
+
+        _ = c.state.assignNewWindow(.init(id: docID, pid: pid, bundleID: nil, frame: CGRect(x: 40, y: 80, width: 640, height: 480)), now: .distantPast)
+        _ = c.state.focusWindow(docID)
+        c.observedFocus = docID
+        c.frontmostPID = { front.value }
+
+        t.registerAppWindowForTesting(doc, id: docID, app: NSRunningApplication.current)
+        t.delegate = c
+        t.popupCloseRecheckInterval = 0.04
+        t.readFocusedWindowElement = { _, _ in focused.value }
+        t.frontmostPID = { front.value }
+        t.isWindowOnScreen = { _ in onScreen.value }
+        t.isRecentMenuBarClick = { c.isRecentMenuBarClick() }
+        t.menuBarClickID = { c.menuBarClickGeneration }
+        t.recentMenuBarClickPoint = { c.lastMenuBarClickPoint }
+        t.onScreenMenuBarPopups = { _ in [] }
+        t.readWindowID = { _, _ in 4211 }
+        t.isMenuBarPopupFrame = { _ in true }
+        t.readWindowSnapshot = { _ in
+            AXUIElement.WindowSnapshot(
+                role: "AXPopover", subrole: nil, isFullScreen: false, isMinimized: false, title: nil,
+                frame: CGRect(x: 1100, y: 38, width: 300, height: 400)
+            )
+        }
+        c.hasAnyMenuBarPopup = { _, _ in false }
+        c.capturePreClickMenuBarPopupCheck = { _ in { _ in false } }
+        c.resolveSystemClick = { _, _, done in done(.menuBarExtra(rawPID: pid, bundleID: nil)) }
+        c.currentMousePoint = { CGPoint(x: 1250, y: 16) }
+
+        c.mouseButton(down: true)
+        t.reportFocus(of: pid)
+        #expect(t.activeMenuBarPopupPID() == pid)
+
+        c.mouseButton(down: true)
+        #expect(c.lastMenuBarExtraClick?.hadActivatingPreClickPopup == true)
+        focused.value = doc
+        t.reportFocus(of: pid)
+        if event == .mainWindowFallback {
+            focused.value = nil
+            t.readMainWindowElement = { _ in doc }
+            t.reportFocus(of: pid)
+            focused.value = doc
+        }
+        #expect(c.observedDialogPID == pid)
+        onScreen.value = false
+        if event == .mouseDown {
+            c.currentMousePoint = { CGPoint(x: 720, y: 400) }
+            c.mouseButton(down: true)
+            #expect(t.activeMenuBarPopupPID() == nil)
+            c.currentMousePoint = { CGPoint(x: 1250, y: 16) }
+        }
+        try await Task.sleep(for: .milliseconds(160))
+        #expect(c.observedFocus == docID)
+        #expect(c.observedDialogPID == nil)
+        #expect(t.activeMenuBarPopupPID() == nil)
+
+        onScreen.value = true
+        focused.value = pop
+        c.mouseButton(down: true)
+        t.reportFocus(of: pid)
+        #expect(t.activeMenuBarPopupPID() == pid)
+        if event == .mainWindowFallback {
+            // An expired click and a main window alone cannot dismiss a visible popover.
+            t.popupCloseRecheckMaxAttempts = 1
+            t.isRecentMenuBarClick = { false }
+            focused.value = nil
+            t.reportFocus(of: pid)
+            try await Task.sleep(for: .milliseconds(120))
+            #expect(t.activeMenuBarPopupPID() == pid)
+            #expect(c.observedDialogPID == pid)
+            #expect(c.observedFocus == nil)
+            return
+        }
+
+        // Newer focus event cancels pending recheck so it never steals focus back.
+        c.mouseButton(down: true)
+        focused.value = doc
+        t.reportFocus(of: pid)
+        front.value = 99999
+        c.trackerFocusLeftManagedWindows(dialogOwnerPID: nil)
+        onScreen.value = false
+        try await Task.sleep(for: .milliseconds(120))
+        #expect(c.observedFocus == nil)
+    }
+
+    // Round 2 #6: Indeterminate click resolution (nil) still checks layer-25 popups using production isRecentMenuBarClick();
+    // confirmed standard menu bar items skip popup checks.
+    @Test func unresolvedMenuBarClickStillChecksPopupsWhileConfirmedStandardMenuSkipsIt() async throws {
+        let prev = SettingsStore.demo, prevLang = L10n.language
+        defer { SettingsStore.demo = prev; L10n.language = prevLang }
+
+        let env = try makeCoordinator()
+        let c = env.coord
+        defer { c.shutdown() }
+
+        _ = c.state.switchTo(env.ws1, now: .distantPast)
+        registerWindow(c, id: 4212, pid: 9422)
+        _ = c.state.switchTo(env.ws2, now: .distantPast)
+        registerWindow(c, id: 4213, pid: 9423)
+        _ = c.state.focusWindow(WindowID(4213))
+        c.observedFocus = WindowID(4213)
+        c.probeMenuBarExtra = { _, done in done(true) }
+        await reconcileAndWait(c)
+
+        let t = c.tracker
+        t.delegate = c
+        t.isRecentMenuBarClick = { c.isRecentMenuBarClick() }
+        t.menuBarClickID = { c.isRecentMenuBarClick() ? c.menuBarClickGeneration : nil }
+        t.recentMenuBarClickPoint = { c.isRecentMenuBarClick() ? c.lastMenuBarClickPoint : nil }
+
+        let checked = Box(false)
+        t.onScreenMenuBarPopups = { _ in
+            checked.value = true
+            return [.init(id: 4214, layer: 25, frame: CGRect(x: 1100, y: 32, width: 300, height: 400), distanceToMenuBar: 0)]
+        }
+
+        // Case A: AX timeout / indeterminate nil result keeps click active and protects layer-25 popup.
+        c.resolveSystemClick = { _, _, done in done(nil) }
+        c.currentMousePoint = { CGPoint(x: 1250, y: 16) }
+        c.mouseButton(down: true)
+        #expect(c.isRecentMenuBarClick() == true)
+        env.frontmost.value = 9422
+        t.dispatchManagedWindowFocus(WindowID(4212), pid: 9422, allowMenuBarDefer: true) {}
+        #expect(checked.value == true)
+        #expect(c.state.activeWorkspace[1] == env.ws2)
+
+        // Case B: Unmatched menuBarExtra also stays indeterminate (does not disable popup check).
+        c.resolveSystemClick = { _, _, done in done(.menuBarExtra(rawPID: 99999, bundleID: "com.unmatched")) }
+        c.mouseButton(down: true)
+        #expect(c.isRecentMenuBarClick() == true)
+
+        // Case C: Confirmed ordinary left-side menu bar item marks click non-extra so isRecentMenuBarClick() is false.
+        c.resolveSystemClick = { _, _, done in done(.standardMenuBarItem) }
+        c.currentMousePoint = { CGPoint(x: 120, y: 16) }
+        c.mouseButton(down: true)
+        #expect(c.isRecentMenuBarClick() == false)
+    }
 }

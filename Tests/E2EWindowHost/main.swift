@@ -33,6 +33,7 @@ final class Host: NSObject, NSWindowDelegate {
     private var windows: [String: HostWindow] = [:]
     private var bounceTo: [String: (frame: NSRect, after: TimeInterval)] = [:]
     private var busyFor: [String: TimeInterval] = [:]
+    private var statusItem: NSStatusItem?
     private var changingItself = false
 
     private var primaryHeight: CGFloat { NSScreen.screens.first?.frame.height ?? 0 }
@@ -92,6 +93,23 @@ final class Host: NSObject, NSWindowDelegate {
         case "close" where p.count >= 2:
             windows.removeValue(forKey: p[1])?.close()
             print("closed \(p[1])")
+        case "status" where p.count >= 2:
+            if p[1] == "on" {
+                if statusItem == nil {
+                    let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+                    item.button?.title = "E2E"
+                    statusItem = item
+                }
+                print("status_on")
+            } else if p[1] == "off" {
+                if let item = statusItem {
+                    NSStatusBar.system.removeStatusItem(item)
+                    statusItem = nil
+                }
+                print("status_off")
+            } else {
+                print("unknown \(line)")
+            }
         default:
             print("unknown \(line)")
         }

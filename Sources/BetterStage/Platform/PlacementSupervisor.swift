@@ -17,10 +17,11 @@ final class PlacementSupervisor {
         }
     }
 
-    var onRefusal: ((WindowID, CGSize) -> Void)?, onPlaced: (([WindowID]) -> Void)?, onSettled: (() -> Void)?, displays: () -> [CGRect] = { [] }
+    var onRefusal: ((WindowID, CGSize) -> Void)?, onPlaced: (([WindowID]) -> Void)?, onSettled: (() -> Void)?, onParkGiveUp: ((WindowID, pid_t) -> Void)?, displays: () -> [CGRect] = { [] }
     private struct Episode { let request: Request; var check: PlacementCheck; let token: Int; var answered = false }
     private let placer: WindowPlacer
     private var targets: [WindowID: Target] = [:], leftAt: [WindowID: CGRect] = [:], stale: Set<WindowID> = []
+    private var parkingSizes: [WindowID: (size: CGSize, measured: Bool)] = [:]
     private(set) var possiblyParked: Set<WindowID> = []
     private var runningSubmissions: [WindowID: Set<UInt64>] = [:], episodes: [WindowID: Episode] = [:], nextSubmissionID: UInt64 = 0
     private var pendingChecks: [WindowID: (token: Int, fireAt: ContinuousClock.Instant)] = [:]
@@ -29,6 +30,25 @@ final class PlacementSupervisor {
     init(placer: WindowPlacer) { self.placer = placer }
     func target(of id: WindowID) -> Target? { targets[id] }
     func frame(of id: WindowID) -> CGRect? { leftAt[id] ?? { if case .shown(let f) = targets[id] { f } else { nil } }() }
+    func hasMeasuredSize(of id: WindowID) -> Bool { parkingSizes[id]?.measured == true }
+    func knownSize(of id: WindowID) -> CGSize? { parkingSizes[id]?.size }
+    func noteMeasuredSize(_ id: WindowID, size: CGSize) {
+        guard size.width > 0, size.height > 0 else { return }
+        parkingSizes[id] = (size, true)
+    }
+
+    // Parking moves a window without resizing it. Until AX confirms a size, allow for
+    // every resize submitted since the last measurement, even across repeated parks.
+    private func noteRequestedSize(_ request: Request) {
+        guard case .shown(let frame) = request.target else { return }
+        let previous = knownSize(of: request.id) ?? .zero
+        let size = CGSize(width: max(previous.width, frame.width), height: max(previous.height, frame.height))
+        parkingSizes[request.id] = (size, false)
+    }
+
+    func readFrames(_ w: [(id: WindowID, pid: pid_t, element: AXUIElement)], completion: @escaping @Sendable @MainActor ([WindowID: CGRect]) -> Void) {
+        placer.readFrames(w, completion: completion)
+    }
     func isPlacing(_ id: WindowID) -> Bool { runningSubmissions[id]?.isEmpty == false }
 
     func apply(_ requests: [Request], focus: WindowPlacer.Focus?, completion: (() -> Void)? = nil) {
@@ -42,6 +62,7 @@ final class PlacementSupervisor {
 
     func applyNow(_ requests: [Request]) {
         for r in requests {
+            noteRequestedSize(r)
             targets[r.id] = r.target; episodes[r.id] = nil
             if case .parked = r.target { possiblyParked.insert(r.id) } else { possiblyParked.remove(r.id) }
         }
@@ -50,28 +71,36 @@ final class PlacementSupervisor {
 
     func windowMoved(_ request: Request, to frame: CGRect) {
         guard targets[request.id] == request.target, episodes[request.id] == nil else { return }
+        noteMeasuredSize(request.id, size: frame.size)
         switch request.target {
         case .shown(let cell): if PlacementCheck.matches(frame, cell) { leftAt[request.id] = nil; return }
             if let left = leftAt[request.id], PlacementCheck.matches(frame, left) { return }
         case .parked: if ParkingGeometry.looksParked(frame, displays: displays()) { return }
         }
         guard budgets[request.id, default: CorrectionBudget()].spend(at: Date()) else {
-            leftAt[request.id] = frame; stale.insert(request.id); onSettled?(); return
+            leftAt[request.id] = frame; stale.insert(request.id); onSettled?()
+            if case .parked = request.target { onParkGiveUp?(request.id, request.pid) }
+            return
         }
         episodes[request.id] = makeEpisode(request); pendingChecks[request.id] = nil; submit([request], focus: nil, completion: nil)
     }
 
-    func record(_ id: WindowID, at frame: CGRect) { targets[id] = .shown(frame); leftAt[id] = nil; episodes[id] = nil; possiblyParked.remove(id) }
-    func invalidate(_ id: WindowID) { targets[id] = nil; leftAt[id] = nil; episodes[id] = nil; pendingChecks[id] = nil }
+    func record(_ id: WindowID, at frame: CGRect) {
+        noteMeasuredSize(id, size: frame.size)
+        targets[id] = .shown(frame); leftAt[id] = nil; episodes[id] = nil; possiblyParked.remove(id)
+    }
+    func invalidate(_ id: WindowID) {
+        targets[id] = nil; leftAt[id] = nil; episodes[id] = nil; pendingChecks[id] = nil
+    }
     func invalidateParked() { for (id, t) in targets { if case .parked = t { invalidate(id) } } }
     func forget(pid: pid_t) { placer.forget(pid: pid) }
     func readTitles(_ w: [(id: WindowID, pid: pid_t, element: AXUIElement)], completion: @escaping @Sendable @MainActor ([WindowID: String]) -> Void) { placer.readTitles(w, completion: completion) }
-    func forget(_ id: WindowID) { invalidate(id); possiblyParked.remove(id); placer.forget(window: id); stale.remove(id); runningSubmissions[id] = nil; budgets[id] = nil }
+    func forget(_ id: WindowID) { invalidate(id); parkingSizes[id] = nil; possiblyParked.remove(id); placer.forget(window: id); stale.remove(id); runningSubmissions[id] = nil; budgets[id] = nil }
 
     func drain() {
         drainGeneration &+= 1
         checkWork?.cancel(); checkWork = nil
-        pendingChecks.removeAll(); episodes.removeAll(); targets.removeAll(); leftAt.removeAll(); stale.removeAll(); possiblyParked.removeAll()
+        pendingChecks.removeAll(); episodes.removeAll(); targets.removeAll(); leftAt.removeAll(); parkingSizes.removeAll(); stale.removeAll(); possiblyParked.removeAll()
         placer.drain()
     }
 
@@ -86,6 +115,7 @@ final class PlacementSupervisor {
         nextSubmissionID &+= 1
         let sid = nextSubmissionID, dgen = drainGeneration
         for r in requests {
+            noteRequestedSize(r)
             runningSubmissions[r.id, default: []].insert(sid)
             if case .parked = r.target { possiblyParked.insert(r.id) }
         }
@@ -135,24 +165,32 @@ final class PlacementSupervisor {
     }
 
     func seedEpisodeForTest(_ request: Request, answered: Bool = true) -> Int {
+        noteRequestedSize(request)
         targets[request.id] = request.target; leftAt[request.id] = nil; stale.remove(request.id)
         var ep = makeEpisode(request); ep.answered = answered; episodes[request.id] = ep; return ep.token
     }
 
     func judgeBatch(_ tokens: [WindowID: Int], frames: [WindowID: CGRect], now: Date = Date()) {
         var retries: [Request] = [], anySettled = false, refusals: [(id: WindowID, size: CGSize, target: Target)] = []
+        var parkGiveUps: [(id: WindowID, pid: pid_t, target: Target)] = []
         for (id, token) in tokens {
             guard var ep = episodes[id], ep.token == token else { continue }
+            if let actual = frames[id] { noteMeasuredSize(id, size: actual.size) }
             switch ep.check.check(frames[id], answered: ep.answered, at: now) {
             case .retry: episodes[id] = ep; retries.append(ep.request)
             case .settled: leftAt[id] = nil; episodes[id] = nil; anySettled = true
             case .accept: leftAt[id] = frames[id]; episodes[id] = nil; anySettled = true
-            case .giveUp: leftAt[id] = frames[id]; stale.insert(id); episodes[id] = nil; anySettled = true
+            case .giveUp:
+                leftAt[id] = frames[id]; stale.insert(id); episodes[id] = nil; anySettled = true
+                if case .parked = ep.request.target {
+                    parkGiveUps.append((id, ep.request.pid, ep.request.target))
+                }
             case .refuse(let size): leftAt[id] = frames[id]; episodes[id] = nil; anySettled = true; refusals.append((id, size, ep.request.target))
             }
         }
         if anySettled { onSettled?() }
         if !retries.isEmpty { submit(retries, focus: nil, completion: nil) }
         for r in refusals where targets[r.id] == r.target && episodes[r.id] == nil { onRefusal?(r.id, r.size) }
+        for f in parkGiveUps where targets[f.id] == f.target && episodes[f.id] == nil { onParkGiveUp?(f.id, f.pid) }
     }
 }

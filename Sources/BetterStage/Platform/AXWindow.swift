@@ -127,6 +127,15 @@ enum WindowIdentity {
               let first = info.first else { return nil }
         return first[kCGWindowLayer as String] as? Int
     }
+
+    static func isWindowOnScreen(_ id: CGWindowID) -> Bool {
+        var ptr = UnsafeRawPointer(bitPattern: UInt(id))
+        guard let list = CFArrayCreate(nil, &ptr, 1, nil),
+              let info = CGWindowListCreateDescriptionFromArray(list) as? [[String: Any]],
+              let first = info.first else { return false }
+        return (first[kCGWindowIsOnscreen as String] as? Bool) == true
+            && (first[kCGWindowAlpha as String] as? Double ?? 1) > 0
+    }
 }
 
 struct AXElementKey: Hashable {

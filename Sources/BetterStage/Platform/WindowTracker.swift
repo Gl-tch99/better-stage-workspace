@@ -38,6 +38,8 @@ final class WindowTracker {
     private var sweepTimer: Timer?, lastActivity = ContinuousClock.now, lastClosedSweep = ContinuousClock.now - .seconds(10)
     private let ownPID = ProcessInfo.processInfo.processIdentifier
     var windowLayer: (CGWindowID) -> Int? = WindowIdentity.windowLayer(of:)
+    var isWindowOnScreen: (CGWindowID) -> Bool = WindowIdentity.isWindowOnScreen(_:)
+    var isMenuBarPopupFrame: (CGRect) -> Bool = { ScreenWindows.isMenuBarPopupFrame($0, displays: Displays.current()) }
     var onScreenMenuBarPopups: (pid_t) -> [ScreenWindows.MenuBarPopupCandidate] = { ScreenWindows.onScreenMenuBarPopups(for: $0, displays: Displays.current()) }
     var isRecentMenuBarClick: () -> Bool = { false }
     var menuBarClickID: () -> UInt64? = { nil }
@@ -49,13 +51,24 @@ final class WindowTracker {
         app.element(kAXFocusedWindowAttribute)
     }
     var readMainWindowElement: (AXUIElement) -> AXUIElement? = { $0.element(kAXMainWindowAttribute) }
+    var readWindowSnapshot: (AXUIElement) -> AXUIElement.WindowSnapshot? = { $0.snapshot() }
+    var readWindowID: (AXUIElement, pid_t) -> CGWindowID? = { WindowIdentity.windowID(of: $0, pid: $1) }
     var allowsMainWindowFallback: (pid_t, WindowID?) -> Bool = { _, _ in true }
-    var menuBarActivationGraceDelay: TimeInterval = 0.1
+    private static let nonPopupWindowSubroles: Set<String> = [
+        kAXStandardWindowSubrole, kAXDialogSubrole, "AXSystemDialog", "AXSheet", kAXFloatingWindowSubrole,
+    ]
+    private static func isHorizontallyAligned(_ frame: CGRect, with clickPoint: CGPoint) -> Bool {
+        clickPoint.x >= frame.minX - 24 && clickPoint.x <= frame.maxX + 24
+    }
+    var menuBarActivationGraceDelay: TimeInterval = 0.25
+    var popupCloseRecheckInterval: TimeInterval = 0.05
+    var popupCloseRecheckMaxAttempts: Int = 12
     var focusRetryDelay: TimeInterval = 0.05
     private struct ActiveMenuBarPopup {
         let pid: pid_t
         var windowIDs: Set<CGWindowID>
         let clickID: UInt64?
+        var requiresOnScreenCheck: Bool = false
     }
     private struct DeferredMenuBarClick {
         let pid: pid_t
@@ -69,6 +82,8 @@ final class WindowTracker {
     private var deferredMenuBarFocusWork: DispatchWorkItem?, activeMenuBarPopup: ActiveMenuBarPopup?
     private var pendingDeferredMenuBarClick: DeferredMenuBarClick?, consumedMenuBarClick: ConsumedMenuBarClick?
     private var pendingFocusRetryWork: DispatchWorkItem?
+    private var popupCloseRecheckWork: DispatchWorkItem?
+    private var focusGeneration: UInt64 = 0
 
     func start() {
         let nc = NSWorkspace.shared.notificationCenter
@@ -88,8 +103,10 @@ final class WindowTracker {
     }
 
     func stop() {
+        focusGeneration &+= 1
         deferredMenuBarFocusWork?.cancel(); deferredMenuBarFocusWork = nil
         pendingFocusRetryWork?.cancel(); pendingFocusRetryWork = nil
+        popupCloseRecheckWork?.cancel(); popupCloseRecheckWork = nil
         activeMenuBarPopup = nil; pendingDeferredMenuBarClick = nil; consumedMenuBarClick = nil
         tokens.forEach { NSWorkspace.shared.notificationCenter.removeObserver($0) }; tokens.removeAll()
         sweepTimer?.invalidate(); sweepTimer = nil; apps.values.forEach(removeObserver); apps.removeAll(); elements.removeAll(); titleNotificationObserved.removeAll()
@@ -109,11 +126,19 @@ final class WindowTracker {
     var windowIDs: [WindowID] { Array(elements.keys) }
     func appElement(for pid: pid_t) -> AXUIElement? { apps[pid]?.element }
     func application(for pid: pid_t) -> NSRunningApplication? { apps[pid]?.app }
-    func activeMenuBarPopupPID() -> pid_t? { activeMenuBarPopup?.pid }
+    func activeMenuBarPopupPID() -> pid_t? {
+        guard let session = activeMenuBarPopup else { return nil }
+        // A visibility query can run between the fade ending and the focus recheck.
+        // Leave the session for the focus path to finish.
+        if session.requiresOnScreenCheck, !session.windowIDs.isEmpty,
+           !session.windowIDs.contains(where: { isWindowOnScreen($0) }) { return nil }
+        return session.pid
+    }
+    var pendingMenuBarDeferPID: pid_t? { deferredMenuBarFocusWork != nil ? pendingDeferredMenuBarClick?.pid : nil }
     func focusedManagedWindow(for pid: pid_t) -> WindowID? {
         guard let entry = apps[pid], let focused = readFocusedWindowElement(pid, entry.element) else { return nil }
         if let id = entry.windows[AXElementKey(element: focused)] { return id }
-        if let raw = WindowIdentity.windowID(of: focused, pid: pid) {
+        if let raw = readWindowID(focused, pid) {
             let wid = WindowID(raw)
             if elements[wid] != nil { return wid }
         }
@@ -305,7 +330,12 @@ final class WindowTracker {
             }
             return true
         }
-        let remaining = session.windowIDs.intersection(Set(candidates.compactMap(\.id)))
+        let remaining: Set<CGWindowID>
+        if session.requiresOnScreenCheck {
+            remaining = session.windowIDs.filter { isWindowOnScreen($0) }
+        } else {
+            remaining = session.windowIDs.intersection(Set(candidates.compactMap(\.id)))
+        }
         guard !remaining.isEmpty else {
             activeMenuBarPopup = nil
             return false
@@ -336,19 +366,66 @@ final class WindowTracker {
         )
     }
 
+    private func schedulePopupCloseRecheck(for pid: pid_t, source: WindowFocusSource, generation: UInt64, attempt: Int) {
+        popupCloseRecheckWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.popupCloseRecheckWork = nil
+                guard self.focusGeneration == generation,
+                      self.frontmostPID() == pid,
+                      let session = self.activeMenuBarPopup,
+                      session.pid == pid,
+                      session.requiresOnScreenCheck else { return }
+                let stillOnScreen = !session.windowIDs.isEmpty && session.windowIDs.contains(where: { self.isWindowOnScreen($0) })
+                if !stillOnScreen {
+                    self.activeMenuBarPopup = nil
+                    if self.isRecentMenuBarClick() {
+                        self.consumedMenuBarClick = ConsumedMenuBarClick(id: self.menuBarClickID() ?? session.clickID)
+                    }
+                    self.reportFocus(of: pid, allowMenuBarDefer: false)
+                    return
+                }
+                if attempt + 1 < self.popupCloseRecheckMaxAttempts {
+                    self.schedulePopupCloseRecheck(for: pid, source: source, generation: generation, attempt: attempt + 1)
+                } else if source == .focusedWindow, !self.isFreshMenuBarClick() {
+                    self.activeMenuBarPopup = nil
+                    self.reportFocus(of: pid, allowMenuBarDefer: false)
+                }
+            }
+        }
+        popupCloseRecheckWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + popupCloseRecheckInterval, execute: work)
+    }
+
     func dispatchManagedWindowFocus(_ id: WindowID, pid: pid_t, source: WindowFocusSource = .focusedWindow,
                                     allowMenuBarDefer: Bool, onDeferredCheck: @escaping @MainActor () -> Void) {
+        focusGeneration &+= 1
+        let gen = focusGeneration
+        popupCloseRecheckWork?.cancel(); popupCloseRecheckWork = nil
         if allowMenuBarDefer {
             deferredMenuBarFocusWork?.cancel(); deferredMenuBarFocusWork = nil
             pendingDeferredMenuBarClick = nil
         }
         if activeMenuBarPopup?.pid != pid { activeMenuBarPopup = nil }
+        if let session = activeMenuBarPopup,
+           session.pid == pid,
+           session.requiresOnScreenCheck,
+           source == .focusedWindow,
+           !isFreshMenuBarClick() {
+            activeMenuBarPopup = nil
+        }
         let needsMenuBarCheck = activeMenuBarPopup != nil || isFreshMenuBarClick() || !allowMenuBarDefer
         let candidates = needsMenuBarCheck ? onScreenMenuBarPopups(pid) : []
         let endedSession = activeMenuBarPopup?.pid == pid ? activeMenuBarPopup : nil
         if isActiveMenuBarPopupStillVisible(for: pid, in: candidates) {
             transitionMenuBarPopupSessionIfNeeded(for: pid, in: candidates)
             delegate?.trackerFocusLeftManagedWindows(dialogOwnerPID: pid)
+            // AXMainWindow can temporarily replace AXFocusedWindow during the fade.
+            // It can confirm a disappearance, but cannot override a still-visible popup.
+            if let session = activeMenuBarPopup, session.pid == pid, session.requiresOnScreenCheck {
+                schedulePopupCloseRecheck(for: pid, source: source, generation: gen, attempt: 0)
+            }
             return
         }
         if let endedSession, isRecentMenuBarClick() {
@@ -385,8 +462,10 @@ final class WindowTracker {
     }
 
     func reportFocus(of pid: pid_t, allowMenuBarDefer: Bool = true, retryAttempt: Int = 0) {
+        focusGeneration &+= 1
         deferredMenuBarFocusWork?.cancel(); deferredMenuBarFocusWork = nil
         pendingFocusRetryWork?.cancel(); pendingFocusRetryWork = nil
+        popupCloseRecheckWork?.cancel(); popupCloseRecheckWork = nil
         if allowMenuBarDefer { pendingDeferredMenuBarClick = nil }
         if activeMenuBarPopup?.pid != pid { activeMenuBarPopup = nil }
         if apps[pid] == nil, let app = NSRunningApplication(processIdentifier: pid), shouldTrack(app) {
@@ -428,17 +507,41 @@ final class WindowTracker {
             }
             return
         }
-        AXUIElementSetMessagingTimeout(focused, 0.75); let snap = focused.snapshot()
+        AXUIElementSetMessagingTimeout(focused, 0.75); let snap = readWindowSnapshot(focused)
         if let w = register(focused, in: entry, snapshot: snap) {
             delegate?.trackerWindowCreated(w)
             delegate?.trackerWindowFocused(w.id, source: source)
-        } else if let snap, snap.role == kAXWindowRole, !snap.isFullScreen {
+        } else if let snap, snap.role == kAXWindowRole || snap.role == "AXPopover", !snap.isFullScreen {
             if !allowMenuBarDefer || isFreshMenuBarClick() {
                 let candidates = onScreenMenuBarPopups(pid)
                 let deferred = !allowMenuBarDefer ? pendingDeferredMenuBarClick : nil
                 let clickID = deferred?.pid == pid ? deferred?.clickID : menuBarClickID()
-                if let focusedID = WindowIdentity.windowID(of: focused, pid: pid), candidates.contains(where: { $0.id == focusedID }) {
+                let clickPoint = deferred?.pid == pid ? deferred?.clickPoint : recentMenuBarClickPoint()
+                let preClickIDs = deferred?.pid == pid ? (deferred?.preClickIDs ?? []) : preClickMenuBarPopupIDs()
+                let focusedWID = readWindowID(focused, pid)
+                if let focusedID = focusedWID, candidates.contains(where: { $0.id == focusedID }) {
                     activeMenuBarPopup = ActiveMenuBarPopup(pid: pid, windowIDs: [focusedID], clickID: clickID)
+                } else if let focusedID = focusedWID, !preClickIDs.contains(focusedID) {
+                    let qualifies: Bool
+                    if snap.role == "AXPopover" {
+                        if let f = snap.frame {
+                            qualifies = isMenuBarPopupFrame(f) && (clickPoint.map { Self.isHorizontallyAligned(f, with: $0) } ?? true)
+                        } else {
+                            qualifies = true
+                        }
+                    } else {
+                        let subroleAllowed = snap.subrole.map { !Self.nonPopupWindowSubroles.contains($0) } ?? true
+                        if subroleAllowed, let f = snap.frame, isMenuBarPopupFrame(f), let clickPoint {
+                            qualifies = Self.isHorizontallyAligned(f, with: clickPoint)
+                        } else {
+                            qualifies = false
+                        }
+                    }
+                    if qualifies {
+                        activeMenuBarPopup = ActiveMenuBarPopup(pid: pid, windowIDs: [focusedID], clickID: clickID, requiresOnScreenCheck: true)
+                    } else {
+                        _ = beginMenuBarPopupSession(for: pid, from: candidates, allowMenuBarDefer: allowMenuBarDefer)
+                    }
                 } else {
                     _ = beginMenuBarPopupSession(for: pid, from: candidates, allowMenuBarDefer: allowMenuBarDefer)
                 }

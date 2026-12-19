@@ -5,12 +5,14 @@ enum SystemClickTarget: Equatable, Sendable {
     case dockApp(pid: pid_t, bundleID: String?)
     case dockMinimizedWindow(title: String?)
     case menuBarExtra(rawPID: pid_t, bundleID: String?)
+    case standardMenuBarItem
 }
 
 enum SystemClickResolver {
     enum Kind: Sendable { case dock, menuBar }
 
     private static let queue = DispatchQueue(label: "dev.betterstage.system-click", qos: .userInteractive)
+    private static let probeQueue = DispatchQueue(label: "dev.betterstage.menubar-probe", qos: .userInitiated, attributes: .concurrent)
 
     static func resolve(
         at axPoint: CGPoint,
@@ -50,10 +52,50 @@ enum SystemClickResolver {
             return nil
 
         case .menuBar:
-            guard hit.role == kAXMenuBarItemRole, hit.subrole == "AXMenuExtra",
-                  let rawPID = hit.pid, rawPID != ownPID else { return nil }
-            let bundleID = NSRunningApplication(processIdentifier: rawPID)?.bundleIdentifier
-            return .menuBarExtra(rawPID: rawPID, bundleID: bundleID)
+            var candidate: AXUIElement? = hit
+            for _ in 0..<4 {
+                guard let current = candidate else { return nil }
+                guard let role = current.role else { return nil }
+                if role == kAXMenuBarItemRole {
+                    var subroleRef: CFTypeRef?
+                    let err = AXUIElementCopyAttributeValue(current, kAXSubroleAttribute as CFString, &subroleRef)
+                    if err == .success, let subrole = subroleRef as? String, subrole == "AXMenuExtra" {
+                        guard let rawPID = current.pid, rawPID != ownPID else { return nil }
+                        let bundleID = NSRunningApplication(processIdentifier: rawPID)?.bundleIdentifier
+                        return .menuBarExtra(rawPID: rawPID, bundleID: bundleID)
+                    }
+                    if err == .noValue || err == .attributeUnsupported || (err == .success && (subroleRef as? String) != "AXMenuExtra") {
+                        return .standardMenuBarItem
+                    }
+                    return nil
+                }
+                candidate = current.element(kAXParentAttribute)
+            }
+            return nil
+        }
+    }
+
+    static func hasExtrasMenuBarItem(for pid: pid_t) -> Bool {
+        let axApp = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(axApp, 0.15)
+        var extrasRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(axApp, "AXExtrasMenuBar" as CFString, &extrasRef) == .success,
+              let extras = extrasRef, CFGetTypeID(extras) == AXUIElementGetTypeID() else { return false }
+        let extrasEl = extras as! AXUIElement
+        AXUIElementSetMessagingTimeout(extrasEl, 0.15)
+        let children = extrasEl.elements(kAXChildrenAttribute)
+        return !children.isEmpty
+    }
+
+    static func probeExtrasMenuBarItem(
+        for pid: pid_t,
+        completion: @escaping @Sendable @MainActor (Bool) -> Void
+    ) {
+        probeQueue.async {
+            let result = hasExtrasMenuBarItem(for: pid)
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { completion(result) }
+            }
         }
     }
 

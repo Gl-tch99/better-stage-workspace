@@ -81,7 +81,11 @@ extension Coordinator {
             self.updateDimming(animated: false)
         }
         ui.modifiers.onChange = { [weak self] in self?.modifiersChanged($0) }
-        ui.modifiers.onKeyDown = { [weak self] in self?.stage.overviewTimer?.cancel(); self?.stage.fanTimer?.cancel() }
+        ui.modifiers.onKeyDown = { [weak self] in
+            self?.stage.overviewTimer?.cancel()
+            self?.stage.fanTimer?.cancel()
+            if self?.lastMenuBarExtraClick?.hadPreClickPopup == true { self?.lastMenuBarExtraClick = nil }
+        }
         ui.modifiers.start()
         if let demo {
             ui.demoDesktop = DemoDesktop(demo: demo, appearance: ui.appearance); ui.demoDesktop?.onSelect = s.select

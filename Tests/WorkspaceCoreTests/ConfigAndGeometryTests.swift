@@ -182,6 +182,29 @@ struct GeometryTests {
         #expect(rightPark == CGPoint(x: 3599, y: 1199))
     }
 
+    @Test func safeParkingHandlesTallFlankingDisplaysAndSurroundedDisplay() {
+        let main = CGRect(x: 0, y: 0, width: 1600, height: 1000)
+        let left = CGRect(x: -1000, y: -400, width: 1000, height: 1800)
+        let right = CGRect(x: 1600, y: -400, width: 1000, height: 1800)
+        let size = CGSize(width: 800, height: 600)
+        let three = [main, left, right]
+
+        let origin = ParkingGeometry.safeParkedOrigin(windowSize: size, display: main, allDisplays: three)
+        #expect(origin != nil)
+        if let origin {
+            let parked = CGRect(origin: origin, size: size)
+            #expect(ParkingGeometry.looksParked(parked, displays: three))
+            #expect(left.intersection(parked).isNull || left.intersection(parked).isEmpty)
+            #expect(right.intersection(parked).isNull || right.intersection(parked).isEmpty)
+            #expect(ParkingGeometry.parkedOrigin(windowSize: size, display: main, allDisplays: three) == origin)
+        }
+
+        // Surrounded on all four sides -> no safe parked origin exists.
+        let top = CGRect(x: 0, y: -800, width: 1600, height: 800)
+        let bottom = CGRect(x: 0, y: 1000, width: 1600, height: 800)
+        #expect(ParkingGeometry.safeParkedOrigin(windowSize: size, display: main, allDisplays: [main, left, right, top, bottom]) == nil)
+    }
+
     @Test func parkedFramesAreRecognised() {
         let displays = [CGRect(x: 0, y: 0, width: 1600, height: 1000)]
         #expect(ParkingGeometry.looksParked(CGRect(x: 1599, y: 999, width: 800, height: 600), displays: displays))

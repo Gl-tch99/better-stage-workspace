@@ -302,10 +302,17 @@ public struct WorkspaceState: Sendable {
         echoUntil[id] = nil; return Transition(layoutChanged: selectWindow(w, in: ws, on: d), focusWindow: id, focusDisplay: d)
     }
 
+    public func isFocusEcho(_ id: WindowID, now: Date) -> Bool {
+        if let until = echoUntil[id], now < until { return true }
+        guard now < programmaticUntil, let w = windows[id] else { return false }
+        return !isActive(w.workspace)
+    }
+
     public mutating func noteFocus(_ id: WindowID, now: Date) -> Transition {
-        guard let w = windows[id], !w.isSuspended, let ws = workspace(w.workspace), let d = ws.display else { return .none }
-        if let until = echoUntil[id] { if now < until { return .none }; echoUntil[id] = nil }
-        let active = activeWorkspace[d] == ws.id; if !active, now < programmaticUntil { return .none }
+        guard let w = windows[id], !w.isSuspended, let ws = workspace(w.workspace), let d = ws.display,
+              !isFocusEcho(id, now: now) else { return .none }
+        echoUntil[id] = nil
+        let active = activeWorkspace[d] == ws.id
         let revealed = selectWindow(w, in: ws, on: d); guard !active else { return Transition(layoutChanged: revealed, focusDisplay: d) }
         previousWorkspace[d] = activeWorkspace[d]; activeWorkspace[d] = ws.id
         return Transition(layoutChanged: true, focusWindow: id, focusDisplay: d)
