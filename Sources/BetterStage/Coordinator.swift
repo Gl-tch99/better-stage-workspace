@@ -35,12 +35,14 @@ final class Coordinator: WindowTrackerDelegate {
     var shortcutsPaused = false, saveScheduled = false, observedFocus: WindowID?, observedDialogPID: pid_t?
     var resolveDimFrames: ([WindowID]) -> [WindowID: CGRect] = ScreenWindows.onscreenFrames(for:)
     var uiRefreshScheduled = false, focusRefreshScheduled = false, trackingStarted = false, permissionTimer: Timer?
-    var iconCache: [pid_t: CGImage] = [:], appNameCache: [pid_t: String] = [:], cachedHotkeys: [WorkspaceID: String] = [:]
+    var iconCache: [pid_t: CGImage] = [:], appNameCache: [pid_t: String] = [:], cachedHotkeys: [WorkspaceID: String] = [:], cachedZoomHotkey: String?
     var cachedNotices: [PanelState.Notice] = [], cachedSplits: (workspace: WorkspaceID, splits: [BSPSplit])?, onChange: (() -> Void)?
     var stageHiddenPIDs: Set<pid_t> = []
     var stageHideDeferredPIDs: Set<pid_t> = []
     var menuBarUnhideHoldPIDs: Set<pid_t> = []
     var parkFailedWindowIDs: Set<WindowID> = []
+    // A hidden app can retain its zoomed frame until a normal placement succeeds.
+    private(set) var zoomedSizedWindowIDs: Set<WindowID> = []
     var parkFailedPIDs: Set<pid_t> { Set(parkFailedWindowIDs.compactMap { state.windows[$0]?.pid }) }
     private var pendingParkedFocusRelinquishPID: pid_t?
     var stageHideTime: [pid_t: ContinuousClock.Instant] = [:]
@@ -194,6 +196,15 @@ final class Coordinator: WindowTrackerDelegate {
         }
         supervisor.onParkGiveUp = { [weak self] id, pid in
             self?.windowFailedToPark(id, pid: pid)
+        }
+        supervisor.onShownAnswered = { [weak self] id, frame in
+            guard let self, !self.isShutDown, self.zoomedSizedWindowIDs.contains(id),
+                  let ws = self.state.windows[id]?.workspace,
+                  self.state.zoomedWindow(in: ws) != id,
+                  self.state.isVisible(id),
+                  let expected = self.state.placedFrame(of: id),
+                  frame.isAlmostEqual(to: expected) else { return }
+            self.zoomedSizedWindowIDs.remove(id)
         }
     }
 
@@ -522,6 +533,9 @@ final class Coordinator: WindowTrackerDelegate {
         menuBarUnhideHoldChecks.values.forEach { $0.cancel() }; menuBarUnhideHoldChecks.removeAll()
         menuBarUnhideHoldPoint.removeAll()
         stageHideVerifyChecks.values.forEach { $0.cancel() }; stageHideVerifyChecks.removeAll()
+        let zoomedToRestore = zoomedSizedWindowIDs.union(state.workspaces.compactMap(\.zoomedWindow))
+        zoomedSizedWindowIDs.removeAll()
+        state.clearAllZooms()
         let maybeParked = supervisor.possiblyParked
         supervisor.drain()
         let hidden = stageHiddenPIDs
@@ -538,8 +552,9 @@ final class Coordinator: WindowTrackerDelegate {
             if let f = readWindowFrame(id, el) {
                 needsRestore = ParkingGeometry.looksParked(f, displays: dfs)
                     || (maybeParked.contains(id) && !f.isAlmostEqual(to: targetFrame))
+                    || (zoomedToRestore.contains(id) && !f.isAlmostEqual(to: targetFrame))
             } else {
-                needsRestore = maybeParked.contains(id)
+                needsRestore = maybeParked.contains(id) || zoomedToRestore.contains(id)
             }
             guard needsRestore else { return nil }
             return .init(id: id, pid: w.pid, element: el, target: .shown(targetFrame), followup: .none)
@@ -575,14 +590,16 @@ final class Coordinator: WindowTrackerDelegate {
                 fresh.setMinimized(id, w.isMinimized); fresh.setFullscreen(id, w.isFullscreen)
                 if w.isAppHidden { fresh.setAppHidden(pid: w.pid, true) }
             }
-            if let hint { fresh.restoreLayout(of: hint, mode: ws.layout, tree: ws.tree, stack: ws.stack) }
+            if let hint { fresh.restoreLayout(of: hint, mode: ws.layout, tree: ws.tree, stack: ws.stack, zoomedWindow: ws.zoomedWindow) }
         }
         for (d, active) in old.activeWorkspace {
             if let idx = old.workspace(active)?.index, let id = fresh.workspaces.first(where: { $0.index == idx && $0.display == d })?.id { _ = fresh.switchTo(id, now: .distantPast) }
         }
         fresh.restoreFocusHistory(from: old)
         fresh.restoreFocus(window: old.focusedWindow, display: old.focusedDisplay)
-        state = fresh; applyTheme(); rebuildHotkeyCache(); registerHotkeys(); refreshSettings()
+        state = fresh
+        zoomedSizedWindowIDs = zoomedSizedWindowIDs.filter { state.windows[$0] != nil }
+        applyTheme(); rebuildHotkeyCache(); registerHotkeys(); refreshSettings()
         if langChanged { stage.settings.rebuild() }; commit(.init(layoutChanged: true))
     }
 
@@ -621,13 +638,22 @@ final class Coordinator: WindowTrackerDelegate {
         invalidatePendingSystemClicks()
         if !routeToOpenSurface(command, shortcut: shortcut) { commit(state.perform(command, now: Date())) }
     }
+    func toggleZoom(target: WindowID? = nil, allowFallback: Bool = false) {
+        invalidatePendingSystemClicks()
+        commit(state.toggleZoom(target: target, allowFallback: allowFallback, now: Date()))
+    }
     func select(_ workspace: WorkspaceID) {
         invalidatePendingSystemClicks()
         commit(state.switchTo(workspace, now: Date()))
     }
 
     func commit(_ transition: Transition, forceActivate: Bool = false, completion: (() -> Void)? = nil) {
-        cachedSplits = nil; reconcileWindows(focus: transition.focusWindow, forceActivate: forceActivate) { [weak self] in
+        cachedSplits = nil
+        if state.operationDisplay.flatMap({ state.activeWorkspace[$0] }).map({ state.isZoomed($0) }) == true {
+            splitBaseline = nil
+            stage.splitHandle.cancelAndHide()
+        }
+        reconcileWindows(focus: transition.focusWindow, forceActivate: forceActivate) { [weak self] in
             if let self, !self.isShutDown { self.updateDimming(); self.updateTileFocusHighlight(animated: false) }
             completion?()
         }
@@ -724,12 +750,21 @@ final class Coordinator: WindowTrackerDelegate {
             _ = unhideApp(pid)
         }
 
-        var requests: [PlacementSupervisor.Request] = []; requests.reserveCapacity(trackedPlan.count)
+        var unparkRequests: [PlacementSupervisor.Request] = []
+        var otherRequests: [PlacementSupervisor.Request] = []; otherRequests.reserveCapacity(trackedPlan.count)
         var seenHidePIDs: Set<pid_t> = [], pidsToHide: [pid_t] = []
         for e in trackedPlan {
             guard let el = tracker.element(for: e.id) else { continue }
             if e.isVisible {
-                requests.append(.init(id: e.id, pid: e.pid, element: el, target: .shown(e.frame), followup: e.isTiled ? .check : .report))
+                if state.zoomedWindow(in: e.workspace) == e.id {
+                    zoomedSizedWindowIDs.insert(e.id)
+                }
+                let req = PlacementSupervisor.Request(id: e.id, pid: e.pid, element: el, target: .shown(e.frame), followup: e.isTiled ? .check : .report)
+                let wasParked: Bool = supervisor.possiblyParked.contains(e.id) || {
+                    if case .parked = supervisor.target(of: e.id) { return true }
+                    return false
+                }()
+                if wasParked { unparkRequests.append(req) } else { otherRequests.append(req) }
             } else if targetHiddenPIDs.contains(e.pid) {
                 supervisor.invalidate(e.id)
                 if !stageHiddenPIDs.contains(e.pid), seenHidePIDs.insert(e.pid).inserted {
@@ -737,9 +772,10 @@ final class Coordinator: WindowTrackerDelegate {
                 }
             } else {
                 let parkSize = parkingSize(for: e, cache: &parkSizes)
-                requests.append(parkRequest(for: e, element: el, displays: dfs, parkSize: parkSize))
+                otherRequests.append(parkRequest(for: e, element: el, displays: dfs, parkSize: parkSize))
             }
         }
+        let requests = unparkRequests + otherRequests
         pendingStageHidePIDs = Set(pidsToHide)
         let relinquishPID: pid_t? = {
             guard focus == nil,
@@ -966,7 +1002,7 @@ final class Coordinator: WindowTrackerDelegate {
     }
 
     func forget(_ id: WindowID) {
-        parkFailedWindowIDs.remove(id)
+        parkFailedWindowIDs.remove(id); zoomedSizedWindowIDs.remove(id)
         supervisor.forget(id); if observedFocus == id { observedFocus = nil }; userTouched.remove(id)
         if interaction?.window == id { interactionTimer?.invalidate(); interactionTimer = nil; interaction = nil }
         pendingFrames.removeValue(forKey: id)?.cancel(); pendingTitleRefreshes.remove(id)
@@ -1249,7 +1285,12 @@ final class Coordinator: WindowTrackerDelegate {
                     _ = activateAppInWorkspace(pid: pid, explicitWindow: explicit)
                     return
                 }
-                if frontmostPID() == pid { tracker.reportFrontmostFocus() }
+                if frontmostPID() == pid {
+                    if state.windows.values.contains(where: { $0.pid == pid && state.isActive($0.workspace) && !state.isVisible($0.id) }) {
+                        state.clearFocusEcho(for: pid)
+                    }
+                    tracker.reportFrontmostFocus()
+                }
                 let isRecentMB = lastMenuBarClickTime.map { $0.duration(to: .now) < menuBarClickWindow } ?? false
                 deferredUnhideChecks.removeValue(forKey: pid)?.cancel()
                 let work = DispatchWorkItem { [weak self] in

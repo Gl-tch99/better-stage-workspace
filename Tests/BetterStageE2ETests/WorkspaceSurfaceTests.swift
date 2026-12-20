@@ -730,4 +730,168 @@ struct WorkspaceSurfaceTests {
             }
         }
     }
+
+    @Test func taskbarZoomButtonPeersContextMenuAndSettingsSearch() throws {
+        let prevLang = L10n.language
+        defer { L10n.language = prevLang }
+
+        let config = try ConfigLoader.resolve(data: Data(#"{"workspaces":[{"name":"Code","layout":"tiles"},{"name":"Deck","layout":"deck"},{"name":"Free","layout":"free"}]}"#.utf8)).config
+        let frame = CGRect(x: 0, y: 0, width: 1280, height: 800)
+        let display = DisplayInfo(id: 1, name: "Screen", frame: frame, visibleFrame: frame, isMain: true)
+        var state = WorkspaceState(config: config, displays: [display])
+        let codeID = state.workspaces[0].id
+        state.adoptExistingWindow(.init(id: WindowID(1), pid: 101, bundleID: nil, frame: frame), workspaceHint: codeID)
+
+        let model = WorkspaceSurfaceModel()
+        let taskbar = WorkspaceTaskbarView(model: model, appearance: StageAppearance())
+        let controller = WorkspaceSurfaceController(appearance: StageAppearance())
+        defer { controller.close() }
+
+        // Single-window BSP hides zoom button.
+        L10n.language = .en
+        let single = WorkspaceSurfaceModel.Content(workspace: try #require(state.workspace(codeID)), windows: state.windows,
+                                                   focus: WindowID(1), appName: { _ in "Xcode" }, canZoom: state.canToggleZoom(in: codeID, allowFallback: true))
+        taskbar.update(single, force: true)
+        #expect(!taskbar.isZoomButtonVisible)
+
+        // Multi-window BSP shows compact zoom button.
+        state.adoptExistingWindow(.init(id: WindowID(2), pid: 102, bundleID: nil, frame: frame), workspaceHint: codeID)
+        state.adoptExistingWindow(.init(id: WindowID(3), pid: 103, bundleID: nil, frame: frame), workspaceHint: codeID)
+        let multi = WorkspaceSurfaceModel.Content(workspace: try #require(state.workspace(codeID)), windows: state.windows,
+                                                  focus: WindowID(1), appName: { $0 == 101 ? "Xcode" : ($0 == 102 ? "Ghostty" : "Safari") },
+                                                  canZoom: state.canToggleZoom(in: codeID, allowFallback: true))
+        taskbar.update(multi, force: true)
+        #expect(taskbar.isZoomButtonVisible)
+        #expect(taskbar.zoomButtonAccessibilityLabel == "Zoom window")
+        #expect(taskbar.zoomButtonAccessibilityValue == "Off")
+        #expect(taskbar.contextMenu(for: 101)?.items.contains(where: { $0.title == "Zoom Window" }) == true)
+        var toggled = 0
+        model.toggleZoom = { toggled += 1 }
+        taskbar.performZoomToggle()
+        #expect(toggled == 1)
+
+        // Deck & Free hide zoom button.
+        let deckContent = WorkspaceSurfaceModel.Content(workspace: try #require(state.workspace(state.workspaces[1].id)), windows: state.windows,
+                                                        focus: nil, appName: { _ in "App" }, canZoom: state.canToggleZoom(in: state.workspaces[1].id, allowFallback: true))
+        taskbar.update(deckContent, force: true)
+        #expect(!taskbar.isZoomButtonVisible)
+        let freeContent = WorkspaceSurfaceModel.Content(workspace: try #require(state.workspace(state.workspaces[2].id)), windows: state.windows,
+                                                        focus: nil, appName: { _ in "App" }, canZoom: state.canToggleZoom(in: state.workspaces[2].id, allowFallback: true))
+        taskbar.update(freeContent, force: true)
+        #expect(!taskbar.isZoomButtonVisible)
+
+        // Zoomed state shows Restore pill (+2 tucked), softens peers without eye.slash, and breaks fastUpdateFocus.
+        _ = state.focusWindow(WindowID(1))
+        _ = state.toggleZoom(now: Date())
+        let zoomedEN = WorkspaceSurfaceModel.Content(workspace: try #require(state.workspace(codeID)), windows: state.windows,
+                                                     focus: WindowID(1), appName: { $0 == 101 ? "Xcode" : ($0 == 102 ? "Ghostty" : "Safari") },
+                                                     zoomedWindow: state.zoomedWindow(in: codeID),
+                                                     tuckedWindows: Set(state.tuckedTiledWindows(in: codeID)),
+                                                     canZoom: state.canToggleZoom(in: codeID, allowFallback: true))
+        taskbar.update(zoomedEN, force: true)
+        #expect(taskbar.isZoomButtonVisible)
+        #expect(taskbar.zoomButtonAccessibilityLabel == "Restore tiled layout")
+        #expect(taskbar.zoomButtonAccessibilityValue == "Zoomed · 2 tucked")
+        #expect(taskbar.pillIconOpacity(for: 101) == 1.0)
+        #expect((taskbar.pillIconOpacity(for: 102) ?? 1.0) < 0.75)
+        #expect(taskbar.contextMenu(for: 101)?.items.contains(where: { $0.title == "Restore Tiled Layout" }) == true)
+        #expect(taskbar.contextMenu(for: 102)?.items.contains(where: { $0.title == "Zoom Window" }) == true)
+
+        controller.show(multi, visibleFrame: frame, demo: true)
+        #expect(!controller.fastUpdateFocus(workspace: codeID, focusedPID: 101, focusedWindow: WindowID(1),
+                                            expectedMemberCount: 3, expectedZoomedWindow: WindowID(1), expectedCanZoom: true))
+
+        L10n.language = .zh
+        let zoomedZH = WorkspaceSurfaceModel.Content(workspace: try #require(state.workspace(codeID)), windows: state.windows,
+                                                     focus: WindowID(1), appName: { $0 == 101 ? "Xcode" : ($0 == 102 ? "Ghostty" : "Safari") },
+                                                     zoomedWindow: state.zoomedWindow(in: codeID),
+                                                     tuckedWindows: Set(state.tuckedTiledWindows(in: codeID)),
+                                                     canZoom: state.canToggleZoom(in: codeID, allowFallback: true))
+        taskbar.update(zoomedZH, force: true)
+        #expect(taskbar.zoomButtonAccessibilityLabel == "恢复平铺布局")
+        #expect(taskbar.zoomButtonAccessibilityValue == "已放大 · 暂存 2 个窗口")
+
+        // WorkspaceCard summary includes Zoomed / 已放大.
+        let cardZH = WorkspaceCard(id: codeID, index: 1, label: "Code", isNamed: true, color: .default(forIndex: 1),
+                                   layout: .bsp, slots: [], windowCount: 3, isZoomed: true, zoomedPID: 101, tuckedCount: 2)
+        #expect(cardZH.summary(current: true).contains("已放大"))
+        L10n.language = .en
+        #expect(cardZH.summary(current: true).contains("Zoomed"))
+
+        // SettingsModel exposes .toggleZoom under Layout with EN/ZH searchable descriptions.
+        let settingsModel = SettingsModel()
+        settingsModel.load(config, warnings: []) { cmd in
+            cmd == .toggleZoom ? tr("Zoom or restore window", "切换窗口全屏放大") : ""
+        }
+        let layoutSection = try #require(settingsModel.hotkeySections.last)
+        let row = try #require(layoutSection.rows.first(where: { $0.command == .toggleZoom }))
+        #expect(row.action.localizedCaseInsensitiveContains("zoom"))
+        L10n.language = .zh
+        settingsModel.load(config, warnings: []) { cmd in
+            cmd == .toggleZoom ? tr("Zoom or restore window", "切换窗口全屏放大") : ""
+        }
+        let rowZH = try #require(settingsModel.hotkeySections.last?.rows.first(where: { $0.command == .toggleZoom }))
+        #expect(rowZH.action.contains("全屏") && rowZH.action.contains("放大"))
+    }
+
+    @Test func contextMenuZoomTargetsFocusedWindowAfterFastUpdateFocusAndFallsBack() throws {
+        let prevLang = L10n.language
+        defer { L10n.language = prevLang }
+        L10n.language = .en
+
+        let config = try ConfigLoader.resolve(data: Data(#"{"workspaces":[{"name":"Code","layout":"tiles"}]}"#.utf8)).config
+        let frame = CGRect(x: 0, y: 0, width: 1280, height: 800)
+        let display = DisplayInfo(id: 1, name: "Screen", frame: frame, visibleFrame: frame, isMain: true)
+        var state = WorkspaceState(config: config, displays: [display])
+        let wsID = state.workspaces[0].id
+        state.adoptExistingWindow(.init(id: WindowID(101), pid: 501, bundleID: nil, frame: frame), workspaceHint: wsID)
+        state.adoptExistingWindow(.init(id: WindowID(102), pid: 501, bundleID: nil, frame: frame), workspaceHint: wsID)
+
+        let controller = WorkspaceSurfaceController(appearance: StageAppearance())
+        defer { controller.close() }
+        var zoomedTarget: WindowID?
+        controller.model.zoomWindow = { zoomedTarget = $0 }
+        controller.model.title = { "Win \($0.rawValue)" }
+
+        let initial = WorkspaceSurfaceModel.Content(workspace: try #require(state.workspace(wsID)), windows: state.windows,
+                                                    focus: WindowID(101), appName: { _ in "Ghostty" },
+                                                    canZoom: state.canToggleZoom(in: wsID, allowFallback: true))
+        controller.show(initial, visibleFrame: frame, demo: true)
+
+        // Move focus to sibling 102 via fastUpdateFocus (task.windows order stays [101, 102]).
+        let fastOK = controller.fastUpdateFocus(workspace: wsID, focusedPID: 501, focusedWindow: WindowID(102),
+                                                expectedMemberCount: 2, expectedZoomedWindow: nil, expectedCanZoom: true)
+        #expect(fastOK)
+
+        let menu = try #require(controller.taskbarView.contextMenu(for: 501))
+        let checked = try #require(menu.items.first(where: { $0.state == .on }))
+        #expect(checked.title == "Win 102")
+        let zoomIndex = try #require(menu.items.firstIndex(where: { $0.title == "Zoom Window" }))
+        menu.performActionForItem(at: zoomIndex)
+        #expect(zoomedTarget == WindowID(102))
+
+        // Fallback when focusedWindow belongs to another app (still zooms eligible tiled window 101).
+        zoomedTarget = nil
+        state.adoptExistingWindow(.init(id: WindowID(201), pid: 502, bundleID: nil, frame: frame), workspaceHint: wsID)
+        let otherFocused = WorkspaceSurfaceModel.Content(workspace: try #require(state.workspace(wsID)), windows: state.windows,
+                                                         focus: WindowID(201), appName: { $0 == 501 ? "Ghostty" : "Safari" },
+                                                         canZoom: state.canToggleZoom(in: wsID, allowFallback: true))
+        controller.show(otherFocused, visibleFrame: frame, demo: true)
+        let fallbackMenu = try #require(controller.taskbarView.contextMenu(for: 501))
+        let fallbackZoomIdx = try #require(fallbackMenu.items.firstIndex(where: { $0.title == "Zoom Window" }))
+        fallbackMenu.performActionForItem(at: fallbackZoomIdx)
+        #expect(zoomedTarget == WindowID(101))
+
+        // Fallback when focusedWindow is floating on the same PID (picks eligible tiled window, never the floating one).
+        zoomedTarget = nil
+        state.adoptExistingWindow(.init(id: WindowID(103), pid: 501, bundleID: nil, frame: CGRect(x: 50, y: 50, width: 300, height: 200), isResizable: false), workspaceHint: wsID)
+        let floatFocused = WorkspaceSurfaceModel.Content(workspace: try #require(state.workspace(wsID)), windows: state.windows,
+                                                         focus: WindowID(103), appName: { $0 == 501 ? "Ghostty" : "Safari" },
+                                                         canZoom: state.canToggleZoom(in: wsID, allowFallback: true))
+        controller.show(floatFocused, visibleFrame: frame, demo: true)
+        let floatMenu = try #require(controller.taskbarView.contextMenu(for: 501))
+        let floatZoomIdx = try #require(floatMenu.items.firstIndex(where: { $0.title == "Zoom Window" }))
+        floatMenu.performActionForItem(at: floatZoomIdx)
+        #expect(zoomedTarget == WindowID(101))
+    }
 }

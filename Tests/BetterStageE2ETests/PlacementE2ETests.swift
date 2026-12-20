@@ -181,6 +181,65 @@ struct PlacementE2ETests {
         try await host.send("status off", reply: "status_off")
         try await until(3) { !SystemClickResolver.hasExtrasMenuBarItem(for: host.pid) }
     }
+
+    @Test func zoomAndRestoreConvergesCleanlyWithSnapGridWindow() async throws {
+        let visible = ScreenSpace.toAX(try #require(NSScreen.screens.first).visibleFrame)
+        let screen = ScreenSpace.toAX(try #require(NSScreen.screens.first).frame)
+        let area = StageGeometry.availableFrame(visibleFrame: visible, settings: .init())
+        let halfW = (area.width - 8) / 2
+        let c1 = CGRect(x: area.minX, y: area.minY, width: halfW, height: area.height)
+        let c2 = CGRect(x: area.minX + halfW + 8, y: area.minY, width: halfW, height: area.height)
+
+        let w1 = try await host.open("zoomsnap", start, "snap=24")
+        let w2 = try await host.open("zoompeer", start)
+        try await place(w1, .shown(c1))
+        try await place(w2, .shown(c2))
+
+        // Pick a safe bottom corner that avoids a side Dock and does not overlap other displays.
+        let allDisplays = supervisor.displays()
+        let otherDisplays = allDisplays.filter { $0 != screen }
+        let bottomRight = CGPoint(x: screen.maxX - 1, y: screen.maxY - 1)
+        let bottomLeft = CGPoint(x: screen.minX - c2.width + 1, y: screen.maxY - 1)
+        let hasRightDock = screen.maxX - visible.maxX > 1
+        let candidates: [CGPoint] = hasRightDock ? [bottomLeft, bottomRight] : [bottomRight, bottomLeft]
+        let parked = candidates.first { origin in
+            let rect = CGRect(origin: origin, size: c2.size)
+            let overlapsOther = otherDisplays.contains { d in let i = d.intersection(rect); return !i.isNull && i.width > 0 && i.height > 0 }
+            return !overlapsOther && ParkingGeometry.looksParked(rect, displays: allDisplays)
+        } ?? ParkingGeometry.parkedOrigin(windowSize: c2.size, display: screen, allDisplays: allDisplays)
+
+        let expectedZoomH = max(24, (area.height / 24).rounded(.down) * 24)
+        let expectedZoomW1 = CGRect(x: area.minX, y: area.minY, width: area.width, height: expectedZoomH)
+        let expectedRestoreH = max(24, (c1.height / 24).rounded(.down) * 24)
+        let expectedRestoreW1 = CGRect(x: c1.minX, y: c1.minY, width: c1.width, height: expectedRestoreH)
+
+        supervisor.apply([
+            request(w1, .shown(area)),
+            request(w2, .parked(parked)),
+        ], focus: nil)
+        try await until {
+            (!supervisor.isPlacing(w1.id) && !supervisor.isChecking(w1.id)
+             && !supervisor.isPlacing(w2.id) && !supervisor.isChecking(w2.id))
+            || !events.refusals.isEmpty
+        }
+        #expect(events.refusals.isEmpty)
+        #expect(w2.frame.map { ParkingGeometry.looksParked($0, displays: allDisplays) } == true)
+        #expect(w1.frame.map { PlacementCheck.matches($0, expectedZoomW1) } == true)
+
+        // Unpark peer before shrinking zoomed window back to its BSP cell.
+        supervisor.apply([
+            request(w2, .shown(c2)),
+            request(w1, .shown(c1)),
+        ], focus: nil)
+        try await until {
+            (!supervisor.isPlacing(w1.id) && !supervisor.isChecking(w1.id)
+             && !supervisor.isPlacing(w2.id) && !supervisor.isChecking(w2.id))
+            || !events.refusals.isEmpty
+        }
+        #expect(events.refusals.isEmpty)
+        #expect(w2.frame.map { PlacementCheck.matches($0, c2) } == true)
+        #expect(w1.frame.map { PlacementCheck.matches($0, expectedRestoreW1) } == true)
+    }
 }
 
 // MARK: Support

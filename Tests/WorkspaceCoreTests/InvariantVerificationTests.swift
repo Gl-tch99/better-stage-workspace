@@ -78,7 +78,7 @@ struct InvariantVerificationTests {
             now = now.addingTimeInterval(0.05)
             let existingIDs = Array(state.windows.keys).sorted()
             let wsIDs = state.workspaces.map(\.id)
-            let op = rng.int(in: 0...19)
+            let op = rng.int(in: 0...21)
             var desc = "step \(step) op=\(op)"
 
             switch op {
@@ -205,10 +205,17 @@ struct InvariantVerificationTests {
             case 16: // restoreLayout / restoreFocus
                 if let w = state.workspaces.randomElement(using: &rng) {
                     if rng.bool() {
-                        state.restoreLayout(of: w.id, mode: w.layout, tree: w.tree, stack: w.stack)
+                        state.restoreLayout(of: w.id, mode: w.layout, tree: w.tree, stack: w.stack, zoomedWindow: rng.bool() ? w.zoomedWindow : nil)
                     } else {
                         state.restoreFocus(window: existingIDs.randomElement(using: &rng), display: state.displays.first?.id)
                     }
+                }
+
+            case 17...18: // toggleZoom (command & targeted/fallback)
+                switch rng.int(in: 0...2) {
+                case 0: _ = state.perform(.toggleZoom, now: now)
+                case 1: _ = state.toggleZoom(target: existingIDs.randomElement(using: &rng), allowFallback: rng.bool(), now: now)
+                default: _ = state.toggleZoom(target: nil, allowFallback: true, now: now)
                 }
 
             default: // updateDisplays (occasionally empty -> restored to A/B)
@@ -264,13 +271,32 @@ struct InvariantVerificationTests {
                     #expect(Set(ws.tree.windows) == expectedTiled, "Step \(step): BSPTree leaves != tiled windows")
                 }
 
-                // Frame sanity & non-overlap in BSP.
+                // Zoom Validity Invariant & surface cleanliness.
+                if let z = ws.zoomedWindow {
+                    #expect(ws.layout == .bsp, "Step \(step): zoomed window outside .bsp")
+                    #expect(ws.tree.windows.count >= 2, "Step \(step): zoomed with <2 tiled windows")
+                    #expect(ws.tree.contains(z), "Step \(step): zoomed window missing from tree")
+                    let zw = try #require(state.windows[z])
+                    #expect(zw.workspace == ws.id && !zw.isSuspended && !zw.isFloating, "Step \(step): invalid zoomed window state")
+                    #expect(state.splits(in: ws.id).isEmpty, "Step \(step): splits exposed while zoomed")
+                    if let area = state.area(of: ws.id) {
+                        #expect(state.placedFrame(of: z) == area, "Step \(step): zoomed frame != availableFrame")
+                    }
+                    if state.isActive(ws.id) {
+                        for tid in ws.tree.windows {
+                            #expect(state.isVisible(tid) == (tid == z), "Step \(step): visibility exclusivity broken while zoomed")
+                        }
+                        #expect(state.focusedTiledWindow(in: ws.id, focus: state.focusedWindow) == nil, "Step \(step): focusedTiledWindow must be nil while zoomed")
+                    }
+                }
+
+                // Frame sanity & non-overlap in BSP (unzoomed).
                 let placed = state.placedFrames(in: ws.id)
                 for (_, rect) in placed {
                     #expect(rect.origin.x.isFinite && rect.origin.y.isFinite && rect.width.isFinite && rect.height.isFinite)
                     #expect(rect.width >= 0 && rect.height >= 0)
                 }
-                if ws.layout == .bsp {
+                if ws.layout == .bsp && ws.zoomedWindow == nil {
                     let tiledWithoutMin = ws.tree.windows.compactMap { id -> CGRect? in
                         guard state.windows[id]?.minimumSize == .zero else { return nil }
                         return placed[id]
@@ -308,6 +334,11 @@ struct InvariantVerificationTests {
                 for did in toDim {
                     let dw = try #require(state.windows[did])
                     #expect(dw.pid != fpid && !dw.isSuspended && state.isVisible(did))
+                }
+            }
+            for ws in state.workspaces where ws.zoomedWindow != nil {
+                for peer in state.tuckedTiledWindows(in: ws.id) {
+                    #expect(!toDim.contains(peer), "Step \(step): tucked peer \(peer) must never be dimmed")
                 }
             }
         }
@@ -580,5 +611,64 @@ struct InvariantVerificationTests {
         // Witness 3: setAppHidden and setFullscreen intentionally preserve focusedWindow (guarded downstream by !isSuspended)
         // whereas setMinimized clears focusedWindow (verified across 20,000-step model checker).
         #expect(WorkspaceState.echoWindow > 0)
+    }
+
+    @Test func bspLosslessZoomRoundTripProperty() throws {
+        var rng = ProofRNG(seed: 0x2004_1055_2EED)
+        let cfg = try ConfigLoader.resolve(data: Data(#"{"workspaces":[{"name":"Code","layout":"tiles"},{"name":"Other","layout":"tiles"}]}"#.utf8)).config
+        let disp = DisplayInfo(id: 1, name: "M", frame: CGRect(x: 0, y: 0, width: 1600, height: 1000),
+                               visibleFrame: CGRect(x: 0, y: 30, width: 1600, height: 970), isMain: true)
+
+        for trial in 0..<200 {
+            var state = WorkspaceState(config: cfg, displays: [disp])
+            let ws1 = state.workspaces[0].id, ws2 = state.workspaces[1].id
+            let count = rng.int(in: 2...6)
+            for i in 0..<count {
+                let wid = WindowID(UInt32(i + 1))
+                _ = state.assignNewWindow(.init(id: wid, pid: pid_t(100 + i), bundleID: nil,
+                                                frame: CGRect(x: 50, y: 50, width: 600, height: 400)), now: .distantPast)
+            }
+            // Randomize split ratios for a non-balanced BSP tree.
+            for sp in state.splits(in: ws1) {
+                _ = state.setSplitRatio(in: ws1, at: sp.path, to: rng.double(in: 0.2...0.8))
+            }
+            let target = WindowID(UInt32(rng.int(in: 1...count)))
+            _ = state.focusWindow(target)
+            let treeBefore = try #require(state.workspace(ws1)?.tree)
+            let framesBefore = state.placedFrames(in: ws1)
+            let area = try #require(state.area(of: ws1))
+
+            // Zoom -> refusal -> blocked BSP mutations -> workspace switch & back -> unzoom.
+            let tZoom = state.toggleZoom(now: Date(timeIntervalSinceReferenceDate: 100))
+            #expect(tZoom.layoutChanged, "Trial \(trial)")
+            #expect(state.placedFrame(of: target) == area)
+            let refused = state.windowRefusedCell(target, actualSize: CGSize(width: 1400, height: 900))
+            #expect(!refused)
+            #expect(state.perform(.swap(.left), now: .distantPast) == .none)
+            #expect(state.perform(.swap(.right), now: .distantPast) == .none)
+            #expect(state.perform(.resize(.grow), now: .distantPast) == .none)
+            #expect(state.perform(.resize(.shrink), now: .distantPast) == .none)
+            #expect(state.perform(.rotate, now: .distantPast) == .none)
+            #expect(state.perform(.balance, now: .distantPast) == .none)
+            let resized = state.resizeTiledWindow(target, to: CGRect(x: 10, y: 10, width: 400, height: 300))
+            #expect(!resized)
+            let splitPath: [Bool] = []
+            let splitChanged = state.setSplitRatio(in: ws1, at: splitPath, to: 0.2, from: treeBefore)
+            #expect(!splitChanged)
+            #expect(state.dropTarget(for: target, at: CGPoint(x: area.midX, y: area.midY)) == nil)
+            #expect(state.splits(in: ws1).isEmpty)
+
+            _ = state.switchTo(ws2, now: .distantPast)
+            #expect(state.isZoomed(ws1))
+            _ = state.switchTo(ws1, now: .distantPast)
+            #expect(state.isZoomed(ws1))
+            #expect(state.zoomedWindow(in: ws1) == target)
+
+            let tUnzoom = state.toggleZoom(now: Date(timeIntervalSinceReferenceDate: 101))
+            #expect(tUnzoom.layoutChanged)
+            #expect(!state.isZoomed(ws1))
+            #expect(state.workspace(ws1)?.tree == treeBefore, "Trial \(trial): BSPTree mutated during zoom round-trip")
+            #expect(state.placedFrames(in: ws1) == framesBefore, "Trial \(trial): placed frames shifted after unzoom")
+        }
     }
 }

@@ -17,7 +17,7 @@ final class PlacementSupervisor {
         }
     }
 
-    var onRefusal: ((WindowID, CGSize) -> Void)?, onPlaced: (([WindowID]) -> Void)?, onSettled: (() -> Void)?, onParkGiveUp: ((WindowID, pid_t) -> Void)?, displays: () -> [CGRect] = { [] }
+    var onRefusal: ((WindowID, CGSize) -> Void)?, onPlaced: (([WindowID]) -> Void)?, onSettled: (() -> Void)?, onParkGiveUp: ((WindowID, pid_t) -> Void)?, onShownAnswered: ((WindowID, CGRect) -> Void)?, onSubmitOrder: (([WindowID]) -> Void)?, displays: () -> [CGRect] = { [] }
     private struct Episode { let request: Request; var check: PlacementCheck; let token: Int; var answered = false }
     private let placer: WindowPlacer
     private var targets: [WindowID: Target] = [:], leftAt: [WindowID: CGRect] = [:], stale: Set<WindowID> = []
@@ -50,6 +50,7 @@ final class PlacementSupervisor {
         placer.readFrames(w, completion: completion)
     }
     func isPlacing(_ id: WindowID) -> Bool { runningSubmissions[id]?.isEmpty == false }
+    func isChecking(_ id: WindowID) -> Bool { episodes[id] != nil }
 
     func apply(_ requests: [Request], focus: WindowPlacer.Focus?, completion: (() -> Void)? = nil) {
         let changed = requests.filter { targets[$0.id] != $0.target || stale.contains($0.id) }
@@ -120,6 +121,7 @@ final class PlacementSupervisor {
             if case .parked = r.target { possiblyParked.insert(r.id) }
         }
         let tokens = requests.compactMap { r in episodes[r.id].map { (r.id, $0.token) } }
+        onSubmitOrder?(requests.map(\.id))
         placer.apply(requests.map(\.operation), focus: focus) { [weak self] answered in
             guard let self else { return }
             for r in requests {
@@ -130,8 +132,9 @@ final class PlacementSupervisor {
             }
             guard self.drainGeneration == dgen else { completion?(); return }
             for r in requests {
-                if case .shown = r.target, answered.contains(r.id), self.targets[r.id] == r.target {
+                if case .shown(let frame) = r.target, answered.contains(r.id), self.targets[r.id] == r.target {
                     self.possiblyParked.remove(r.id)
+                    self.onShownAnswered?(r.id, frame)
                 }
             }
             var queued = false

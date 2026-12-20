@@ -244,6 +244,7 @@ public enum ConfigLoader {
         case "balance": return .success(.balance); case "rotate": return .success(.rotate); case "toggle-layout": return .success(.toggleLayout)
         case "layout": guard let arg, let m = LayoutMode(configName: arg) else { return .failure(fail("\"layout\" needs tiles, deck or free", "“layout”需要 tiles、deck 或 free")) }; return .success(.setLayout(m))
         case "toggle-float": return .success(.toggleFloat)
+        case "toggle-zoom": return .success(.toggleZoom)
         default: return .failure(fail("Unknown command \"\(text)\"", "未知命令“\(text)”"))
         }
     }
@@ -258,7 +259,7 @@ public enum ConfigLoader {
         case .nextDeckApp: return "deck-app-next"; case .previousDeckApp: return "deck-app-prev"
         case .focus(let d): return "focus \(d.rawValue)"; case .swap(let d): return "swap \(d.rawValue)"; case .resize(let s): return "resize \(s.rawValue)"
         case .balance: return "balance"; case .rotate: return "rotate"; case .toggleLayout: return "toggle-layout"
-        case .setLayout(let m): return "layout \(m.configName)"; case .toggleFloat: return "toggle-float"
+        case .setLayout(let m): return "layout \(m.configName)"; case .toggleFloat: return "toggle-float"; case .toggleZoom: return "toggle-zoom"
         }
     }
 

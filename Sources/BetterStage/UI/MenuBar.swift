@@ -10,7 +10,7 @@ final class MarksView: NSView {
     private var layers: [CALayer] = []
     private(set) var marks: [Mark] = []
     private let iconView = NSImageView()
-    private var title = "", titleWidth: CGFloat = 0, titleFrame: CGRect = .zero, layoutMode: LayoutMode?
+    private var title = "", titleWidth: CGFloat = 0, titleFrame: CGRect = .zero, layoutMode: LayoutMode?, isZoomed = false
     var onHover: (Bool) -> Void = { _ in }
 
     var fittingWidth: CGFloat { Self.inset * 2 + leadingWidth + marks.reduce(0) { $0 + ($1.isActive ? Self.pill : Self.dot) } + CGFloat(max(marks.count - 1, 0)) * Self.spacing }
@@ -41,10 +41,15 @@ final class MarksView: NSView {
                                  attributes: [.font: Self.titleFont, .foregroundColor: NSColor.labelColor, .paragraphStyle: style])
     }
 
-    func update(_ marks: [Mark], title: String, layout: LayoutMode?) {
-        if title != self.title || layout != layoutMode {
+    func update(_ marks: [Mark], title: String, layout: LayoutMode?, isZoomed: Bool = false) {
+        if title != self.title || layout != layoutMode || isZoomed != self.isZoomed {
             if title != self.title { self.title = title; titleWidth = title.isEmpty ? 0 : min(ceil((title as NSString).size(withAttributes: [.font: Self.titleFont]).width) + 6, Self.maxTitleWidth); needsDisplay = true }
-            if layout != layoutMode { layoutMode = layout; iconView.image = layout.flatMap { NSImage(systemSymbolName: $0.symbolName, accessibilityDescription: $0.title) }?.withSymbolConfiguration(.init(pointSize: 12.5, weight: .medium)) }
+            if layout != layoutMode || isZoomed != self.isZoomed {
+                layoutMode = layout; self.isZoomed = isZoomed
+                let symbol = isZoomed ? "arrow.up.left.and.arrow.down.right" : layout?.symbolName
+                let desc = isZoomed ? tr("Zoomed", "已放大") : layout?.title
+                iconView.image = symbol.flatMap { NSImage(systemSymbolName: $0, accessibilityDescription: desc) }?.withSymbolConfiguration(.init(pointSize: 12.5, weight: .medium))
+            }
             layoutLeading(); apply(animated: false)
         }
         guard marks != self.marks else { return }
@@ -80,12 +85,16 @@ final class PanelState {
     var fanOnHold = false
     var warningCount = 0
     var canFan = false
+    var canZoom = false
+    var isZoomed = false
+    var tuckedCount = 0
+    var zoomHotkey: String? = nil
 }
 
 struct MenuBarActions {
     var select: (WorkspaceID) -> Void = { _ in }, setLayout: (LayoutMode) -> Void = { _ in }, setDim: (Bool) -> Void = { _ in }
     var setShelfPinned: (Bool) -> Void = { _ in }, moveFocusedWindow: (WorkspaceID) -> Void = { _ in }, openOverview: () -> Void = {}
-    var fanDeck: () -> Void = {}, notice: (String) -> Void = { _ in }, openSettings: () -> Void = {}, toggleLaunchAtLogin: () -> Void = {}, warnings: () -> [String] = { [] }, quit: () -> Void = {}
+    var fanDeck: () -> Void = {}, toggleZoom: () -> Void = {}, notice: (String) -> Void = { _ in }, openSettings: () -> Void = {}, toggleLaunchAtLogin: () -> Void = {}, warnings: () -> [String] = { [] }, quit: () -> Void = {}
 }
 
 struct PanelView: View {
@@ -229,6 +238,30 @@ struct PanelView: View {
                                 .overlay(RoundedRectangle(cornerRadius: 8.5, style: .continuous).strokeBorder(.primary.opacity(isDark ? 0.10 : 0.08), lineWidth: 0.5))
                             }.buttonStyle(PressableStyle(scale: 0.98))
                         }
+                        if panel.canZoom || panel.isZoomed {
+                            Button {
+                                dismiss()
+                                actions.toggleZoom()
+                            } label: {
+                                HStack(spacing: 7) {
+                                    Image(systemName: panel.isZoomed ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                                        .font(.system(size: 11.5, weight: .semibold)).foregroundStyle(current.color.color)
+                                    Text(panel.isZoomed
+                                        ? tr("Restore Tiled Layout (\(panel.tuckedCount) tucked)", "恢复平铺布局（已暂存 \(panel.tuckedCount) 个窗口）")
+                                        : tr("Zoom Current Window", "全屏放大当前窗口"))
+                                        .font(.system(size: 12, weight: panel.isZoomed ? .semibold : .medium))
+                                    Spacer()
+                                    if let hk = panel.zoomHotkey, !hk.isEmpty { KeyCap(text: hk, size: 9.5) }
+                                    Image(systemName: "chevron.right").font(.system(size: 9.5, weight: .semibold)).foregroundStyle(.tertiary)
+                                }
+                                .padding(.horizontal, 10).padding(.vertical, 6.5)
+                                .background(panel.isZoomed ? current.color.color.opacity(isDark ? 0.22 : 0.15) : .primary.opacity(isDark ? 0.08 : 0.055),
+                                            in: RoundedRectangle(cornerRadius: 8.5, style: .continuous))
+                                .overlay(RoundedRectangle(cornerRadius: 8.5, style: .continuous)
+                                    .strokeBorder(panel.isZoomed ? current.color.color.opacity(isDark ? 0.55 : 0.45) : .primary.opacity(isDark ? 0.10 : 0.08),
+                                                  lineWidth: panel.isZoomed ? 1 : 0.5))
+                            }.buttonStyle(PressableStyle(scale: 0.98))
+                        }
                     }
                     Divider().opacity(0.6)
                 }
@@ -348,9 +381,9 @@ private struct PanelCard: View {
             VStack(spacing: 5) {
                 WorkspaceIcons(card: card, model: model, width: 102, height: 46)
                     .overlay(alignment: .topTrailing) {
-                        Image(systemName: card.layout.symbolName)
+                        Image(systemName: card.isZoomed ? "arrow.up.left.and.arrow.down.right" : card.layout.symbolName)
                             .font(.system(size: 8.5, weight: .semibold))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(card.isZoomed ? AnyShapeStyle(card.color.color) : AnyShapeStyle(.secondary))
                             .padding(3)
                     }
 
@@ -420,8 +453,8 @@ final class MenuBarController: NSObject {
         }).stageSurface(.popoverPanel(cornerRadius: 16)).padding(Self.shadowMargin)
     }
 
-    func update(_ marks: [MarksView.Mark], label: String, layout: LayoutMode?) {
-        self.marks.update(marks, title: label, layout: layout); let length = self.marks.fittingWidth; if item.length != length { item.length = length }
+    func update(_ marks: [MarksView.Mark], label: String, layout: LayoutMode?, isZoomed: Bool = false) {
+        self.marks.update(marks, title: label, layout: layout, isZoomed: isZoomed); let length = self.marks.fittingWidth; if item.length != length { item.length = length }
         let acc = tr("Better Stage: \(label)", "Better Stage：\(label)"); if item.button?.accessibilityLabel() != acc { item.button?.setAccessibilityLabel(acc) }
         if panelShown { repositionPanel() }
     }

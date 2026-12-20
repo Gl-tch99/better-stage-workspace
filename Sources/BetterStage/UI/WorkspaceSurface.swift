@@ -5,6 +5,12 @@ import WorkspaceCore
 
 struct WorkspaceTask: Identifiable, Equatable {
     let id: pid_t, name: String, windows: [ManagedWindow]
+    let isZoomedApp: Bool
+    let isZoomTucked: Bool
+    init(id: pid_t, name: String, windows: [ManagedWindow], isZoomedApp: Bool = false, isZoomTucked: Bool = false) {
+        self.id = id; self.name = name; self.windows = windows
+        self.isZoomedApp = isZoomedApp; self.isZoomTucked = isZoomTucked
+    }
     var preferredWindow: WindowID? { (windows.first { !$0.isSuspended } ?? windows.first { !$0.isFullscreen })?.id }
     var eligibleWindows: [ManagedWindow] { windows.filter { !$0.isFullscreen } }
     var isAllSuspended: Bool { windows.allSatisfy(\.isSuspended) }
@@ -28,10 +34,20 @@ final class WorkspaceSurfaceModel {
     struct Content: Equatable {
         let workspace: WorkspaceID, name: String, color: StageColor, layout: LayoutMode
         let tasks: [WorkspaceTask], focusedPID: pid_t?, focusedWindow: WindowID?, workspaces: [WorkspaceSummary]
-        init(workspace ws: Workspace, windows: [WindowID: ManagedWindow], focus: WindowID?, appName: (pid_t) -> String, workspaces: [WorkspaceSummary] = []) {
+        let zoomedWindow: WindowID?, tuckedWindows: Set<WindowID>, canZoom: Bool, zoomHotkey: String?
+        var isZoomed: Bool { zoomedWindow != nil }
+        init(workspace ws: Workspace, windows: [WindowID: ManagedWindow], focus: WindowID?, appName: (pid_t) -> String,
+             workspaces: [WorkspaceSummary] = [], zoomedWindow: WindowID? = nil, tuckedWindows: Set<WindowID> = [],
+             canZoom: Bool = false, zoomHotkey: String? = nil) {
             workspace = ws.id; name = ws.name ?? tr("Workspace \(ws.index)", "工作区 \(ws.index)"); color = ws.color; layout = ws.layout
+            self.zoomedWindow = zoomedWindow; self.tuckedWindows = tuckedWindows; self.canZoom = canZoom; self.zoomHotkey = zoomHotkey
             let members = ws.windowOrder.compactMap { windows[$0] }
-            let grouped = Dictionary(grouping: members, by: \.pid).map { WorkspaceTask(id: $0, name: appName($0), windows: $1) }
+            let grouped = Dictionary(grouping: members, by: \.pid).map { pid, wins in
+                let zoomedApp = zoomedWindow.map { z in wins.contains { $0.id == z } } ?? false
+                let liveWins = wins.filter { !$0.isSuspended }
+                let tucked = zoomedWindow != nil && !zoomedApp && !liveWins.isEmpty && liveWins.allSatisfy { tuckedWindows.contains($0.id) }
+                return WorkspaceTask(id: pid, name: appName(pid), windows: wins, isZoomedApp: zoomedApp, isZoomTucked: tucked)
+            }
             tasks = grouped.count <= 1 ? grouped : grouped.sorted {
                 let order = $0.name.localizedStandardCompare($1.name); return order == .orderedSame ? $0.id < $1.id : order == .orderedAscending
             }
@@ -41,6 +57,7 @@ final class WorkspaceSurfaceModel {
         init(copying base: Content, focusedPID: pid_t?, focusedWindow: WindowID?) {
             workspace = base.workspace; name = base.name; color = base.color; layout = base.layout
             tasks = base.tasks; self.focusedPID = focusedPID; self.focusedWindow = focusedWindow; workspaces = base.workspaces
+            zoomedWindow = base.zoomedWindow; tuckedWindows = base.tuckedWindows; canZoom = base.canZoom; zoomHotkey = base.zoomHotkey
         }
     }
     var content: Content?
@@ -52,6 +69,8 @@ final class WorkspaceSurfaceModel {
     @ObservationIgnored var switchWorkspace: (WorkspaceID) -> Void = { _ in }
     @ObservationIgnored var moveWindow: (WindowID, WorkspaceID) -> Void = { _, _ in }
     @ObservationIgnored var openOverview: () -> Void = {}
+    @ObservationIgnored var toggleZoom: () -> Void = {}
+    @ObservationIgnored var zoomWindow: (WindowID) -> Void = { _ in }
 }
 
 private extension NSColor {
@@ -127,6 +146,7 @@ private final class TaskPillView: HoverPillControl {
     var onSelect: (WorkspaceTask) -> Void = { _ in }, onHoverStart: (WorkspaceTask) -> Void = { _ in }, onMakeContextMenu: (WorkspaceTask) -> NSMenu = { _ in NSMenu() }
     var onShowMenu: (NSView, NSMenu) -> Void = { $1.popUp(positioning: nil, at: NSPoint(x: 0, y: $0.bounds.height + 6), in: $0) }
     var titleColor: NSColor? { titleField.textColor }
+    var iconOpacity: Float { iconLayer.opacity }
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -158,7 +178,9 @@ private final class TaskPillView: HoverPillControl {
     func update(task: WorkspaceTask, selected: Bool, icon: CGImage?, accent: StageColor, isDark: Bool, increaseContrast: Bool) -> CGFloat {
         let nameChg = self.task?.name != task.name, countChg = self.task?.windows.count != task.windows.count
         let stateChg = isSelected != selected || self.task?.isAllSuspended != task.isAllSuspended || self.task?.isAppHidden != task.isAppHidden
-            || self.task?.isMinimizedOnly != task.isMinimizedOnly || self.task?.isFullscreenOnly != task.isFullscreenOnly || self.isDark != isDark || self.increaseContrast != increaseContrast || self.accentColor != accent
+            || self.task?.isMinimizedOnly != task.isMinimizedOnly || self.task?.isFullscreenOnly != task.isFullscreenOnly
+            || self.task?.isZoomTucked != task.isZoomTucked || self.task?.isZoomedApp != task.isZoomedApp
+            || self.isDark != isDark || self.increaseContrast != increaseContrast || self.accentColor != accent
         self.task = task; isSelected = selected; self.isDark = isDark; self.increaseContrast = increaseContrast; self.accentColor = accent
         if cachedPID != task.id || cachedIcon !== icon { cachedPID = task.id; cachedIcon = icon; iconLayer.contents = icon; iconLayer.isHidden = icon == nil; fallbackIcon.isHidden = icon != nil }
         if nameChg { titleField.stringValue = task.name }
@@ -171,9 +193,10 @@ private final class TaskPillView: HoverPillControl {
     }
 
     private func applyVisualState(task: WorkspaceTask, selected: Bool, accent: StageColor, isDark: Bool, hc: Bool) {
-        let a: CGFloat = task.isFullscreenOnly ? 0.48 : task.isAllSuspended ? 0.62 : selected ? 1.0 : (hc ? 0.96 : 0.88)
+        let tucked = task.isZoomTucked && !task.isAllSuspended && !task.isFullscreenOnly
+        let a: CGFloat = task.isFullscreenOnly ? 0.48 : task.isAllSuspended ? 0.62 : tucked ? (hc ? 0.72 : 0.55) : selected ? 1.0 : (hc ? 0.96 : 0.88)
         let fg = NSColor.mono(isDark, a, a); titleField.textColor = fg; fallbackIcon.contentTintColor = fg
-        iconLayer.opacity = Float(task.isFullscreenOnly ? 0.55 : task.isAllSuspended ? 0.68 : 1.0)
+        iconLayer.opacity = Float(task.isFullscreenOnly ? 0.55 : task.isAllSuspended ? 0.68 : tucked ? (hc ? 0.72 : 0.55) : 1.0)
         badgeField.textColor = NSColor.mono(isDark, selected ? 0.96 : 0.78, selected ? 0.92 : 0.74)
         badgeBg.backgroundColor = (selected && task.windows.count > 1)
             ? accent.nsColor.withAlphaComponent(isDark ? 0.34 : 0.22).cgColor
@@ -185,7 +208,10 @@ private final class TaskPillView: HoverPillControl {
             statusIcon.isHidden = false; statusIcon.image = NSImage(systemSymbolName: st.0, accessibilityDescription: nil)?.withSymbolConfiguration(.init(pointSize: 9.5, weight: .semibold))
             statusIcon.contentTintColor = NSColor.mono(isDark, 0.60, 0.55); toolTip = st.1
         } else {
-            statusIcon.isHidden = true; toolTip = task.windows.count > 1 && selected ? tr("\(task.name) (\(task.windows.count) windows · click to cycle)", "\(task.name)（\(task.windows.count) 个窗口 · 点按轮换）") : task.name
+            statusIcon.isHidden = true
+            toolTip = tucked
+                ? tr("\(task.name) — Tucked while zoomed (click to restore & focus)", "\(task.name) — 放大期间暂存（点按恢复平铺并聚焦）")
+                : (task.windows.count > 1 && selected ? tr("\(task.name) (\(task.windows.count) windows · click to cycle)", "\(task.name)（\(task.windows.count) 个窗口 · 点按轮换）") : task.name)
         }
         updateHoverColor(); hoverLayer.opacity = (isHovered && !isSelected) ? 1 : 0
     }
@@ -194,6 +220,7 @@ private final class TaskPillView: HoverPillControl {
         setAccessibilityElement(true); setAccessibilityRole(.button); setAccessibilityIdentifier("workspace-task-\(task.id)")
         setAccessibilityLabel(task.name); setAccessibilitySelected(selected); setAccessibilityEnabled(!task.isFullscreenOnly)
         var p: [String] = []; if selected { p.append(tr("Focused", "已聚焦")) }
+        if task.isZoomedApp { p.append(tr("Zoomed", "已放大")) } else if task.isZoomTucked { p.append(tr("Tucked while zoomed", "放大期间暂存")) }
         if task.windows.count > 1 { p.append(tr("\(task.windows.count) windows", "\(task.windows.count) 个窗口")) }
         if task.isAppHidden { p.append(tr("Hidden", "已隐藏")) } else if task.isMinimizedOnly { p.append(tr("Minimized", "已最小化")) } else if task.isFullscreenOnly { p.append(tr("Full screen", "全屏")) }
         setAccessibilityValue(p.joined(separator: " · "))
@@ -268,6 +295,63 @@ private final class LayoutPickerButton: HoverPillControl {
     override func layout() { super.layout(); iconView.frame = CGRect(x: (bounds.width - 16) / 2, y: (bounds.height - 16) / 2, width: 16, height: 16) }
 }
 
+private final class ZoomToggleButton: HoverPillControl {
+    private static let labelFont = NSFont.systemFont(ofSize: 11.5, weight: .semibold)
+    private let restBgLayer = CALayer(), iconView = NSImageView(), labelField = NSTextField(labelWithString: "")
+    private var showingZoomed = false
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        restBgLayer.style(radius: 14, keys: ["backgroundColor", "borderColor", "bounds", "position"])
+        restBgLayer.isHidden = true
+        layer?.insertSublayer(restBgLayer, below: hoverLayer)
+        iconView.imageScaling = .scaleProportionallyDown; addSubview(iconView)
+        labelField.font = Self.labelFont; labelField.lineBreakMode = .byTruncatingTail; labelField.maximumNumberOfLines = 1
+        labelField.isSelectable = false; labelField.isHidden = true; addSubview(labelField)
+        setAccessibilityElement(true); setAccessibilityRole(.button); setAccessibilityIdentifier("workspace-zoom")
+    }
+    func update(isZoomed: Bool, tuckedCount: Int, color: StageColor, hotkey: String?, isDark: Bool, increaseContrast: Bool) -> CGFloat {
+        self.isDark = isDark; showingZoomed = isZoomed; updateHoverColor()
+        let suffix = hotkey.flatMap { $0.isEmpty ? nil : " (\($0))" } ?? ""
+        if !isZoomed {
+            restBgLayer.isHidden = true; labelField.isHidden = true
+            iconView.image = NSImage(systemSymbolName: "arrow.up.left.and.arrow.down.right", accessibilityDescription: nil)?
+                .withSymbolConfiguration(.init(pointSize: 11.5, weight: .medium))
+            iconView.contentTintColor = NSColor.mono(isDark, 0.86, 0.82)
+            toolTip = tr("Zoom focused window", "全屏放大当前窗口") + suffix
+            setAccessibilityLabel(tr("Zoom window", "全屏放大窗口"))
+            setAccessibilityValue(tr("Off", "未放大"))
+            return 28
+        }
+        let c = color.nsColor
+        restBgLayer.isHidden = false
+        restBgLayer.backgroundColor = c.withAlphaComponent(isDark ? 0.28 : 0.20).cgColor
+        restBgLayer.borderColor = c.withAlphaComponent(increaseContrast ? 0.92 : (isDark ? 0.65 : 0.55)).cgColor
+        restBgLayer.borderWidth = increaseContrast ? 1.4 : 0.9
+        let fg = isDark ? NSColor.white : (c.blended(withFraction: 0.35, of: .black) ?? .black)
+        iconView.image = NSImage(systemSymbolName: "arrow.down.right.and.arrow.up.left", accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 10.5, weight: .bold))
+        iconView.contentTintColor = fg
+        let text = tr("Restore · +\(tuckedCount)", "还原 · +\(tuckedCount)")
+        labelField.stringValue = text; labelField.textColor = fg; labelField.isHidden = false
+        toolTip = tr("Restore tiled layout (\(tuckedCount) tucked)", "恢复平铺布局（已暂存 \(tuckedCount) 个窗口）") + suffix
+        setAccessibilityLabel(tr("Restore tiled layout", "恢复平铺布局"))
+        setAccessibilityValue(tr("Zoomed · \(tuckedCount) tucked", "已放大 · 暂存 \(tuckedCount) 个窗口"))
+        return 34 + Self.measure(text, font: Self.labelFont, tag: "zr")
+    }
+    override func layout() {
+        super.layout(); CATransaction.begin(); CATransaction.setDisableActions(true)
+        restBgLayer.frame = bounds
+        let h = bounds.height
+        if showingZoomed {
+            iconView.frame = CGRect(x: 8, y: (h - 14) / 2, width: 14, height: 14)
+            labelField.frame = CGRect(x: 24, y: (h - 15) / 2 + 0.5, width: max(12, bounds.width - 32), height: 15)
+        } else {
+            iconView.frame = CGRect(x: (bounds.width - 16) / 2, y: (h - 16) / 2, width: 16, height: 16)
+        }
+        CATransaction.commit()
+    }
+}
+
 private final class TaskScrollView: NSScrollView {
     var onScrollOffsetChange: () -> Void = {}
     override func scrollWheel(with event: NSEvent) {
@@ -284,11 +368,11 @@ final class WorkspaceTaskbarView: NSView {
     private static let pillHeight: CGFloat = 28, pillSpacing: CGFloat = 4, innerPadX: CGFloat = 8
     private let model: WorkspaceSurfaceModel, stageAppearance: StageAppearance
     private let chrome = NSView(), opaqueView = NSView(), glassView = NSGlassEffectView(), innerContent = NSView()
-    private let switcherButton = WorkspaceSwitcherButton(), layoutButton = LayoutPickerButton(), dividerLayer = CALayer()
+    private let switcherButton = WorkspaceSwitcherButton(), layoutButton = LayoutPickerButton(), zoomButton = ZoomToggleButton(), dividerLayer = CALayer()
     private let scrollContainer = NSView(), scrollMaskLayer = CAGradientLayer(), scrollView = TaskScrollView(), documentView = NSView()
     private let focusIndicator = CALayer(), focusPip = CALayer(), emptyLabel = NSTextField(labelWithString: tr("No open apps", "没有打开的程序"))
     private var pillPool: [TaskPillView] = [], pillFrames: [pid_t: CGRect] = [:], content: WorkspaceSurfaceModel.Content?, lastWorkspace: WorkspaceID?
-    private var cachedCapsuleWidth: CGFloat = 240, leftClusterWidth: CGFloat = 110, stripContentWidth: CGFloat = 100
+    private var cachedCapsuleWidth: CGFloat = 240, leftClusterWidth: CGFloat = 110, zoomButtonWidth: CGFloat = 0, stripContentWidth: CGFloat = 100
     private var lastGlassTintKey: (StageColor, Bool)?, lastTaskMenuItems: [(window: ManagedWindow, item: NSMenuItem)] = []; private weak var lastTaskMenu: NSMenu?
 
     var presentMenu: (NSMenu, NSView) -> Void = { $0.popUp(positioning: nil, at: NSPoint(x: 0, y: $1.bounds.height + 6), in: $1) }
@@ -304,6 +388,11 @@ final class WorkspaceTaskbarView: NSView {
     func pillFrame(for pid: pid_t) -> CGRect? { pillFrames[pid] }
     func performTaskSelect(for pid: pid_t) { if let t = content?.tasks.first(where: { $0.id == pid }) { handleTaskSelect(t) } }
     func contextMenu(for pid: pid_t) -> NSMenu? { content?.tasks.first(where: { $0.id == pid }).map(makeTaskMenu(for:)) }
+    var isZoomButtonVisible: Bool { !zoomButton.isHidden }
+    var zoomButtonAccessibilityLabel: String? { zoomButton.accessibilityLabel() }
+    var zoomButtonAccessibilityValue: String? { zoomButton.accessibilityValue() as? String }
+    func performZoomToggle() { model.toggleZoom() }
+    func pillIconOpacity(for pid: pid_t) -> Float? { guard let i = content?.tasks.firstIndex(where: { $0.id == pid }), i < pillPool.count else { return nil }; return pillPool[i].iconOpacity }
     func pillTitleColor(for pid: pid_t) -> NSColor? { guard let i = content?.tasks.firstIndex(where: { $0.id == pid }), i < pillPool.count else { return nil }; return pillPool[i].titleColor }
 
     init(model: WorkspaceSurfaceModel, appearance: StageAppearance) {
@@ -318,6 +407,8 @@ final class WorkspaceTaskbarView: NSView {
         switcherButton.onPopUpMenu = { [weak self] in self?.showWorkspaceMenu(from: $0) }
         switcherButton.onSecondaryAction = { [weak self] _ in self?.model.openOverview() }
         layoutButton.onPopUpMenu = { [weak self] in self?.showLayoutMenu(from: $0) }
+        zoomButton.onPopUpMenu = { [weak self] _ in self?.model.toggleZoom() }
+        zoomButton.isHidden = true
         dividerLayer.style(radius: 0.5, keys: ["backgroundColor"])
         scrollContainer.wantsLayer = true; scrollMaskLayer.startPoint = CGPoint(x: 0, y: 0.5); scrollMaskLayer.endPoint = CGPoint(x: 1, y: 0.5)
         scrollMaskLayer.style(keys: ["colors", "locations", "bounds", "position"])
@@ -332,20 +423,24 @@ final class WorkspaceTaskbarView: NSView {
         emptyLabel.font = .systemFont(ofSize: 12); emptyLabel.isSelectable = false; emptyLabel.isHidden = true; documentView.addSubview(emptyLabel)
         scrollView.documentView = documentView; scrollContainer.addSubview(scrollView)
         innerContent.layer = CALayer(); innerContent.wantsLayer = true
-        innerContent.addSubview(switcherButton); innerContent.addSubview(layoutButton); innerContent.layer?.addSublayer(dividerLayer); innerContent.addSubview(scrollContainer)
+        innerContent.addSubview(switcherButton); innerContent.addSubview(layoutButton); innerContent.addSubview(zoomButton); innerContent.layer?.addSublayer(dividerLayer); innerContent.addSubview(scrollContainer)
     }
 
     func fittingCapsuleWidth(maxWidth: CGFloat) -> CGFloat { min(maxWidth, max(210, cachedCapsuleWidth)) }
 
     func update(_ content: WorkspaceSurfaceModel.Content, force: Bool = false) {
-        if !force, let prev = self.content, prev.workspace == content.workspace, prev.name == content.name, prev.color == content.color, prev.layout == content.layout, prev.tasks == content.tasks {
+        if !force, let prev = self.content, prev.workspace == content.workspace, prev.name == content.name, prev.color == content.color, prev.layout == content.layout, prev.tasks == content.tasks,
+           prev.zoomedWindow == content.zoomedWindow, prev.tuckedWindows == content.tuckedWindows, prev.canZoom == content.canZoom, prev.zoomHotkey == content.zoomHotkey {
             if prev.focusedPID != content.focusedPID || prev.focusedWindow != content.focusedWindow { updateFocusOnly(to: content, from: prev.focusedPID) }
             else if prev.workspaces != content.workspaces { self.content = content }
             return
         }
         let workspaceChanged = lastWorkspace != nil && lastWorkspace != content.workspace, firstLoad = lastWorkspace == nil
         self.content = content; lastWorkspace = content.workspace; let isDark = stageAppearance.effectiveIsDark, hc = stageAppearance.increaseContrast
-        leftClusterWidth = Self.innerPadX + switcherButton.update(name: content.name, color: content.color, isDark: isDark) + 45
+        let showZoom = content.isZoomed || content.canZoom
+        zoomButton.isHidden = !showZoom
+        zoomButtonWidth = showZoom ? zoomButton.update(isZoomed: content.isZoomed, tuckedCount: content.tuckedWindows.count, color: content.color, hotkey: content.zoomHotkey, isDark: isDark, increaseContrast: hc) : 0
+        leftClusterWidth = Self.innerPadX + switcherButton.update(name: content.name, color: content.color, isDark: isDark) + 45 + (showZoom ? zoomButtonWidth + 4 : 0)
         layoutButton.update(layout: content.layout, isDark: isDark)
         var x: CGFloat = 0; pillFrames.removeAll(keepingCapacity: true)
         if content.tasks.isEmpty {
@@ -446,6 +541,24 @@ final class WorkspaceTaskbarView: NSView {
             let item = ClosureMenuItem(title: taskMenuLabel(for: w)) { [weak self] in self?.model.select(w.id) }
             item.isEnabled = !w.isFullscreen; if w.id == content?.focusedWindow { item.state = .on }; menu.addItem(item); tracked.append((w, item))
         }
+        if let content, content.layout == .bsp, content.canZoom || content.isZoomed,
+           let tiledWin: ManagedWindow = {
+               if let z = content.zoomedWindow, let zoomed = task.windows.first(where: { $0.id == z && !$0.isSuspended && !$0.isFloating }) {
+                   return zoomed
+               }
+               if let focused = content.focusedWindow, let match = task.windows.first(where: { $0.id == focused && !$0.isSuspended && !$0.isFloating }) {
+                   return match
+               }
+               return task.windows.first(where: { !$0.isSuspended && !$0.isFloating })
+           }() {
+            menu.addItem(.separator())
+            let isZoomedThis = content.zoomedWindow == tiledWin.id || task.isZoomedApp
+            let item = ClosureMenuItem(title: isZoomedThis ? tr("Restore Tiled Layout", "恢复平铺布局") : tr("Zoom Window", "全屏放大此窗口")) { [weak self] in
+                if isZoomedThis { self?.model.toggleZoom() } else { self?.model.zoomWindow(tiledWin.id) }
+            }
+            item.image = NSImage(systemSymbolName: isZoomedThis ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right", accessibilityDescription: nil)
+            menu.addItem(item)
+        }
         if let content, let targetWindow = task.preferredWindow {
             let others = content.workspaces.filter { !$0.isActive }
             if !others.isEmpty {
@@ -520,9 +633,16 @@ final class WorkspaceTaskbarView: NSView {
         chrome.frame = cr; let lb = CGRect(origin: .zero, size: cr.size); opaqueView.frame = lb; glassView.frame = lb; innerContent.frame = lb
         CATransaction.begin(); CATransaction.setDisableActions(true)
         chrome.layer?.shadowPath = CGPath(roundedRect: lb, cornerWidth: Self.capsuleCornerRadius, cornerHeight: Self.capsuleCornerRadius, transform: nil)
-        var x = Self.innerPadX; let swW = max(60, leftClusterWidth - Self.innerPadX - 45)
+        var x = Self.innerPadX; let showZoom = !zoomButton.isHidden, zoomExtra = showZoom ? zoomButtonWidth + 4 : 0
+        let swW = max(60, leftClusterWidth - Self.innerPadX - 45 - zoomExtra)
         switcherButton.frame = CGRect(x: x, y: (Self.capsuleHeight - 28) / 2, width: swW, height: 28); x += swW + 4
-        layoutButton.frame = CGRect(x: x, y: (Self.capsuleHeight - 28) / 2, width: 28, height: 28); x += 34
+        layoutButton.frame = CGRect(x: x, y: (Self.capsuleHeight - 28) / 2, width: 28, height: 28); x += 28
+        if showZoom {
+            x += 4
+            zoomButton.frame = CGRect(x: x, y: (Self.capsuleHeight - 28) / 2, width: zoomButtonWidth, height: 28)
+            x += zoomButtonWidth
+        }
+        x += 6
         dividerLayer.frame = CGRect(x: x, y: (Self.capsuleHeight - 16) / 2, width: 1, height: 16); x += 7
         let stripW = max(1, cw - x - Self.innerPadX); scrollContainer.frame = CGRect(x: x, y: 0, width: stripW, height: Self.capsuleHeight); scrollView.frame = scrollContainer.bounds
         documentView.frame = CGRect(x: 0, y: 0, width: max(stripW, stripContentWidth), height: Self.capsuleHeight); CATransaction.commit(); updateScrollFadeMask()
@@ -580,8 +700,10 @@ final class WorkspaceSurfaceController {
         taskbar.title = tr("Workspace taskbar", "工作区任务栏"); taskbar.contentView = taskbarView
     }
 
-    func fastUpdateFocus(workspace: WorkspaceID, focusedPID: pid_t?, focusedWindow: WindowID?, expectedMemberCount: Int) -> Bool {
-        guard let cur = lastContent, cur.workspace == workspace, cur.tasks.reduce(0, { $0 + $1.windows.count }) == expectedMemberCount else { return false }
+    func fastUpdateFocus(workspace: WorkspaceID, focusedPID: pid_t?, focusedWindow: WindowID?, expectedMemberCount: Int,
+                         expectedZoomedWindow: WindowID? = nil, expectedCanZoom: Bool? = nil) -> Bool {
+        guard let cur = lastContent, cur.workspace == workspace, cur.tasks.reduce(0, { $0 + $1.windows.count }) == expectedMemberCount,
+              cur.zoomedWindow == expectedZoomedWindow, expectedCanZoom.map({ cur.canZoom == $0 }) ?? true else { return false }
         if cur.focusedPID != focusedPID || cur.focusedWindow != focusedWindow {
             let upd = WorkspaceSurfaceModel.Content(copying: cur, focusedPID: focusedPID, focusedWindow: focusedWindow)
             lastContent = upd; model.content = upd; taskbarView.updateFocusOnly(to: upd, from: cur.focusedPID)

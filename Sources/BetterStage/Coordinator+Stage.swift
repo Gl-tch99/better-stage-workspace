@@ -35,6 +35,8 @@ extension Coordinator {
         s.icon = ui.model.icon; s.title = { [weak self] in self?.title(of: $0) }; s.prepareTitles = { [weak self] in self?.prepareTitlesForDisplay($0) }
         s.select = { [weak self] in self?.selectTaskWindow($0) }; s.setLayout = { [weak self] in self?.perform(.setLayout($0)) }
         s.switchWorkspace = { [weak self] in self?.select($0) }; s.moveWindow = { [weak self] id, ws in if let self { self.invalidatePendingSystemClicks(); self.commit(self.state.moveWindow(id, to: ws, now: Date())) } }; s.openOverview = { [weak self] in self?.openOverview() }
+        s.toggleZoom = { [weak self] in self?.toggleZoom(allowFallback: true) }
+        s.zoomWindow = { [weak self] id in self?.toggleZoom(target: id) }
         ui.shelf.shelf.onSelect = { [weak self] id in self?.stage.shelf.hide(); self?.select(id) }
         ui.shelf.shelf.onMoveFocusedWindow = { [weak self] in self?.perform(.moveWindow($0)) }
         ui.shelf.onBeforeShow = { [weak self] in self?.ensureStageCardsFresh() }; ui.shelf.stepsBehindCovers = demo == nil
@@ -54,6 +56,7 @@ extension Coordinator {
             moveFocusedWindow: { [weak self] in self?.perform(.moveWindow($0)) },
             openOverview: { [weak self] in self?.openOverview() },
             fanDeck: { [weak self] in self?.openFan() },
+            toggleZoom: { [weak self] in self?.toggleZoom(allowFallback: true) },
             notice: { if $0 == "accessibility" { Permissions.askForAccessibility() } }, openSettings: { [weak self] in self?.openSettings() },
             toggleLaunchAtLogin: { [weak self] in self?.toggleLaunchAtLogin() }, warnings: { [weak self] in self?.warnings ?? [] }, quit: { NSApp.terminate(nil) })
         ui.overview.overview.onSelect = { [weak self] in self?.stage.overview.select($0) }
@@ -105,6 +108,7 @@ extension Coordinator {
         var h: [WorkspaceID: String] = [:]
         for b in config.hotkeys { if case .switchTo(let id) = b.command, h[id] == nil { h[id] = b.combo.description } }
         cachedHotkeys = h
+        cachedZoomHotkey = config.hotkeys.first(where: { $0.command == .toggleZoom })?.combo.description
     }
 
     func refreshNotices() { cachedNotices = currentNotices() }
@@ -116,7 +120,10 @@ extension Coordinator {
 
     private func makeCard(for ws: Workspace, slots: [SlotModel]) -> WorkspaceCard {
         WorkspaceCard(id: ws.id, index: ws.index, label: workspaceLabel(for: ws), isNamed: ws.name != nil,
-                      color: ws.color, layout: ws.layout, slots: slots, windowCount: ws.windowOrder.count)
+                      color: ws.color, layout: ws.layout, slots: slots, windowCount: ws.windowOrder.count,
+                      isZoomed: ws.zoomedWindow != nil,
+                      zoomedPID: ws.zoomedWindow.flatMap { state.windows[$0]?.pid },
+                      tuckedCount: state.tuckedTiledWindows(in: ws.id).count)
     }
 
     private func publishCards(on main: DisplayID, area: CGRect, buildSlots: Bool, animated: Bool) -> [WorkspaceCard] {
@@ -133,7 +140,9 @@ extension Coordinator {
 
     private func surfaceContent(for ws: Workspace, active: WorkspaceID, cards: [WorkspaceCard], focus: WindowID?) -> WorkspaceSurfaceModel.Content {
         let summaries = cards.map { WorkspaceSummary(id: $0.id, index: $0.index, name: $0.label, color: $0.color, layout: $0.layout, windowCount: $0.windowCount, hotkey: cachedHotkeys[$0.id], isActive: $0.id == active) }
-        return WorkspaceSurfaceModel.Content(workspace: ws, windows: state.windows, focus: focus, appName: appName(for:), workspaces: summaries)
+        return WorkspaceSurfaceModel.Content(workspace: ws, windows: state.windows, focus: focus, appName: appName(for:), workspaces: summaries,
+                                             zoomedWindow: ws.zoomedWindow, tuckedWindows: Set(state.tuckedTiledWindows(in: ws.id)),
+                                             canZoom: state.canToggleZoom(in: ws.id, allowFallback: true), zoomHotkey: cachedZoomHotkey)
     }
 
     func refreshStage(animated: Bool) {
@@ -152,7 +161,10 @@ extension Coordinator {
         } else { ui.workspaceSurface.close() }
 
         let marks = cards.map { MarksView.Mark(color: $0.color, isActive: $0.id == active, isEmpty: $0.isEmpty) }, layout = active.flatMap(state.workspace)?.layout
-        ui.menuBar.update(marks, label: cards.first { $0.id == active }?.label ?? "", layout: layout)
+        let isZoomed = active.map { state.isZoomed($0) } ?? false
+        let canZoom = active.map { state.canToggleZoom(in: $0, allowFallback: true) } ?? false
+        let tuckedCount = active.map { state.tuckedTiledWindows(in: $0).count } ?? 0
+        ui.menuBar.update(marks, label: cards.first { $0.id == active }?.label ?? "", layout: layout, isZoomed: isZoomed)
         let panel = ui.menuBar.panel
         if panel.notices != cachedNotices { panel.notices = cachedNotices }
         if panel.currentLayout != layout { panel.currentLayout = layout }
@@ -161,6 +173,10 @@ extension Coordinator {
         if panel.fanOnHold != state.stage.fanDeckOnHold { panel.fanOnHold = state.stage.fanDeckOnHold }
         if panel.warningCount != warnings.count { panel.warningCount = warnings.count }
         let canFan = active.map { state.deck(of: $0).count > 1 } ?? false; if panel.canFan != canFan { panel.canFan = canFan }
+        if panel.canZoom != canZoom { panel.canZoom = canZoom }
+        if panel.isZoomed != isZoomed { panel.isZoomed = isZoomed }
+        if panel.tuckedCount != tuckedCount { panel.tuckedCount = tuckedCount }
+        if panel.zoomHotkey != cachedZoomHotkey { panel.zoomHotkey = cachedZoomHotkey }
 
         if let desktop = ui.demoDesktop, let active, let ws = state.workspace(active) {
             let focusFrame = resolveTileFocusFrame(in: active, display: display, useLiveWindowFrames: false)
@@ -199,7 +215,9 @@ extension Coordinator {
         if ws.name == nil, ui.model.card(active)?.label != workspaceLabel(for: ws) { refreshUI(animated: true); return }
         let focus = demo == nil ? observedFocus : state.focusedWindow, member = focus.flatMap { state.windows[$0] }
         let focusedPID = (member?.workspace == active && member?.isSuspended == false) ? member?.pid : nil
-        if !ui.workspaceSurface.fastUpdateFocus(workspace: active, focusedPID: focusedPID, focusedWindow: focusedPID == nil ? nil : focus, expectedMemberCount: ws.windowOrder.count) {
+        if !ui.workspaceSurface.fastUpdateFocus(workspace: active, focusedPID: focusedPID, focusedWindow: focusedPID == nil ? nil : focus,
+                                                expectedMemberCount: ws.windowOrder.count, expectedZoomedWindow: ws.zoomedWindow,
+                                                expectedCanZoom: state.canToggleZoom(in: ws.id, allowFallback: true)) {
             let focusFrame = resolveTileFocusFrame(in: active, display: display, useLiveWindowFrames: true)
             ui.workspaceSurface.show(surfaceContent(for: ws, active: active, cards: ui.model.cards, focus: focus),
                                      visibleFrame: display.visibleFrame, settings: state.stage, demo: demo != nil,
@@ -441,14 +459,17 @@ extension Coordinator {
         let ui = stage
         let shouldMonitor = !ui.overview.isOpen && !ui.fan.isOpen && {
             guard let active = state.operationDisplay.flatMap({ state.activeWorkspace[$0] }), let ws = state.workspace(active) else { return false }
-            return ws.layout == .bsp && ws.tree.windows.count > 1
+            return ws.layout == .bsp && ws.zoomedWindow == nil && ws.tree.windows.count > 1
         }()
         if !shouldMonitor || cachedSplits == nil { cancelPendingPointerMove() }
         if shouldMonitor {
             if ui.mouseMonitor == nil { ui.mouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved]) { [weak self] _ in MainActor.assumeIsolated { self?.pointerMoved() } } }
         } else {
+            cachedSplits = nil; splitBaseline = nil
             ui.splitPointerBounds = .null; if let m = ui.mouseMonitor { NSEvent.removeMonitor(m); ui.mouseMonitor = nil }
-            if ui.splitHandle.split != nil, !ui.splitHandle.isDragging { ui.splitHandle.hide(after: 0.15) }
+            let activeZoomed = state.operationDisplay.flatMap({ state.activeWorkspace[$0] }).map({ state.isZoomed($0) }) == true
+            if ui.splitHandle.isDragging || activeZoomed { ui.splitHandle.cancelAndHide() }
+            else if ui.splitHandle.split != nil { ui.splitHandle.hide(after: 0.15) }
         }
     }
 
@@ -470,7 +491,7 @@ extension Coordinator {
         }
         cancelPendingPointerMove()
         guard NSEvent.pressedMouseButtons == 0, !stage.overview.isOpen, !stage.fan.isOpen,
-              let active = state.operationDisplay.flatMap({ state.activeWorkspace[$0] }), let ws = state.workspace(active), ws.layout == .bsp else {
+              let active = state.operationDisplay.flatMap({ state.activeWorkspace[$0] }), let ws = state.workspace(active), ws.layout == .bsp, ws.zoomedWindow == nil else {
             if handle.split != nil { handle.hide(after: 0.2) }; return
         }
         stage.lastPointerMoveTime = now
@@ -487,7 +508,10 @@ extension Coordinator {
     }
 
     func dragSplit(_ split: BSPSplit, to point: CGPoint) {
-        cancelPendingPointerMove(); guard let active = state.operationDisplay.flatMap({ state.activeWorkspace[$0] }) else { return }
+        cancelPendingPointerMove()
+        guard let active = state.operationDisplay.flatMap({ state.activeWorkspace[$0] }), !state.isZoomed(active) else {
+            splitBaseline = nil; cachedSplits = nil; stage.splitHandle.cancelAndHide(); return
+        }
         let ratio = split.ratio(at: point, gap: CGFloat(state.layout.innerGap)); if splitBaseline == nil { splitBaseline = state.workspace(active)?.tree }
         guard state.setSplitRatio(in: active, at: split.path, to: ratio, from: splitBaseline) else { return }
         cachedSplits = nil; if let moved = state.split(in: active, at: split.path) { stage.splitHandle.follow(moved) }
@@ -502,12 +526,15 @@ extension Coordinator {
     }
 
     func splitDragEnded() {
-        splitBaseline = nil; guard let active = state.operationDisplay.flatMap({ state.activeWorkspace[$0] }) else { return }
+        splitBaseline = nil
+        guard let active = state.operationDisplay.flatMap({ state.activeWorkspace[$0] }), !state.isZoomed(active) else {
+            cachedSplits = nil; stage.splitHandle.cancelAndHide(); return
+        }
         state.workspace(active)?.windowOrder.forEach { supervisor.invalidate($0) }; commit(.init(layoutChanged: true))
     }
 
     func balanceSplit(_ split: BSPSplit) {
-        guard let active = state.operationDisplay.flatMap({ state.activeWorkspace[$0] }), state.setSplitRatio(in: active, at: split.path, to: 0.5) else { return }
+        guard let active = state.operationDisplay.flatMap({ state.activeWorkspace[$0] }), !state.isZoomed(active), state.setSplitRatio(in: active, at: split.path, to: 0.5) else { return }
         if let moved = state.split(in: active, at: split.path) { stage.splitHandle.follow(moved) }; commit(.init(layoutChanged: true))
     }
 
@@ -568,6 +595,7 @@ extension Coordinator {
         case .toggleLayout: return tr("Next layout", "切换布局")
         case .setLayout(let m): return tr("Layout: \(m.title)", "布局：\(m.title)")
         case .toggleFloat: return tr("Float or tile window", "切换窗口浮动")
+        case .toggleZoom: return tr("Zoom or restore window", "切换窗口全屏放大")
         }
     }
 }

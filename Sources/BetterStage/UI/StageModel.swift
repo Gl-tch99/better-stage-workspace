@@ -12,11 +12,12 @@ struct WorkspaceCard: Identifiable, Equatable {
     let id: WorkspaceID
     var index: Int, label: String, isNamed: Bool, color: StageColor, layout: LayoutMode
     var slots: [SlotModel], windowCount: Int = 0
+    var isZoomed: Bool = false, zoomedPID: pid_t? = nil, tuckedCount: Int = 0
     var isEmpty: Bool { windowCount == 0 }
 
     func summary(current: Bool) -> String {
         let wins = isEmpty ? tr("Empty", "空工作区") : tr(windowCount == 1 ? "1 window" : "\(windowCount) windows", "\(windowCount) 个窗口")
-        return wins + " · " + layout.title + (current ? tr(" · current", " · 当前") : "")
+        return wins + " · " + layout.title + (isZoomed ? tr(" · Zoomed", " · 已放大") : "") + (current ? tr(" · current", " · 当前") : "")
     }
 
     var appPIDs: [pid_t] {
@@ -78,6 +79,7 @@ struct WorkspaceIcons: View {
                         ForEach(shown, id: \.self) { pid in
                             if let image = model.icon(pid) {
                                 Image(decorative: image, scale: 2).resizable().interpolation(.high).frame(width: size, height: size)
+                                    .opacity(card.isZoomed && card.zoomedPID != nil && pid != card.zoomedPID ? 0.68 : 1.0)
                             }
                         }
                         if shown.count < pids.count {

@@ -80,7 +80,7 @@ struct OverviewView: View {
             }
             if let card {
                 HStack(spacing: 7) {
-                    Image(systemName: card.layout.symbolName)
+                    Image(systemName: card.isZoomed ? "arrow.up.left.and.arrow.down.right" : card.layout.symbolName)
                         .font(.system(size: 11.5, weight: .semibold))
                         .foregroundStyle(tint)
                     Text(card.summary(current: card.id == model.activeID))
@@ -164,6 +164,20 @@ private struct OverviewCard: View {
         let innerW = max(0, width - pad * 2), mapH = max(28, height - pad * 2 - labelH - 8)
         VStack(alignment: .leading, spacing: 8) {
             WorkspaceIcons(card: card, model: model, width: innerW, height: mapH)
+                .overlay(alignment: .topLeading) {
+                    if card.isZoomed {
+                        HStack(spacing: 3) {
+                            Image(systemName: "arrow.up.left.and.arrow.down.right")
+                                .font(.system(size: max(8, keySize * 0.72), weight: .bold))
+                            Text(tr("Zoomed", "已放大"))
+                                .font(.system(size: max(9, keySize * 0.78), weight: .semibold))
+                        }
+                        .foregroundStyle(isDark ? Color.white : card.color.color)
+                        .padding(.horizontal, 6).padding(.vertical, 2)
+                        .background(card.color.color.opacity(isDark ? 0.30 : 0.18), in: Capsule())
+                        .padding(2)
+                    }
+                }
                 .overlay(alignment: .topTrailing) {
                     if card.id == model.activeID {
                         Image(systemName: "checkmark.circle.fill")
@@ -176,9 +190,9 @@ private struct OverviewCard: View {
                 Circle().fill(card.color.color).frame(width: 7, height: 7)
                 Text(card.label).font(.system(size: keySize * 1.15, weight: .semibold)).lineLimit(1)
                 Spacer(minLength: 4)
-                Image(systemName: card.layout.symbolName)
+                Image(systemName: card.isZoomed ? "arrow.up.left.and.arrow.down.right" : card.layout.symbolName)
                     .font(.system(size: max(9, keySize * 0.85), weight: .semibold))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(card.isZoomed ? AnyShapeStyle(card.color.color) : AnyShapeStyle(.secondary))
                 if !card.isEmpty {
                     Text(card.windowCount, format: .number)
                         .font(.system(size: max(9, keySize * 0.88), weight: .semibold, design: .rounded))

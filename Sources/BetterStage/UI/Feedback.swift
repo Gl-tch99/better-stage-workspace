@@ -163,6 +163,9 @@ final class SplitHandleController {
         }
         hideWork = work; DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
+    func cancelAndHide() {
+        hideWork?.cancel(); hideWork = nil; view.cancelDrag(); split = nil; panel.ignoresMouseEvents = true; panel.orderOut(nil)
+    }
 }
 
 private final class SplitHandleView: NSView {
@@ -219,6 +222,7 @@ private final class SplitHandleView: NSView {
     override func mouseDown(with event: NSEvent) { if event.clickCount == 2 { onDoubleClick(); return }; dragging = true; updateAppearance(); syncPill(disableActions: Motion.reduceMotion) }
     override func mouseDragged(with event: NSEvent) { if dragging { onDrag(ScreenSpace.toAX(NSEvent.mouseLocation)) } }
     override func mouseUp(with event: NSEvent) { guard dragging else { return }; dragging = false; updateAppearance(); syncPill(disableActions: Motion.reduceMotion); onDragEnded() }
+    func cancelDrag() { dragging = false; hovering = false; updateAppearance(); syncPill(disableActions: true) }
 }
 
 @MainActor

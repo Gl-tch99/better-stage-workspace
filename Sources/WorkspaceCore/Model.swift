@@ -72,6 +72,7 @@ public struct Workspace: Equatable, Sendable, Identifiable {
     public internal(set) var layout: LayoutMode = .bsp
     public internal(set) var tree = BSPTree()
     public internal(set) var stack = WindowStack()
+    public internal(set) var zoomedWindow: WindowID? = nil
     public var label: String { name ?? String(index) }
 
     public init(id: WorkspaceID, index: Int, name: String?, color: StageColor? = nil) {
@@ -102,7 +103,7 @@ public enum Command: Hashable, Sendable {
     case switchTo(WorkspaceID), switchNext, switchPrevious, backAndForth
     case nextDeckApp, previousDeckApp, moveWindow(WorkspaceID), moveWindowAndFollow(WorkspaceID)
     case focus(Direction), swap(Direction), resize(ResizeStep), balance, rotate
-    case toggleLayout, setLayout(LayoutMode), toggleFloat
+    case toggleLayout, setLayout(LayoutMode), toggleFloat, toggleZoom
 }
 
 public struct Transition: Equatable, Sendable {

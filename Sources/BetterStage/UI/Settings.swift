@@ -56,7 +56,7 @@ final class SettingsModel {
             sec(tr("Moving windows", "移动窗口"), ids.map(Command.moveWindow) + ids.map(Command.moveWindowAndFollow) + [.toggleFloat]),
             sec(tr("Deck", "牌组"), [.previousDeckApp, .nextDeckApp]),
             sec(tr("Focus and swap", "焦点与交换"), Direction.allCases.map(Command.focus) + Direction.allCases.map(Command.swap)),
-            sec(tr("Layout", "布局"), [.toggleLayout] + LayoutMode.allCases.map(Command.setLayout) + [.resize(.grow), .resize(.shrink), .balance, .rotate]),
+            sec(tr("Layout", "布局"), [.toggleLayout] + LayoutMode.allCases.map(Command.setLayout) + [.toggleZoom, .resize(.grow), .resize(.shrink), .balance, .rotate]),
         ]
         self.warnings = warnings; launchAtLogin = LoginItem.isEnabled
     }

@@ -11,7 +11,7 @@ public struct WorkspaceState: Sendable {
     public private(set) var activeWorkspace: [DisplayID: WorkspaceID] = [:] { didSet { activeWorkspaceSet = Set(activeWorkspace.values) } }
     public private(set) var focusedWindow: WindowID?, focusedDisplay: DisplayID?
     public let appRules: [String: AppRoute], floatRules: [FloatRule], stage: StageSettings, layout: LayoutSettings, dim: DimSettings
-    private var programmaticUntil: Date = .distantPast, echoUntil: [WindowID: Date] = [:], minimumCount = 0
+    private var programmaticUntil: Date = .distantPast, echoUntil: [WindowID: Date] = [:], zoomEchoUntil: [WindowID: Date] = [:], minimumCount = 0
     private var focusSequence: UInt64 = 0, lastFocusedRank: [WindowID: UInt64] = [:]
 
     public init(config: ResolvedConfig, displays: [DisplayInfo]) {
@@ -30,7 +30,21 @@ public struct WorkspaceState: Sendable {
     public func isVisible(_ window: WindowID) -> Bool {
         guard let m = windows[window], !m.isSuspended, isActive(m.workspace), let ws = workspace(m.workspace) else { return false }
         let isPane = m.isFloating || (ws.layout.isTiling ? ws.tiles(m.id) : representative(for: m.pid, in: ws) == m.id)
-        return isPane && !(ws.layout == .stack && ws.stack.contains(window) && ws.stack.front != window)
+        guard isPane && !(ws.layout == .stack && ws.stack.contains(window) && ws.stack.front != window) else { return false }
+        return !(ws.layout == .bsp && ws.zoomedWindow != nil && ws.tree.contains(window) && ws.zoomedWindow != window)
+    }
+
+    public func isZoomed(_ workspaceID: WorkspaceID) -> Bool { workspace(workspaceID)?.zoomedWindow != nil }
+    public func zoomedWindow(in workspaceID: WorkspaceID) -> WindowID? { workspace(workspaceID)?.zoomedWindow }
+    public func tuckedTiledWindows(in workspaceID: WorkspaceID) -> [WindowID] {
+        guard let ws = workspace(workspaceID), ws.layout == .bsp, let z = ws.zoomedWindow else { return [] }
+        return ws.windowOrder.filter { $0 != z && ws.tree.contains($0) && windows[$0]?.isSuspended == false }
+    }
+    public func canToggleZoom(in workspaceID: WorkspaceID? = nil, allowFallback: Bool = false) -> Bool {
+        guard let id = workspaceID ?? operationWorkspace, let ws = workspace(id),
+              ws.layout == .bsp, ws.tree.windows.count >= 2 else { return false }
+        if ws.zoomedWindow != nil || allowFallback || focusedWindow == nil { return true }
+        return focusedInTree?.workspace == id
     }
 
     public func deck(of workspace: WorkspaceID) -> [WindowID] { (self.workspace(workspace)?.layout == .stack ? self.workspace(workspace)?.stack.windows : nil) ?? [] }
@@ -45,7 +59,9 @@ public struct WorkspaceState: Sendable {
         guard let w = windows[id], let i = workspaceIndex[w.workspace], let d = workspaces[i].display, let a = availableFrames[d] else { return windows[id]?.frame }
         let g = CGFloat(layout.innerGap)
         switch workspaces[i].layout {
-        case .bsp: return workspaces[i].tree.frame(of: id, in: a, gap: g) ?? w.frame
+        case .bsp:
+            if workspaces[i].zoomedWindow == id { return a }
+            return workspaces[i].tree.frame(of: id, in: a, gap: g) ?? w.frame
         case .stack: return workspaces[i].stack.frame(of: id, in: a, gap: g) ?? w.frame
         case .float: return w.frame
         }
@@ -53,7 +69,9 @@ public struct WorkspaceState: Sendable {
 
     public func placedFrames(in workspace: WorkspaceID) -> [WindowID: CGRect] {
         guard let ws = self.workspace(workspace) else { return [:] }
-        var frames = tiledFrames(in: workspace); for id in ws.windowOrder where frames[id] == nil { frames[id] = windows[id]?.frame }; return frames
+        var frames = tiledFrames(in: workspace)
+        if ws.layout == .bsp, let z = ws.zoomedWindow, let a = area(of: workspace), frames[z] != nil { frames[z] = a }
+        for id in ws.windowOrder where frames[id] == nil { frames[id] = windows[id]?.frame }; return frames
     }
 
     public func previewOrder(of workspace: WorkspaceID) -> [WindowID] {
@@ -96,7 +114,7 @@ public struct WorkspaceState: Sendable {
             var shown: [(id: WindowID, pid: Int32)] = []
             for id in ws.windowOrder {
                 guard let w = windows[id], !w.isSuspended else { continue }
-                if w.isFloating || (ws.layout == .bsp ? ws.tree.contains(id) : ws.layout == .stack ? ws.stack.front == id : reps[w.pid] == id) { shown.append((id, w.pid)) }
+                if w.isFloating || (ws.layout == .bsp ? (ws.tree.contains(id) && (ws.zoomedWindow == nil || ws.zoomedWindow == id)) : ws.layout == .stack ? ws.stack.front == id : reps[w.pid] == id) { shown.append((id, w.pid)) }
             }
             guard shown.count > 1, let keep = display == activeDisp ? fw.pid : shown.first?.pid, shown.contains(where: { $0.pid == keep }) else { continue }
             for e in shown where e.pid != keep { result.insert(e.id) }
@@ -113,14 +131,18 @@ public struct WorkspaceState: Sendable {
         for ws in workspaces where !ws.windowOrder.isEmpty {
             let active = activeWorkspaceSet.contains(ws.id); var frames: [WindowID: CGRect] = [:], tiledSet: Set<WindowID>?
             if let d = ws.display, let a = availableFrames[d] {
-                if ws.layout == .bsp { frames = ws.tree.frames(in: a, gap: gap) } else if ws.layout == .stack { frames = ws.stack.frames(in: a, gap: gap) }
+                if ws.layout == .bsp {
+                    frames = ws.tree.frames(in: a, gap: gap)
+                    if let z = ws.zoomedWindow, frames[z] != nil { frames[z] = a }
+                } else if ws.layout == .stack { frames = ws.stack.frames(in: a, gap: gap) }
             } else if ws.layout == .bsp { tiledSet = Set(ws.tree.windows) } else if ws.layout == .stack { tiledSet = Set(ws.stack.windows) }
             let reps = active && ws.layout == .float ? paneRepresentatives(in: ws) : [:]
             for id in ws.windowOrder where id != excluded {
                 guard let w = windows[id], !w.isSuspended else { continue }
                 let tiled = ws.layout.isTiling && (tiledSet?.contains(id) ?? (frames[id] != nil))
                 let pane = w.isFloating || (ws.layout.isTiling ? tiled : reps[w.pid] == id)
-                let behind = ws.layout == .stack && tiled && ws.stack.front != id
+                let behind = (ws.layout == .stack && tiled && ws.stack.front != id)
+                    || (ws.layout == .bsp && tiled && ws.zoomedWindow != nil && ws.zoomedWindow != id)
                 plan.append(PlacementEntry(id: id, pid: w.pid, workspace: ws.id, display: ws.display,
                                            frame: frames[id] ?? w.frame, isVisible: active && pane && !behind, isTiled: tiled))
             }
@@ -165,7 +187,51 @@ public struct WorkspaceState: Sendable {
         case .toggleLayout: return toggleLayout()
         case .setLayout(let m): return setLayout(m)
         case .toggleFloat: return toggleFloat()
+        case .toggleZoom: return toggleZoom(now: now)
         }
+    }
+
+    public mutating func toggleZoom(target: WindowID? = nil, allowFallback: Bool = false, now: Date = .distantPast) -> Transition {
+        guard let wsID: WorkspaceID = target.flatMap({ windows[$0]?.workspace }) ?? operationWorkspace,
+              let ws = workspace(wsID), ws.layout == .bsp, ws.tree.windows.count >= 2,
+              let d = ws.display, activeWorkspace[d] == wsID else { return .none }
+        if let z = ws.zoomedWindow, target == nil || target == z {
+            _ = clearZoom(in: wsID)
+            if now != .distantPast { programmaticUntil = now.addingTimeInterval(Self.echoWindow) }
+            var t = focusWindow(z); t.layoutChanged = true; return t
+        }
+        let chosen: WindowID
+        if let target {
+            guard ws.tree.contains(target), let w = windows[target], !w.isSuspended, !w.isFloating else { return .none }
+            chosen = target
+        } else if let f = focusedInTree, f.workspace == wsID {
+            chosen = f.window
+        } else if allowFallback || focusedWindow == nil {
+            guard let first = ws.windowOrder.first(where: { ws.tree.contains($0) && windows[$0]?.isSuspended == false && windows[$0]?.isFloating == false }) else { return .none }
+            chosen = first
+        } else {
+            return .none
+        }
+        clearZoomEcho(in: wsID)
+        modify(wsID) { $0.zoomedWindow = chosen }
+        if now != .distantPast {
+            let until = now.addingTimeInterval(Self.echoWindow)
+            programmaticUntil = until
+            for peer in ws.tree.windows where peer != chosen { zoomEchoUntil[peer] = until }
+        }
+        echoUntil[chosen] = nil; zoomEchoUntil[chosen] = nil
+        if let chosenWin = windows[chosen], let updatedWS = workspace(wsID) {
+            _ = selectWindow(chosenWin, in: updatedWS, on: d)
+        }
+        return Transition(layoutChanged: true, focusWindow: chosen, focusDisplay: d)
+    }
+
+    public mutating func clearFocusEcho(for pid: Int32) {
+        for (id, w) in windows where w.pid == pid { echoUntil[id] = nil; zoomEchoUntil[id] = nil }
+    }
+    public mutating func clearAllZooms() {
+        for i in workspaces.indices { workspaces[i].zoomedWindow = nil }
+        zoomEchoUntil.removeAll()
     }
 
     public mutating func switchTo(_ id: WorkspaceID, now: Date) -> Transition { switchTo(id, focusing: nil, now: now) }
@@ -234,7 +300,9 @@ public struct WorkspaceState: Sendable {
         let changed = activeWorkspace[d] != id
         if changed { previousWorkspace[d] = activeWorkspace[d]; activeWorkspace[d] = id; programmaticUntil = now.addingTimeInterval(Self.echoWindow) }
         focusedDisplay = d
-        let target = preferred.flatMap { windows[$0]?.isSuspended == false ? $0 : nil } ?? ws.windowOrder.first { windows[$0]?.isSuspended == false }
+        let target = preferred.flatMap { windows[$0]?.isSuspended == false ? $0 : nil } ?? ws.windowOrder.first { wid in
+            windows[wid]?.isSuspended == false && !(ws.layout == .bsp && ws.zoomedWindow != nil && ws.tree.contains(wid) && ws.zoomedWindow != wid)
+        }
         guard let target else { focusedWindow = nil; return Transition(layoutChanged: changed, focusDisplay: d) }
         var t = focusWindow(target); t.layoutChanged = t.layoutChanged || changed; return t
     }
@@ -254,7 +322,7 @@ public struct WorkspaceState: Sendable {
         guard let win = windows[id], win.workspace != target, let td = workspace(target)?.display else { return .none }
         let src = win.workspace, sd = workspace(src)?.display; detach(win); windows[id]?.workspace = target
         if let sd, sd != td, let from = availableFrame(for: sd), let to = availableFrame(for: td) { windows[id]?.frame = FrameMath.remap(win.frame, from: from, to: to) }
-        joinPane(id, in: target, atFront: true); echoUntil[id] = now.addingTimeInterval(Self.echoWindow)
+        joinPane(id, in: target, atFront: true); zoomEchoUntil[id] = nil; echoUntil[id] = now.addingTimeInterval(Self.echoWindow)
         guard focusedWindow == id else { return Transition(layoutChanged: true) }
         focusedWindow = nil
         guard focusSourceFallback else { return Transition(layoutChanged: true, focusDisplay: sd) }
@@ -271,11 +339,15 @@ public struct WorkspaceState: Sendable {
         guard windows[d.id] == nil else { return .none }
         let route = d.bundleID.flatMap { appRules[$0] }.flatMap { workspace($0.workspace) != nil ? $0 : nil }
         guard let target = route?.workspace ?? operationWorkspace else { return .none }
+        let wasZoomed = isZoomed(target)
         insert(d, into: target, atFront: true, floating: shouldFloat(d))
-        guard !isActive(target) else { return Transition(layoutChanged: isTiled(d.id)) }
+        guard !isActive(target) else { return Transition(layoutChanged: isTiled(d.id) || (wasZoomed && !isZoomed(target))) }
         if route?.follow == true { return switchTo(target, focusing: d.id, now: now) }
         echoUntil[d.id] = now.addingTimeInterval(Self.echoWindow)
-        return Transition(layoutChanged: true, focusWindow: operationWorkspace.flatMap(workspace)?.windowOrder.first { windows[$0]?.isSuspended == false })
+        let fallbackFocus = operationWorkspace.flatMap(workspace).flatMap { ows in
+            ows.windowOrder.first { windows[$0]?.isSuspended == false && !isTuckedByZoom($0, in: ows) }
+        }
+        return Transition(layoutChanged: true, focusWindow: fallbackFocus)
     }
 
     public mutating func adoptExistingWindow(_ d: WindowDescriptor, workspaceHint: WorkspaceID?, floating: Bool? = nil, hasFloatFrame: Bool? = nil) {
@@ -286,7 +358,7 @@ public struct WorkspaceState: Sendable {
     public mutating func removeWindow(_ id: WindowID, now: Date) -> Transition {
         guard let win = windows[id] else { return .none }
         let changed = detach(win); if win.minimumSize != .zero { minimumCount -= 1 }
-        windows[id] = nil; echoUntil[id] = nil; lastFocusedRank[id] = nil; programmaticUntil = now.addingTimeInterval(Self.echoWindow)
+        windows[id] = nil; echoUntil[id] = nil; zoomEchoUntil[id] = nil; lastFocusedRank[id] = nil; programmaticUntil = now.addingTimeInterval(Self.echoWindow)
         guard focusedWindow == id else { return Transition(layoutChanged: changed) }
         focusedWindow = nil; guard let next = isActive(win.workspace) ? nextFocus(in: win.workspace) : nil else { return Transition(layoutChanged: changed) }
         var t = focusWindow(next); t.layoutChanged = t.layoutChanged || changed; return t
@@ -294,16 +366,17 @@ public struct WorkspaceState: Sendable {
 
     public mutating func releaseWindow(_ id: WindowID) {
         guard let win = windows[id] else { return }; detach(win); if win.minimumSize != .zero { minimumCount -= 1 }
-        windows[id] = nil; echoUntil[id] = nil; lastFocusedRank[id] = nil; if focusedWindow == id { focusedWindow = nil }
+        windows[id] = nil; echoUntil[id] = nil; zoomEchoUntil[id] = nil; lastFocusedRank[id] = nil; if focusedWindow == id { focusedWindow = nil }
     }
 
     public mutating func focusWindow(_ id: WindowID) -> Transition {
         guard let w = windows[id], !w.isSuspended, let ws = workspace(w.workspace), let d = ws.display, activeWorkspace[d] == ws.id else { return .none }
-        echoUntil[id] = nil; return Transition(layoutChanged: selectWindow(w, in: ws, on: d), focusWindow: id, focusDisplay: d)
+        echoUntil[id] = nil; zoomEchoUntil[id] = nil; return Transition(layoutChanged: selectWindow(w, in: ws, on: d), focusWindow: id, focusDisplay: d)
     }
 
     public func isFocusEcho(_ id: WindowID, now: Date) -> Bool {
         if let until = echoUntil[id], now < until { return true }
+        if let until = zoomEchoUntil[id], now < until { return true }
         guard now < programmaticUntil, let w = windows[id] else { return false }
         return !isActive(w.workspace)
     }
@@ -311,7 +384,7 @@ public struct WorkspaceState: Sendable {
     public mutating func noteFocus(_ id: WindowID, now: Date) -> Transition {
         guard let w = windows[id], !w.isSuspended, let ws = workspace(w.workspace), let d = ws.display,
               !isFocusEcho(id, now: now) else { return .none }
-        echoUntil[id] = nil
+        echoUntil[id] = nil; zoomEchoUntil[id] = nil
         let active = activeWorkspace[d] == ws.id
         let revealed = selectWindow(w, in: ws, on: d); guard !active else { return Transition(layoutChanged: revealed, focusDisplay: d) }
         previousWorkspace[d] = activeWorkspace[d]; activeWorkspace[d] = ws.id
@@ -340,8 +413,8 @@ public struct WorkspaceState: Sendable {
     @discardableResult
     public mutating func setMinimized(_ id: WindowID, _ minimized: Bool, now: Date = .distantPast) -> Transition {
         guard let win = windows[id], win.isMinimized != minimized else { return .none }
-        let wasSusp = win.isSuspended, wasFocused = focusedWindow == id; setSuspension(id, \.isMinimized, to: minimized)
-        let changed = wasSusp != (windows[id]?.isSuspended == true); guard minimized, !wasSusp, wasFocused else { return Transition(layoutChanged: changed) }
+        let wasSusp = win.isSuspended, wasFocused = focusedWindow == id, wasZoomed = isZoomed(win.workspace); setSuspension(id, \.isMinimized, to: minimized)
+        let changed = wasSusp != (windows[id]?.isSuspended == true) || wasZoomed != isZoomed(win.workspace); guard minimized, !wasSusp, wasFocused else { return Transition(layoutChanged: changed) }
         focusedWindow = nil; guard isActive(win.workspace), let sole = soleRemainingAppFocus(in: win.workspace) else { return Transition(layoutChanged: changed) }
         if now != .distantPast { programmaticUntil = now.addingTimeInterval(Self.echoWindow) }
         var t = focusWindow(sole); t.layoutChanged = t.layoutChanged || changed; return t
@@ -351,10 +424,14 @@ public struct WorkspaceState: Sendable {
         for ws in workspaces {
             let members = ws.windowOrder.filter { windows[$0]?.pid == pid }; guard !members.isEmpty else { continue }
             let prev = representative(for: pid, in: ws); for id in members { windows[id]?.isAppHidden = hidden }
-            if hidden { for id in members { _ = removeFromTree(id, in: ws.id) } }
+            if hidden { for id in members { _ = removeFromTree(id, in: ws.id) }; _ = sanitizeZoom(in: ws.id) }
             else if ws.layout == .bsp {
-                var target = bspSplitTarget(in: ws.id, excluding: nil)
-                for id in members where windows[id]?.isFloating == false && windows[id]?.isSuspended == false { insertTiled(id, in: ws.id, nextTo: target); target = id }
+                var target = bspSplitTarget(in: ws.id, excluding: nil), insertedAny = false
+                for id in members where windows[id]?.isFloating == false && windows[id]?.isSuspended == false {
+                    if workspace(ws.id)?.tree.contains(id) == false { insertedAny = true }
+                    insertTiled(id, in: ws.id, nextTo: target); target = id
+                }
+                if insertedAny { _ = clearZoom(in: ws.id) }
             }
             updateAppPane(for: pid, in: ws.id, replacing: prev)
         }
@@ -364,8 +441,8 @@ public struct WorkspaceState: Sendable {
     private mutating func setSuspension(_ id: WindowID, _ flag: WritableKeyPath<ManagedWindow, Bool>, to val: Bool) {
         guard let win = windows[id], win[keyPath: flag] != val, let ws = workspace(win.workspace) else { return }
         let prev = representative(for: win.pid, in: ws); windows[id]?[keyPath: flag] = val
-        if windows[id]?.isSuspended == true { _ = removeFromTree(id, in: ws.id) }
-        else if ws.layout == .bsp, windows[id]?.isFloating == false { insertTiled(id, in: ws.id, nextTo: bspSplitTarget(in: ws.id, excluding: id)) }
+        if windows[id]?.isSuspended == true { _ = removeFromTree(id, in: ws.id); _ = sanitizeZoom(in: ws.id) }
+        else if ws.layout == .bsp, windows[id]?.isFloating == false { insertTiled(id, in: ws.id, nextTo: bspSplitTarget(in: ws.id, excluding: id)); _ = clearZoom(in: ws.id) }
         updateAppPane(for: win.pid, in: ws.id, replacing: prev)
     }
 
@@ -388,6 +465,7 @@ public struct WorkspaceState: Sendable {
         if let f = focusedWindow, let w = windows[f], w.workspace == id, !w.isSuspended, !w.isFloating {
             let prev = representative(for: w.pid, in: ws); insertInOrder(f, in: id, atFront: true); updateAppPane(for: w.pid, in: id, replacing: prev)
         }
+        _ = clearZoom(in: id)
         modify(id) { $0.layout = mode }; rebuildTiling(of: id, order: placed)
         if let f = focusedWindow, windows[f]?.workspace == id { reveal(f) }; return Transition(layoutChanged: true)
     }
@@ -398,20 +476,20 @@ public struct WorkspaceState: Sendable {
         if win.isFloating {
             if ws.layout != .bsp { inheritFreeFrame(of: win, in: ws) }
             windows[id]?.isFloating = false; insertInOrder(id, in: ws.id, atFront: true)
-            if ws.layout == .bsp { insertTiled(id, in: ws.id, nextTo: bspSplitTarget(in: ws.id, excluding: id)) }
+            if ws.layout == .bsp { insertTiled(id, in: ws.id, nextTo: bspSplitTarget(in: ws.id, excluding: id)); _ = clearZoom(in: ws.id) }
             updateAppPane(for: win.pid, in: ws.id, replacing: prev); reveal(id)
         } else {
             guard let cell = tiledFrames(in: ws.id)[id], let area = area(of: ws.id) else { return .none }
             let sz = CGSize(width: max(cell.width * 0.8, area.width * 0.4), height: max(cell.height * 0.8, area.height * 0.45))
             windows[id]?.isFloating = true; windows[id]?.hasFloatFrame = true
             windows[id]?.frame = FrameMath.clamp(CGRect(x: cell.midX - sz.width / 2, y: cell.midY - sz.height / 2, width: sz.width, height: sz.height), to: area)
-            _ = removeFromTree(id, in: ws.id); updateAppPane(for: win.pid, in: ws.id, replacing: prev)
+            _ = removeFromTree(id, in: ws.id); _ = sanitizeZoom(in: ws.id); updateAppPane(for: win.pid, in: ws.id, replacing: prev)
         }
         return Transition(layoutChanged: true)
     }
 
     @discardableResult public mutating func windowRefusedCell(_ id: WindowID, actualSize: CGSize) -> Bool {
-        guard let w = windows[id], let cell = tiledFrames(in: w.workspace)[id] else { return false }
+        guard let w = windows[id], workspace(w.workspace)?.zoomedWindow != id, let cell = tiledFrames(in: w.workspace)[id] else { return false }
         let tol = PlacementCheck.tolerance; var m = w.minimumSize
         if actualSize.width > cell.width + tol { m.width = max(m.width, actualSize.width) }
         if actualSize.height > cell.height + tol { m.height = max(m.height, actualSize.height) }
@@ -423,7 +501,16 @@ public struct WorkspaceState: Sendable {
         if ws.layout == .stack, let cur = focusedWindow, ws.stack.contains(cur) {
             return (direction == .up || direction == .down) ? flipDeck(by: direction == .up ? 1 : -1) : .none
         }
-        let frames = placedFrames(in: wsID).filter { windows[$0.key]?.isSuspended == false && isVisible($0.key) }
+        let frames: [WindowID: CGRect]
+        if ws.layout == .bsp && ws.zoomedWindow != nil {
+            var combined = tiledFrames(in: wsID).filter { windows[$0.key]?.isSuspended == false }
+            for id in ws.windowOrder where combined[id] == nil {
+                if let w = windows[id], !w.isSuspended, isVisible(id) { combined[id] = w.frame }
+            }
+            frames = combined
+        } else {
+            frames = placedFrames(in: wsID).filter { windows[$0.key]?.isSuspended == false && isVisible($0.key) }
+        }
         let target: WindowID? = if let cur = focusedWindow, frames[cur] != nil {
             FrameMath.neighbor(of: cur, in: frames, toward: direction, recentFirst: ws.windowOrder)
         } else { ws.windowOrder.first { frames[$0] != nil } }
@@ -442,27 +529,27 @@ public struct WorkspaceState: Sendable {
     }
 
     private mutating func swapFocused(_ direction: Direction) -> Transition {
-        guard let (id, wsID) = focusedInTree,
+        guard let (id, wsID) = focusedInTree, workspace(wsID)?.zoomedWindow == nil,
               let other = FrameMath.neighbor(of: id, in: tiledFrames(in: wsID), toward: direction, recentFirst: workspace(wsID)?.windowOrder ?? []) else { return .none }
         modify(wsID) { $0.tree.swap(id, other) }; return Transition(layoutChanged: true)
     }
     private mutating func adjustFocusedSplit(by delta: Double) -> Transition {
-        guard let (id, wsID) = focusedInTree else { return .none }
+        guard let (id, wsID) = focusedInTree, workspace(wsID)?.zoomedWindow == nil else { return .none }
         var c = false; modify(wsID) { c = $0.tree.adjustRatio(of: id, by: delta) }; return c ? Transition(layoutChanged: true) : .none
     }
     private mutating func rotateFocused() -> Transition {
-        guard let (id, wsID) = focusedInTree else { return .none }
+        guard let (id, wsID) = focusedInTree, workspace(wsID)?.zoomedWindow == nil else { return .none }
         var c = false; modify(wsID) { c = $0.tree.rotate(around: id) }; return c ? Transition(layoutChanged: true) : .none
     }
     private mutating func balance() -> Transition {
-        guard let id = operationWorkspace, let ws = workspace(id), ws.layout == .bsp, !ws.tree.isEmpty else { return .none }
+        guard let id = operationWorkspace, let ws = workspace(id), ws.layout == .bsp, ws.zoomedWindow == nil, !ws.tree.isEmpty else { return .none }
         modify(id) { $0.tree.balance() }; return Transition(layoutChanged: true)
     }
 
     public enum TiledDrop: Equatable, Sendable { case swapped(with: WindowID), inserted(beside: WindowID, side: Direction), docked(Direction), snappedBack }
 
     public func dropTarget(for id: WindowID, at point: CGPoint) -> (window: WindowID?, frame: CGRect, zone: DropZone)? {
-        guard let w = windows[id], isTiled(id), let ws = workspace(w.workspace) else { return nil }
+        guard let w = windows[id], isTiled(id), let ws = workspace(w.workspace), ws.zoomedWindow == nil else { return nil }
         if ws.layout == .bsp, ws.tree.windows.count > 1, let a = area(of: ws.id), let side = DropZone.dock(at: point, in: a) {
             var tree = ws.tree; tree.remove(id); tree.insert(id, along: side)
             if let landing = tree.frame(of: id, in: a, gap: CGFloat(layout.innerGap)) { return (nil, landing, .dock(side)) }
@@ -487,13 +574,13 @@ public struct WorkspaceState: Sendable {
     }
 
     public func splits(in workspace: WorkspaceID) -> [BSPSplit] {
-        guard let ws = self.workspace(workspace), ws.layout == .bsp, let a = area(of: workspace) else { return [] }; return ws.tree.splits(in: a, gap: CGFloat(layout.innerGap))
+        guard let ws = self.workspace(workspace), ws.layout == .bsp, ws.zoomedWindow == nil, let a = area(of: workspace) else { return [] }; return ws.tree.splits(in: a, gap: CGFloat(layout.innerGap))
     }
     public func split(in workspace: WorkspaceID, at path: [Bool]) -> BSPSplit? {
-        guard let ws = self.workspace(workspace), ws.layout == .bsp, let a = area(of: workspace) else { return nil }; return ws.tree.split(at: path, in: a, gap: CGFloat(layout.innerGap))
+        guard let ws = self.workspace(workspace), ws.layout == .bsp, ws.zoomedWindow == nil, let a = area(of: workspace) else { return nil }; return ws.tree.split(at: path, in: a, gap: CGFloat(layout.innerGap))
     }
     @discardableResult public mutating func setSplitRatio(in workspace: WorkspaceID, at path: [Bool], to ratio: Double, from baseline: BSPTree? = nil) -> Bool {
-        guard self.workspace(workspace)?.layout == .bsp, let a = area(of: workspace) else { return false }
+        guard let ws = self.workspace(workspace), ws.layout == .bsp, ws.zoomedWindow == nil, let a = area(of: workspace) else { return false }
         let g = CGFloat(layout.innerGap); return changingTree(of: workspace, from: baseline) { $0.setRatio(at: path, to: ratio, in: a, gap: g) }
     }
     public mutating func resizeTiledWindow(_ id: WindowID, to frame: CGRect) -> Bool {
@@ -501,7 +588,7 @@ public struct WorkspaceState: Sendable {
         return resizeTiledWindow(id, to: frame, edges: FrameMath.movedEdges(from: c, to: frame, tolerance: 1))
     }
     public mutating func resizeTiledWindow(_ id: WindowID, to frame: CGRect, edges: Set<Direction>, from baseline: BSPTree? = nil) -> Bool {
-        guard let w = windows[id], isTiled(id), workspace(w.workspace)?.layout == .bsp, let a = area(of: w.workspace) else { return false }
+        guard let w = windows[id], isTiled(id), let ws = workspace(w.workspace), ws.layout == .bsp, ws.zoomedWindow == nil, let a = area(of: w.workspace) else { return false }
         let m = w.minimumSize; setMinimumSize(id, to: CGSize(width: min(m.width, frame.width), height: min(m.height, frame.height)))
         let g = CGFloat(layout.innerGap); return changingTree(of: w.workspace, from: baseline) { $0.resize(id, edges: edges, to: frame, in: a, gap: g) }
     }
@@ -511,7 +598,7 @@ public struct WorkspaceState: Sendable {
         change(&workspaces[i].tree); _ = fitMinimums(in: workspace, sharingShortfall: false); return workspaces[i].tree != before
     }
 
-    public mutating func restoreLayout(of id: WorkspaceID, mode: LayoutMode, tree: BSPTree, stack: WindowStack = WindowStack()) {
+    public mutating func restoreLayout(of id: WorkspaceID, mode: LayoutMode, tree: BSPTree, stack: WindowStack = WindowStack(), zoomedWindow: WindowID? = nil) {
         guard let ws = workspace(id) else { return }
         let eligible = Set(eligibleTilingWindows(in: ws))
         var reps = Dictionary(uniqueKeysWithValues: paneWindows(in: ws).compactMap { w in windows[w].map { ($0.pid, w) } }), restored: Set<Int32> = []
@@ -530,9 +617,12 @@ public struct WorkspaceState: Sendable {
             }
         }
         var stackSlots = savedSlots(stack.windows, in: id, representatives: reps)
-        modify(id) { $0.layout = mode; $0.tree = tree; $0.tree.prune(keeping: eligible); $0.stack = stack; $0.stack.remapWindows { stackSlots.removeValue(forKey: $0) } }
+        let prevZoom = ws.zoomedWindow
+        modify(id) { $0.layout = mode; $0.tree = tree; $0.tree.prune(keeping: eligible); $0.stack = stack; $0.stack.remapWindows { stackSlots.removeValue(forKey: $0) }; $0.zoomedWindow = zoomedWindow }
+        if zoomedWindow == nil || zoomedWindow != prevZoom { clearZoomEcho(in: id) }
         if mode == .float, let updated = workspace(id) { prepareFreeFrames(in: updated) }
         rebuildTiling(of: id)
+        _ = sanitizeZoom(in: id)
     }
 
     private func savedSlots(_ ids: [WindowID], in workspace: WorkspaceID, representatives: [Int32: WindowID]) -> [WindowID: WindowID] {
@@ -590,7 +680,7 @@ public struct WorkspaceState: Sendable {
         guard let w = windows[id], let ws = workspace(wsID) else { return }; let prev = representative(for: w.pid, in: ws)
         if ws.layout == .bsp {
             let st = bspSplitTarget(in: wsID, excluding: id); insertInOrder(id, in: wsID, atFront: atFront)
-            if !w.isFloating && !w.isSuspended { insertTiled(id, in: wsID, nextTo: st) }
+            if !w.isFloating && !w.isSuspended { insertTiled(id, in: wsID, nextTo: st); _ = clearZoom(in: wsID) }
             updateAppPane(for: w.pid, in: wsID, replacing: prev, seedFreeFrame: false)
         } else {
             let joined = !w.isFloating && inheritFreeFrame(of: w, in: ws)
@@ -601,8 +691,8 @@ public struct WorkspaceState: Sendable {
     @discardableResult private mutating func detach(_ w: ManagedWindow) -> Bool {
         guard let ws = workspace(w.workspace) else { return false }; let prev = representative(for: w.pid, in: ws)
         modify(ws.id) { $0.windowOrder.removeAll { $0 == w.id } }
-        let treeChg = removeFromTree(w.id, in: ws.id), appChg = updateAppPane(for: w.pid, in: ws.id, replacing: prev)
-        return ws.layout == .bsp ? treeChg : appChg
+        let treeChg = removeFromTree(w.id, in: ws.id), zoomChg = sanitizeZoom(in: ws.id), appChg = updateAppPane(for: w.pid, in: ws.id, replacing: prev)
+        return ws.layout == .bsp ? (treeChg || zoomChg) : appChg
     }
 
     @discardableResult private mutating func inheritFreeFrame(of w: ManagedWindow, in ws: Workspace) -> Bool {
@@ -669,22 +759,41 @@ public struct WorkspaceState: Sendable {
         focusSequence &+= 1
         lastFocusedRank[id] = focusSequence
     }
+    private mutating func clearZoomEcho(in wsID: WorkspaceID) {
+        guard !zoomEchoUntil.isEmpty, let i = workspaceIndex[wsID] else { return }
+        for id in workspaces[i].windowOrder { zoomEchoUntil[id] = nil }
+    }
+    @discardableResult private mutating func sanitizeZoom(in wsID: WorkspaceID) -> Bool {
+        guard let i = workspaceIndex[wsID], let z = workspaces[i].zoomedWindow else { return false }
+        let ws = workspaces[i]
+        let valid = ws.layout == .bsp && ws.tree.windows.count >= 2 && ws.tree.contains(z)
+            && windows[z].map { $0.workspace == wsID && !$0.isSuspended && !$0.isFloating } == true
+        return valid ? false : clearZoom(in: wsID)
+    }
+    @discardableResult private mutating func clearZoom(in wsID: WorkspaceID) -> Bool {
+        guard let i = workspaceIndex[wsID], workspaces[i].zoomedWindow != nil else { return false }
+        workspaces[i].zoomedWindow = nil; clearZoomEcho(in: wsID); return true
+    }
     private mutating func selectWindow(_ win: ManagedWindow, in ws: Workspace, on display: DisplayID) -> Bool {
         let prev = representative(for: win.pid, in: ws); focusedWindow = win.id; focusedDisplay = display; touchFocusRank(win.id); insertInOrder(win.id, in: ws.id, atFront: true)
+        let unzoomed = (ws.layout == .bsp && ws.zoomedWindow != nil && ws.tree.contains(win.id) && ws.zoomedWindow != win.id) ? clearZoom(in: ws.id) : false
         let replaced = updateAppPane(for: win.pid, in: ws.id, replacing: prev), revealed = reveal(win.id)
-        return (ws.layout != .bsp && replaced) || revealed
+        return (ws.layout != .bsp && replaced) || revealed || unzoomed
     }
     @discardableResult private mutating func reveal(_ id: WindowID) -> Bool {
         guard let w = windows[id], workspace(w.workspace)?.layout == .stack else { return false }
         var m = false; modify(w.workspace) { m = $0.stack.bringToFront(id) }; return m
     }
+    private func isTuckedByZoom(_ id: WindowID, in ws: Workspace) -> Bool {
+        ws.layout == .bsp && ws.zoomedWindow != nil && ws.tree.contains(id) && ws.zoomedWindow != id
+    }
     private func nextFocus(in id: WorkspaceID) -> WindowID? {
         guard let ws = workspace(id) else { return nil }
-        return (ws.layout == .stack ? ws.stack.front : nil) ?? ws.windowOrder.first { windows[$0]?.isSuspended == false }
+        return (ws.layout == .stack ? ws.stack.front : nil) ?? ws.windowOrder.first { windows[$0]?.isSuspended == false && !isTuckedByZoom($0, in: ws) }
     }
     private func soleRemainingAppFocus(in id: WorkspaceID) -> WindowID? {
         guard let ws = workspace(id) else { return nil }; var solePID: Int32?
-        for wid in ws.windowOrder { guard let w = windows[wid], !w.isSuspended else { continue }; if let e = solePID { if e != w.pid { return nil } } else { solePID = w.pid } }
+        for wid in ws.windowOrder { guard let w = windows[wid], !w.isSuspended, !isTuckedByZoom(wid, in: ws) else { continue }; if let e = solePID { if e != w.pid { return nil } } else { solePID = w.pid } }
         return solePID != nil ? nextFocus(in: id) : nil
     }
     private mutating func insertInOrder(_ w: WindowID, in id: WorkspaceID, atFront: Bool) {
