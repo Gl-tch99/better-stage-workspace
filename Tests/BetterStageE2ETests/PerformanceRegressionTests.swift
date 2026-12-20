@@ -178,20 +178,25 @@ struct PerformanceRegressionTests {
         }
         #expect(slowEntered.get() == true)
 
-        // Placement `readFrames` on the placement queue must complete rapidly without waiting on `readTitles`.
-        let framesDone = LockedBox(false)
-        let t0 = ContinuousClock.now
-        placer.readFrames([]) { _ in
-            framesDone.withLock { $0 = true }
+        // Measure the placement worker directly. Other AppKit tests can occupy the
+        // main actor between the frame read and delivery of its completion.
+        let frame = CGRect(x: 20, y: 30, width: 640, height: 480)
+        let latency = LockedBox<Duration?>(nil)
+        let frames = LockedBox<[WindowID: CGRect]?>(nil)
+        let start = ContinuousClock.now
+        placer.readFrame = { _ in
+            latency.withLock { $0 = ContinuousClock.now - start }
+            return frame
         }
-        while !framesDone.get() && Date() < deadline {
+        placer.readFrames([(id: w1, pid: 7001, element: el)]) { result in
+            frames.withLock { $0 = result }
+        }
+        while frames.get() == nil && Date() < deadline {
             try await Task.sleep(for: .milliseconds(5))
         }
-        let elapsed = ContinuousClock.now - t0
-        let elapsedMs = Double(elapsed.components.seconds) * 1000.0 + Double(elapsed.components.attoseconds) / 1e15
-        #expect(framesDone.get() == true)
+        #expect(frames.get() == [w1: frame])
         #expect(stalledDone.get() == false)
-        #expect(elapsedMs < 100.0)
+        #expect(latency.get().map { $0 < .milliseconds(100) } == true)
 
         // Out-of-order / superseded reads: batch 2 finishes with "FreshTitle" before batch 1 unblocks.
         titleByPID.withLock { $0[99] = "FreshTitle" }
@@ -362,11 +367,14 @@ struct PerformanceRegressionTests {
         // 2,000 pointerMoved events on multi-window BSP finish well under budget (< 3ms).
         _ = coord.state.switchTo(workspaces[0].id, now: .distantPast)
         coord.refreshStage(animated: false)
-        let storm = measureMs(iterations: 2000) { coord.pointerMoved() }
-        #expect(storm.totalMs < 3.0)
+        let storm = ContinuousClock().measure {
+            for _ in 0..<2000 { coord.pointerMoved() }
+        }
+        #expect(storm < .milliseconds(3))
+        #expect(coord.stage.pointerThrottleWork != nil)
     }
 
-    @Test func dragSplitAndLazyStageCardsSkipHiddenWork() throws {
+    @Test func dragSplitAndLazyStageCardsSkipHiddenWork() async throws {
         _ = NSApplication.shared
         let prev = SettingsStore.demo
         let prevLang = L10n.language
@@ -390,15 +398,26 @@ struct PerformanceRegressionTests {
 
         let split = try #require(coord.state.splits(in: bspWS).first)
         coord.stage.splitHandle.show(split, accent: StageColor.palette[0])
-        var step = 0
-        let dragStats = measureMs(iterations: 200) {
-            let delta = CGFloat((step % 40) - 20) * 3.0
-            step += 1
-            coord.dragSplit(split, to: CGPoint(x: split.divider.midX + delta, y: split.divider.midY + delta))
+        let panel = try #require(coord.stage.splitHandle.handleView.window)
+        let initialFrame = panel.frame
+        let drag = ContinuousClock().measure {
+            for step in 0..<200 {
+                let delta = CGFloat((step % 40) - 20) * 3.0
+                coord.dragSplit(split, to: CGPoint(x: split.divider.midX + delta, y: split.divider.midY + delta))
+            }
         }
+        #expect(drag < .milliseconds(35))
+        let moved = try #require(coord.state.split(in: bspWS, at: split.path))
+        #expect(moved.divider != split.divider)
+        #expect(coord.stage.splitHandle.split == moved)
+        #expect(panel.frame == initialFrame)
+
+        // Run the queued panel move and verify it used the final divider.
+        await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
+        let divider = ScreenSpace.toCocoa(moved.divider)
+        #expect(abs(panel.frame.midX - divider.midX) <= 1)
+        #expect(abs(panel.frame.midY - divider.midY) <= 1)
         coord.splitDragEnded()
-        // Before baseline was 61.00ms total; After stays well under budget (< 35ms even under parallel test load).
-        #expect(dragStats.totalMs < 35.0)
 
         // Opening overview clears stageCardsDirty and populates slots on demand.
         coord.openOverview()

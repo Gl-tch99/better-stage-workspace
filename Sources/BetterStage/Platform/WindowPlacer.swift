@@ -24,6 +24,7 @@ final class WindowPlacer: @unchecked Sendable {
     private var newest: [WindowID: UInt64] = [:], serial: UInt64 = 0, generation: UInt64 = 0, titleSerial: UInt64 = 0, latestTitleSerial: [WindowID: UInt64] = [:]
     private var enhancedUICache = EnhancedUICache()
 
+    var readFrame: @Sendable (AXUIElement) -> CGRect? = { $0.frame }
     var readTitle: @Sendable (AXUIElement) -> String? = { $0.title }
     var readEnhancedUI: @Sendable (pid_t, AXUIElement) -> Bool? = { _, app in app.bool(WindowPlacer.enhancedUserInterface) }
     var writeEnhancedUI: @Sendable (pid_t, AXUIElement, Bool) -> Void = { _, app, v in app.setBool(WindowPlacer.enhancedUserInterface, v) }
@@ -56,10 +57,11 @@ final class WindowPlacer: @unchecked Sendable {
     }
 
     func readFrames(_ windows: [(id: WindowID, pid: pid_t, element: AXUIElement)], completion: @escaping @Sendable @MainActor ([WindowID: CGRect]) -> Void) {
+        let readFrame = self.readFrame
         queue.async {
             let groups = Array(Dictionary(grouping: windows, by: \.pid).values), frames = Collector<[WindowID: CGRect]>([:])
             DispatchQueue.concurrentPerform(iterations: groups.count) { i in
-                for w in groups[i] { if let f = w.element.frame { frames.update { $0[w.id] = f } } }
+                for w in groups[i] { if let f = readFrame(w.element) { frames.update { $0[w.id] = f } } }
             }
             let result = frames.value
             DispatchQueue.main.async { MainActor.assumeIsolated { completion(result) } }

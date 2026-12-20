@@ -104,14 +104,14 @@ struct DockAndMenuBarActivationTests {
         }
     }
 
-    private func clickDock(_ env: Env, at point: CGPoint = CGPoint(x: 1568, y: 400), target: SystemClickTarget?) async throws {
+    private func clickDock(_ env: Env, at point: CGPoint = CGPoint(x: 1568, y: 400), target: SystemClickTarget?) {
         env.resolverHandler.value = { _, kind, completion in
             guard kind == .dock else { completion(nil); return }
             completion(target)
         }
         env.mousePoint.value = point
+        // The resolver completes synchronously. Yielding here can turn a tap into a long press.
         env.coord.mouseButton(down: true)
-        try await Task.sleep(for: .milliseconds(15))
         env.coord.mouseButton(down: false)
     }
 
@@ -170,7 +170,7 @@ struct DockAndMenuBarActivationTests {
         env.activatedCalls.value.removeAll()
 
         // Dock click resolves 7101 while AXFocusedWindow is still nil.
-        try await clickDock(env, target: .dockApp(pid: 7101, bundleID: "com.test.app1"))
+        clickDock(env, target: .dockApp(pid: 7101, bundleID: "com.test.app1"))
         #expect(env.coord.state.activeWorkspace[1] == env.ws1)
         #expect(env.coord.observedFocus == WindowID(101))
         #expect(env.unhiddenCalls.value == [7101])
@@ -206,7 +206,7 @@ struct DockAndMenuBarActivationTests {
         #expect(env.coord.state.activeWorkspace[1] == env.ws2)
 
         // Active ws2 already has 202 of pid 7201 -> stays on ws2 and focuses 202.
-        try await clickDock(env, target: .dockApp(pid: 7201, bundleID: nil))
+        clickDock(env, target: .dockApp(pid: 7201, bundleID: nil))
         #expect(env.coord.state.activeWorkspace[1] == env.ws2)
         #expect(env.coord.observedFocus == WindowID(202))
 
@@ -215,7 +215,7 @@ struct DockAndMenuBarActivationTests {
         _ = env.coord.state.switchTo(env.ws3, now: Date(timeIntervalSince1970: 103))
         registerWindow(env.coord, id: 204, pid: 7203)
         await reconcileAndWait(env.coord, focus: WindowID(204))
-        try await clickDock(env, target: .dockApp(pid: 7201, bundleID: nil))
+        clickDock(env, target: .dockApp(pid: 7201, bundleID: nil))
         #expect(env.coord.state.activeWorkspace[1] == env.ws1)
         #expect(env.coord.observedFocus == WindowID(201))
     }
@@ -238,7 +238,7 @@ struct DockAndMenuBarActivationTests {
         registerWindow(env.coord, id: 303, pid: 7303)
         await reconcileAndWait(env.coord, focus: WindowID(303))
 
-        try await clickDock(env, target: .dockApp(pid: 7301, bundleID: nil))
+        clickDock(env, target: .dockApp(pid: 7301, bundleID: nil))
         #expect(env.coord.state.activeWorkspace[1] == env.ws3)
         #expect(env.coord.state.workspace(env.ws3)?.stack.front == WindowID(301))
         #expect(env.coord.observedFocus == WindowID(301))
@@ -259,7 +259,7 @@ struct DockAndMenuBarActivationTests {
         registerWindow(env.coord, id: 402, pid: 7402)
         await reconcileAndWait(env.coord, focus: WindowID(402))
 
-        try await clickDock(env, target: .dockApp(pid: 7401, bundleID: nil))
+        clickDock(env, target: .dockApp(pid: 7401, bundleID: nil))
         #expect(env.coord.state.activeWorkspace[1] == env.ws1)
         #expect(env.coord.observedFocus == WindowID(401))
     }
@@ -280,7 +280,7 @@ struct DockAndMenuBarActivationTests {
 
         // App 7501 is already frontmost (no didActivate will fire).
         env.frontmost.value = 7501
-        try await clickDock(env, target: .dockApp(pid: 7501, bundleID: nil))
+        clickDock(env, target: .dockApp(pid: 7501, bundleID: nil))
         #expect(env.coord.state.activeWorkspace[1] == env.ws1)
         #expect(env.coord.observedFocus == WindowID(501))
     }
@@ -301,7 +301,7 @@ struct DockAndMenuBarActivationTests {
         await reconcileAndWait(env.coord, focus: WindowID(602))
 
         // Part A: Clicking the app icon in Dock deminiaturizes 601 and switches to ws1.
-        try await clickDock(env, target: .dockApp(pid: 7601, bundleID: nil))
+        clickDock(env, target: .dockApp(pid: 7601, bundleID: nil))
         #expect(env.deminiaturizedCalls.value == [WindowID(601)])
         #expect(env.coord.state.activeWorkspace[1] == env.ws1)
         #expect(env.coord.state.windows[WindowID(601)]?.isMinimized == false)
@@ -312,7 +312,7 @@ struct DockAndMenuBarActivationTests {
         _ = env.coord.state.switchTo(env.ws2, now: .distantPast)
         await reconcileAndWait(env.coord, focus: WindowID(602))
         env.coord.observedFocus = WindowID(602)
-        try await clickDock(env, target: .dockMinimizedWindow(title: "Doc"))
+        clickDock(env, target: .dockMinimizedWindow(title: "Doc"))
         env.coord.trackerWindowMinimized(WindowID(601), minimized: false)
         #expect(env.coord.state.activeWorkspace[1] == env.ws1)
         #expect(env.coord.observedFocus == WindowID(601))
@@ -330,7 +330,7 @@ struct DockAndMenuBarActivationTests {
         registerWindow(env.coord, id: 702, pid: 7702)
         await reconcileAndWait(env.coord, focus: WindowID(702))
 
-        try await clickDock(env, target: .dockApp(pid: 7799, bundleID: "com.test.empty"))
+        clickDock(env, target: .dockApp(pid: 7799, bundleID: "com.test.empty"))
         #expect(env.coord.state.activeWorkspace[1] == env.ws2)
         #expect(env.activatedCalls.value.isEmpty)
 
@@ -667,7 +667,7 @@ struct DockAndMenuBarActivationTests {
         await reconcileAndWait(env.coord, focus: WindowID(1702))
         env.activatedCalls.value.removeAll()
 
-        try await clickDock(env, target: .dockApp(pid: 8701, bundleID: nil))
+        clickDock(env, target: .dockApp(pid: 8701, bundleID: nil))
         #expect(env.coord.state.activeWorkspace[1] == env.ws1)
         #expect(env.coord.observedFocus == WindowID(1701))
         #expect(env.activatedCalls.value == [8701])
@@ -707,13 +707,6 @@ struct DockAndMenuBarActivationTests {
         e.coord.mouseButton(down: true)
         e.coord.mouseButton(down: false)
         return saved.value!
-    }
-
-    // Queue a read behind the submitted placements without triggering another layout.
-    private func waitForPlacements(_ coord: Coordinator) async {
-        await withCheckedContinuation { done in
-            coord.supervisor.readFrames([]) { _ in done.resume() }
-        }
     }
 
     @Test func dockAppClickWhileParkingKeepsTheRealFocusNotification() async throws {
@@ -877,7 +870,7 @@ struct DockAndMenuBarActivationTests {
         _ = c.state.switchTo(e.ws3, now: Date())
         registerWindow(c, id: 103, pid: 7103)
         e.frontmost.value = 7101
-        try await clickDock(e, target: .dockMinimizedWindow(title: "README.md"))
+        clickDock(e, target: .dockMinimizedWindow(title: "README.md"))
         c.trackerWindowMinimized(WindowID(102), minimized: false)
         #expect(e.activatedCalls.value.isEmpty)
         c.trackerWindowMinimized(WindowID(101), minimized: false)
@@ -958,7 +951,7 @@ struct DockAndMenuBarActivationTests {
         registerWindow(c, id: 102, pid: 7102)
         _ = c.state.switchTo(e.ws1, now: .distantPast)
         registerWindow(c, id: 103, pid: 7103)
-        try await clickDock(e, target: .dockApp(pid: 7101, bundleID: nil))
+        clickDock(e, target: .dockApp(pid: 7101, bundleID: nil))
         #expect(e.activatedCalls.value == [7101])
         e.mousePoint.value = CGPoint(x: 450, y: 450)
         c.mouseButton(down: true)
@@ -984,7 +977,7 @@ struct DockAndMenuBarActivationTests {
         _ = c.state.switchTo(e.ws2, now: Date())
         registerWindow(c, id: 102, pid: 7102)
         e.frontmost.value = 7101
-        try await clickDock(e, target: .dockMinimizedWindow(title: nil))
+        clickDock(e, target: .dockMinimizedWindow(title: nil))
         c.trackerWindowMinimized(WindowID(101), minimized: false)
         c.trackerApplication(7101, hidden: false)
         c.trackerWindowFocused(WindowID(101))
@@ -1051,7 +1044,7 @@ struct DockAndMenuBarActivationTests {
         e.frontmost.value = 7101
         e.focusedWindowByPID.value[7101] = WindowID(102)
         c.trackerWindowFocused(WindowID(102))
-        try await clickDock(e, target: .dockMinimizedWindow(title: "Target document"))
+        clickDock(e, target: .dockMinimizedWindow(title: "Target document"))
         c.trackerWindowMinimized(WindowID(101), minimized: false)
         e.focusedWindowByPID.value[7101] = WindowID(101)
         c.trackerWindowFocused(WindowID(101))
@@ -1077,7 +1070,7 @@ struct DockAndMenuBarActivationTests {
         registerWindow(c, id: 103, pid: 7102)
         e.frontmost.value = 7102
         c.trackerWindowFocused(WindowID(103))
-        try await clickDock(e, target: .dockMinimizedWindow(title: "README.md"))
+        clickDock(e, target: .dockMinimizedWindow(title: "README.md"))
         c.trackerWindowMinimized(WindowID(102), minimized: false)
         #expect(e.activatedCalls.value.isEmpty)
         #expect(c.state.activeWorkspace[1] == e.ws3)
@@ -1219,7 +1212,7 @@ struct DockAndMenuBarActivationTests {
         e.frontmost.value = 7101
         e.focusedWindowByPID.value[7101] = WindowID(102)
         c.trackerWindowFocused(WindowID(102))
-        try await clickDock(e, target: .dockMinimizedWindow(title: "Target document"))
+        clickDock(e, target: .dockMinimizedWindow(title: "Target document"))
         // AX already returns the clicked window at restore time. No second focus event.
         e.focusedWindowByPID.value[7101] = WindowID(101)
         c.trackerWindowMinimized(WindowID(101), minimized: false)
@@ -1275,7 +1268,7 @@ struct DockAndMenuBarActivationTests {
         registerWindow(c, id: 103, pid: 7102)
         e.frontmost.value = 7102
         c.trackerFocusLeftManagedWindows(dialogOwnerPID: 7102)
-        try await clickDock(e, target: .dockMinimizedWindow(title: "README.md"))
+        clickDock(e, target: .dockMinimizedWindow(title: "README.md"))
         // The original frontmost process restores its other document in the background.
         c.trackerWindowMinimized(WindowID(102), minimized: false)
         #expect(c.state.activeWorkspace[1] == e.ws3)
@@ -1302,7 +1295,7 @@ struct DockAndMenuBarActivationTests {
         e.frontmost.value = 7103
         c.trackerWindowFocused(WindowID(103))
 
-        try await clickDock(e, target: .dockMinimizedWindow(title: "README.md"))
+        clickDock(e, target: .dockMinimizedWindow(title: "README.md"))
         e.frontmost.value = 7101
         c.trackerWindowMinimized(WindowID(101), minimized: false)
         c.trackerWindowMinimized(WindowID(102), minimized: false)
@@ -1509,7 +1502,7 @@ struct DockAndMenuBarActivationTests {
         e.frontmost.value = 7101
         c.trackerWindowFocused(WindowID(103))
 
-        try await clickDock(e, target: .dockMinimizedWindow(title: "README.md"))
+        clickDock(e, target: .dockMinimizedWindow(title: "README.md"))
         // Background process restores first with its own AXMainWindow while 7101 remains frontmost.
         e.focusedWindowByPID.value[7102] = WindowID(102)
         c.trackerWindowMinimized(WindowID(102), minimized: false)
@@ -1544,7 +1537,7 @@ struct DockAndMenuBarActivationTests {
         e.frontmost.value = 7103
         c.trackerWindowFocused(WindowID(103))
 
-        try await clickDock(e, target: .dockMinimizedWindow(title: "README.md"))
+        clickDock(e, target: .dockMinimizedWindow(title: "README.md"))
         e.frontmost.value = 7101
         c.trackerWindowFocused(WindowID(101))
         c.trackerWindowMinimized(WindowID(101), minimized: false)
@@ -1638,7 +1631,7 @@ struct DockAndMenuBarActivationTests {
         registerWindow(c, id: 103, pid: 7103)
         e.frontmost.value = 7103
         c.trackerWindowFocused(WindowID(103))
-        try await clickDock(e, target: .dockMinimizedWindow(title: "README.md"))
+        clickDock(e, target: .dockMinimizedWindow(title: "README.md"))
         e.frontmost.value = nil
         e.focusedWindowByPID.value[7102] = WindowID(102)
         c.trackerWindowMinimized(WindowID(102), minimized: false)
@@ -1739,7 +1732,7 @@ struct DockAndMenuBarActivationTests {
         e.frontmost.value = 7103
         c.trackerWindowFocused(WindowID(103))
 
-        try await clickDock(e, target: .dockMinimizedWindow(title: "Target document"))
+        clickDock(e, target: .dockMinimizedWindow(title: "Target document"))
         e.frontmost.value = 7101
         e.focusedWindowByPID.value[7101] = WindowID(102)
         c.trackerWindowFocused(WindowID(102))
@@ -2005,7 +1998,7 @@ struct DockAndMenuBarActivationTests {
         registerWindow(c, id: 103, pid: 7103)
         e.frontmost.value = 7103
         c.trackerWindowFocused(WindowID(103))
-        try await clickDock(e, target: .dockMinimizedWindow(title: "README.md"))
+        clickDock(e, target: .dockMinimizedWindow(title: "README.md"))
         e.frontmost.value = 7101
         c.trackerWindowFocused(WindowID(101))
         c.trackerWindowFocused(WindowID(102))
@@ -2172,7 +2165,7 @@ struct DockAndMenuBarActivationTests {
 
         // Background AX reports stale 201 (ws1) even though active ws2 has 202 of pid 7201.
         env.focusedWindowByPID.value[7201] = WindowID(201)
-        try await clickDock(env, target: .dockApp(pid: 7201, bundleID: nil))
+        clickDock(env, target: .dockApp(pid: 7201, bundleID: nil))
         #expect(env.coord.state.activeWorkspace[1] == env.ws2)
         #expect(env.coord.observedFocus == WindowID(202))
 
@@ -2205,7 +2198,7 @@ struct DockAndMenuBarActivationTests {
         env.coord.observedFocus = WindowID(612)
 
         // Click Dock thumbnail for "Doc A"; while pending, background "Doc B" deminiaturizes -> ignored & does NOT consume "Doc A".
-        try await clickDock(env, target: .dockMinimizedWindow(title: "Doc A"))
+        clickDock(env, target: .dockMinimizedWindow(title: "Doc A"))
         env.coord.trackerWindowMinimized(WindowID(613), minimized: false)
         #expect(env.coord.state.activeWorkspace[1] == env.ws2)
         #expect(env.coord.observedFocus == WindowID(612))
@@ -2371,7 +2364,7 @@ struct DockAndMenuBarActivationTests {
         env.coord.applySettings()
 
         // Dock click with nil AX focus must still jump to ws2 (2002), not fall back to ws1 (2001).
-        try await clickDock(env, target: .dockApp(pid: 9001, bundleID: nil))
+        clickDock(env, target: .dockApp(pid: 9001, bundleID: nil))
         let activeAfter = env.coord.state.activeWorkspace[1].flatMap { env.coord.state.workspace($0)?.index }
         #expect(activeAfter == 2)
         #expect(env.coord.observedFocus == WindowID(2002))

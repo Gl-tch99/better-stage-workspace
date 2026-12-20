@@ -140,6 +140,7 @@ final class DropZonesController {
 @MainActor
 final class SplitHandleController {
     private let panel = OverlayPanel(level: .floating), view = SplitHandleView(); private(set) var split: BSPSplit?; private var hideWork: DispatchWorkItem?
+    private var followPending = false
     var onDrag: (BSPSplit, CGPoint) -> Void = { _, _ in }, onDragEnded: () -> Void = {}, onDoubleClick: (BSPSplit) -> Void = { _ in }
     init() {
         panel.contentView = view; view.onDrag = { [weak self] p in if let self, let s = self.split { self.onDrag(s, p) } }
@@ -155,7 +156,19 @@ final class SplitHandleController {
         panel.ignoresMouseEvents = false; panel.place(Self.handleFrame(split)); view.accent = accent; view.axis = split.axis
         if prev == nil || !panel.isVisible { panel.alphaValue = 0; panel.orderFrontRegardless(); panel.fade(to: 1, duration: 0.15) }
     }
-    func follow(_ split: BSPSplit) { self.split = split; panel.place(Self.handleFrame(split)) }
+    func follow(_ split: BSPSplit) {
+        self.split = split
+        // Keep drag calculations current, but send only the latest position to
+        // WindowServer when multiple events arrive in the same main-queue turn.
+        guard !followPending else { return }
+        followPending = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.followPending = false
+            guard let current = self.split else { return }
+            self.panel.place(Self.handleFrame(current))
+        }
+    }
     func hide(after delay: TimeInterval = 0) {
         guard !view.dragging, delay == 0 || hideWork == nil else { return }; hideWork?.cancel()
         let work = DispatchWorkItem { [weak self] in

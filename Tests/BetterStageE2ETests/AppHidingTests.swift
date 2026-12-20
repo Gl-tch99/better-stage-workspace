@@ -1176,7 +1176,7 @@ struct AppHidingTests {
             #expect(c.observedFocus == nil)
         }
         c.select(env.ws2)
-        try await Task.sleep(for: .milliseconds(250))
+        await waitForPlacements(c)
         #expect(c.state.activeWorkspace[1] == env.ws2)
         #expect(!c.supervisor.isPlacing(WindowID(4101)))
         #expect(handoffs.value == [9411])
@@ -1186,7 +1186,7 @@ struct AppHidingTests {
         handoffs.value.removeAll()
         c.select(env.ws2)
         c.select(env.ws1)
-        try await Task.sleep(for: .milliseconds(200))
+        await waitForPlacements(c)
         #expect(c.state.activeWorkspace[1] == env.ws1)
         #expect(handoffs.value.isEmpty)
     }
