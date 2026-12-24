@@ -32,9 +32,9 @@ public struct StoredSettings: Codable, Sendable {
         public init(from decoder: Decoder) throws { self.init(); defaultMode = try decoder.container(keyedBy: SettingKey.self).lenient("default") }
     }
     public struct Gaps: Codable, Sendable {
-        public var outer: Double?, inner: Double?
+        public var outer: Double?, inner: Double?, padding: Double?
         public init() {}
-        public init(from decoder: Decoder) throws { self.init(); let c = try decoder.container(keyedBy: SettingKey.self); outer = c.lenient("outer"); inner = c.lenient("inner") }
+        public init(from decoder: Decoder) throws { self.init(); let c = try decoder.container(keyedBy: SettingKey.self); outer = c.lenient("outer"); inner = c.lenient("inner"); padding = c.lenient("padding") }
     }
     public struct Shelf: Codable, Sendable {
         public var pinned: Bool?
@@ -189,6 +189,7 @@ public enum ConfigLoader {
         if let k = parse(file.overviewKey, OverviewKey.init(rawValue:), { t("Overview key \"\($0)\" is invalid; expected option or off", "总览键“\($0)”无效，可选 option、off") }) { stage.overviewKey = k }
         if let f = file.fanDeckOnHold { stage.fanDeckOnHold = f }
         stage.holdDelay = clamp(file.holdDelay, holdDelayRange, stage.holdDelay); stage.gap = clamp(file.gaps?.outer, gapRange, stage.gap)
+        stage.padding = clamp(file.gaps?.padding, gapRange, stage.padding)
         layout.innerGap = clamp(file.gaps?.inner, gapRange, layout.innerGap)
         var dim = DimSettings(); if let e = file.dimInactiveWindows { dim.enabled = e }; dim.amount = clamp(file.dimAmount, dimRange, dim.amount)
         let containerStyle = parse(file.container?.style, ContainerStyle.init(configValue:)) { t("Container style \"\($0)\" is invalid; expected glass or regular. Using glass", "容器效果“\($0)”无效，可选 glass、regular，已使用通透玻璃") } ?? .glass

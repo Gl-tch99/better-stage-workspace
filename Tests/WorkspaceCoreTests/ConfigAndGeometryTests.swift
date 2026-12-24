@@ -93,6 +93,12 @@ struct GeometryTests {
         #expect(StageGeometry.taskbarFrame(visibleFrame: visible) == CGRect(x: 0, y: 956, width: 1600, height: 44))
     }
 
+    @Test func zeroOuterMarginAndInsetLetWindowsReachTheEdges() {
+        let settings = StageSettings(gap: 0, padding: 0)
+        #expect(StageGeometry.availableFrame(visibleFrame: visible, settings: settings)
+                == StageGeometry.workspaceGlassFrame(visibleFrame: visible, settings: settings))
+    }
+
     @Test(arguments: [
         (0.0, CGSize(width: 12, height: 100), CGRect(x: 105.5, y: -8, width: 1, height: 32)),
         (0.0, CGSize(width: 100, height: 54), CGRect(x: 112, y: -15.5, width: 76, height: 1)),

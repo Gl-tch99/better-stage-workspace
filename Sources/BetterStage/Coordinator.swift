@@ -8,6 +8,7 @@ final class Coordinator: WindowTrackerDelegate {
     var warnings: [String] = []
     let demo: DemoContent?
     let tracker = WindowTracker(), supervisor: PlacementSupervisor, hotkeys = HotkeyCenter(), dimmer = Dimmer(), recovery: RecoveryStore
+    private let workspacePresetStore = WorkspacePresetStore()
     lazy var stage = StageSurfaces()
 
     var cardTitles: [WindowID: String] = [:], titleGenerations: [WindowID: UInt64] = [:], titleGenerationCounter: UInt64 = 0
@@ -2224,5 +2225,440 @@ final class Coordinator: WindowTrackerDelegate {
     func scheduleRecoverySave() {
         guard !isShutDown, demo == nil, !saveScheduled else { return }; saveScheduled = true
         after(0.5) { [weak self] in guard let self, !self.isShutDown else { return }; self.saveScheduled = false; self.recovery.saveLater(self.state, stageHiddenPIDs: self.stageHiddenPIDs) }
+    }
+
+
+    func saveWorkspacePreset(named name: String) {
+        let presetName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !presetName.isEmpty else { return }
+
+        // Give every currently managed window a stable ID for this preset.
+        var presetIDs: [WindowID: UUID] = [:]
+
+        for window in state.windows.values {
+            presetIDs[window.id] = UUID()
+        }
+
+        // Convert the live BSP tree from WindowIDs to preset UUIDs.
+        func convertTree(_ node: BSPNode) -> PresetTreeNode? {
+            switch node {
+                case .leaf(let windowID):
+                guard let id = presetIDs[windowID] else { return nil }
+                return .leaf(id)
+
+                case .split(let axis, let ratio, let first, let second):
+                let convertedFirst = convertTree(first)
+                let convertedSecond = convertTree(second)
+
+                guard let firstNode = convertedFirst else {
+                    return convertedSecond
+                }
+
+                guard let secondNode = convertedSecond else {
+                    return firstNode
+                }
+
+                return .split(
+                    axis: axis,
+                    ratio: ratio,
+                    first: firstNode,
+                    second: secondNode
+                )
+            }
+        }
+
+        // Save connected display information.
+        let presetDisplays = state.displays.map { display in
+            PresetDisplay(
+                name: display.name,
+                width: Double(display.visibleFrame.width),
+                height: Double(display.visibleFrame.height)
+            )
+        }
+
+        // Disambiguate windows belonging to the same app with the same title.
+        var occurrences: [String: Int] = [:]
+        var presetWindows: [PresetWindow] = []
+
+        for window in state.windows.values.sorted(by: { $0.id < $1.id }) {
+            guard let presetID = presetIDs[window.id] else { continue }
+
+            let workspace = state.workspace(window.workspace)
+            let display = workspace?.display.flatMap { displayID in
+                state.displays.first { $0.id == displayID }
+            } ?? state.displays.first {
+                $0.frame.intersects(window.frame)
+            }
+
+            guard let display else { continue }
+
+            let area = display.visibleFrame
+            guard area.width > 0, area.height > 0 else { continue }
+
+            let trackedWindow = tracker.describe(window.id)
+            let savedFrame = trackedWindow?.frame ?? window.frame
+
+            let windowTitle = trackedWindow?.title ?? title(of: window.id)
+            let bundleID = trackedWindow?.bundleID ?? window.bundleID
+
+            let identityKey = "\(bundleID ?? "")|\(windowTitle ?? "")"
+            let occurrence = occurrences[identityKey, default: 0]
+            occurrences[identityKey] = occurrence + 1
+
+            presetWindows.append(
+                PresetWindow(
+                    id: presetID,
+                    bundleID: bundleID,
+                    title: windowTitle,
+                    occurrence: occurrence,
+                    workspaceIndex: workspace?.index ?? 1,
+                    displayName: display.name,
+                    x: Double((savedFrame.minX - area.minX) / area.width),
+                    y: Double((savedFrame.minY - area.minY) / area.height),
+                    width: Double(savedFrame.width / area.width),
+                    height: Double(savedFrame.height / area.height),
+                    isFloating: window.isFloating
+                )
+            )
+        }
+
+    // Save each workspace's layout and window ordering.
+        let presetWorkspaces = state.workspaces.map { workspace in
+            PresetWorkspace(
+                workspaceIndex: workspace.index,
+                displayName: workspace.display.flatMap { displayID in
+                    state.displays.first { $0.id == displayID }?.name
+                },
+                layout: workspace.layout,
+                tree: workspace.tree.root.flatMap { convertTree($0) },
+                stack: workspace.stack.windows.compactMap { presetIDs[$0] },
+                zoomedWindowID: workspace.zoomedWindow.flatMap {
+                    presetIDs[$0]
+                }
+            )
+        }
+
+        let snapshot = WorkspacePresetSnapshot(
+            windows: presetWindows,
+            workspaces: presetWorkspaces,
+            displays: presetDisplays
+        )
+
+        var presets = workspacePresetStore.load()
+        presets.append(
+            WorkspacePreset(name: presetName, snapshot: snapshot)
+        )
+        workspacePresetStore.save(presets)
+    }
+
+    func promptToSaveWorkspacePreset() {
+        let alert = NSAlert()
+        alert.messageText = "Save Workspace Preset"
+        alert.informativeText = "Enter a name for your current workspace layout."
+        alert.alertStyle = .informational
+
+        let nameField = NSTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
+        nameField.placeholderString = "Preset name"
+        alert.accessoryView = nameField
+
+        alert.addButton(withTitle: "Save")
+        alert.addButton(withTitle: "Cancel")
+
+        guard alert.runModal() == .alertFirstButtonReturn else {
+            return
+        }
+
+        let name = nameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        guard !name.isEmpty else {
+            let error = NSAlert()
+            error.messageText = "Preset name cannot be empty."
+            error.alertStyle = .warning
+            error.runModal()
+            return
+        }
+
+        saveWorkspacePreset(named: name)
+
+        let confirmation = NSAlert()
+        confirmation.messageText = "Workspace Preset Saved"
+        confirmation.informativeText = "Your layout was saved as '\(name)'."
+        confirmation.alertStyle = .informational
+        confirmation.runModal()
+    }
+
+    func promptToRestoreWorkspacePreset() {
+        let presets = workspacePresetStore.load()
+
+        guard !presets.isEmpty else {
+            let alert = NSAlert()
+            alert.messageText = "No Workspace Presets"
+            alert.informativeText = "Save a workspace preset before trying to restore one."
+            alert.alertStyle = .informational
+            alert.runModal()
+            return
+        }
+
+        let alert = NSAlert()
+        alert.messageText = "Restore Workspace Preset"
+        alert.informativeText = "Choose a workspace preset to restore."
+        alert.alertStyle = .informational
+
+        let popup = NSPopUpButton(
+            frame: NSRect(x: 0, y: 0, width: 280, height: 26),
+            pullsDown: false
+        )
+
+        popup.addItems(withTitles: presets.map(\.name))
+        alert.accessoryView = popup
+
+        alert.addButton(withTitle: "Restore")
+        alert.addButton(withTitle: "Cancel")
+
+        guard alert.runModal() == .alertFirstButtonReturn else {
+            return
+        }
+
+        let index = popup.indexOfSelectedItem
+        guard presets.indices.contains(index) else {
+            return
+        }
+
+        restoreWorkspacePreset(presets[index])
+    }
+
+    func promptToDeleteWorkspacePreset() {
+        let presets = workspacePresetStore.load()
+
+        guard !presets.isEmpty else {
+            let alert = NSAlert()
+            alert.messageText = "No Workspace Presets"
+            alert.informativeText = "There are no saved presets to delete."
+            alert.alertStyle = .informational
+            alert.runModal()
+            return
+        }
+
+        let alert = NSAlert()
+        alert.messageText = "Delete Workspace Preset"
+        alert.informativeText = "Select the preset you want to delete."
+        alert.alertStyle = .warning
+
+        let popup = NSPopUpButton(
+            frame: NSRect(x: 0, y: 0, width: 280, height: 26),
+            pullsDown: false
+        )
+
+        popup.addItems(withTitles: presets.map(\.name))
+        alert.accessoryView = popup
+
+        alert.addButton(withTitle: "Delete")
+        alert.addButton(withTitle: "Cancel")
+
+        guard alert.runModal() == .alertFirstButtonReturn else {
+            return
+        }
+
+        let index = popup.indexOfSelectedItem
+        guard presets.indices.contains(index) else {
+            return
+        }
+
+        let selectedPreset = presets[index]
+
+        let confirmation = NSAlert()
+        confirmation.messageText = "Are you sure?"
+        confirmation.informativeText =
+            "Delete '\(selectedPreset.name)'? This action cannot be undone."
+        confirmation.alertStyle = .warning
+        confirmation.addButton(withTitle: "Delete")
+        confirmation.addButton(withTitle: "Cancel")
+
+        guard confirmation.runModal() == .alertFirstButtonReturn else {
+            return
+        }
+
+        deleteWorkspacePreset(id: selectedPreset.id)
+    }
+
+    private func restoreWorkspacePreset(_ preset: WorkspacePreset) {
+        let snapshot = preset.snapshot
+
+        // Match current workspaces by their configured index.
+        let workspaceMap = Dictionary(
+            uniqueKeysWithValues: state.workspaces.map {
+                ($0.index, $0.id)
+            }
+        )
+
+        // Group currently running windows by app bundle ID and title.
+        var liveWindows: [String: [TrackedWindow]] = [:]
+
+        func identityKey(_ bundleID: String?, _ title: String?) -> String {
+            "\(bundleID ?? "")|\(title ?? "")"
+        }
+
+        for id in tracker.windowIDs.sorted() {
+            guard let tracked = tracker.describe(id) else {
+                continue
+            }
+
+            let key = identityKey(tracked.bundleID, tracked.title)
+            liveWindows[key, default: []].append(tracked)
+        }
+
+        // Map saved preset UUIDs to currently running WindowIDs.
+        var windowMap: [UUID: WindowID] = [:]
+
+        for saved in snapshot.windows {
+            guard saved.bundleID != nil || saved.title != nil else {
+                continue
+            }
+
+            let key = identityKey(saved.bundleID, saved.title)
+
+            guard let candidates = liveWindows[key],
+                  candidates.indices.contains(saved.occurrence) else {
+                continue
+            }
+
+            let matched = candidates[saved.occurrence]
+            windowMap[saved.id] = matched.id
+        }
+
+        // Restore individual window placement.
+        for saved in snapshot.windows {
+            guard let windowID = windowMap[saved.id],
+                  let workspaceID = workspaceMap[saved.workspaceIndex],
+                  let workspace = state.workspace(workspaceID),
+                  let displayID = workspace.display,
+                  let display = state.display(displayID) else {
+                continue
+            }
+
+            let area = display.visibleFrame
+
+            let frame = CGRect(
+                x: area.minX + CGFloat(saved.x) * area.width,
+                y: area.minY + CGFloat(saved.y) * area.height,
+                width: CGFloat(saved.width) * area.width,
+                height: CGFloat(saved.height) * area.height
+            )
+
+            _ = state.restoreWindowPlacement(
+                windowID,
+                to: workspaceID,
+                floating: saved.isFloating,
+                frame: frame,
+                now: Date()
+            )
+        }
+
+        // Restore workspace layouts, BSP trees and Deck ordering.
+        for saved in snapshot.workspaces {
+            guard let workspaceID = workspaceMap[saved.workspaceIndex],
+                  state.workspace(workspaceID)?.display != nil else {
+                continue
+            }
+
+            let tree = workspacePresetStore.restorePresetTree(
+                saved.tree,
+                windowMap: windowMap
+            )
+
+            let stack = workspacePresetStore.restorePresetStack(
+                saved.stack,
+                windowMap: windowMap
+            )
+
+            let zoomedWindow = saved.zoomedWindowID.flatMap {
+                windowMap[$0]
+            }
+
+            state.restoreLayout(
+                of: workspaceID,
+                mode: saved.layout,
+                tree: tree,
+                stack: stack,
+                zoomedWindow: zoomedWindow
+            )
+        }
+
+        // Apply everything in one reconciliation.
+        commit(.init(layoutChanged: true))
+    }
+
+    func restoreWorkspacePreset(id: UUID) {
+        guard let preset = workspacePresets().first(where: { $0.id == id }) else {
+            return
+        }
+
+        restoreWorkspacePreset(preset)
+    }
+
+    func promptToDeleteWorkspacePreset(id: UUID) {
+        guard let preset = workspacePresets().first(where: { $0.id == id }) else {
+            return
+        }
+
+        let confirmation = NSAlert()
+        confirmation.messageText = "Delete Workspace Preset?"
+        confirmation.informativeText =
+            "Delete '\(preset.name)'? This action cannot be undone."
+        confirmation.alertStyle = .warning
+        confirmation.addButton(withTitle: "Delete")
+        confirmation.addButton(withTitle: "Cancel")
+
+        guard confirmation.runModal() == .alertFirstButtonReturn else {
+            return
+        }
+
+        deleteWorkspacePreset(id: id)
+    }
+
+    func deleteWorkspacePreset(id: UUID) {
+        var presets = workspacePresetStore.load()
+        presets.removeAll { $0.id == id }
+        workspacePresetStore.save(presets)
+    }
+
+    func renameWorkspacePreset(id: UUID, name: String) {
+        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedName.isEmpty else { return }
+
+        var presets = workspacePresetStore.load()
+        guard let index = presets.firstIndex(where: { $0.id == id }) else {
+            return
+        }
+
+        presets[index].name = trimmedName
+        presets[index].updatedAt = Date()
+        workspacePresetStore.save(presets)
+    }
+
+    func promptToRenameWorkspacePreset(id: UUID) {
+        guard let preset = workspacePresets().first(where: { $0.id == id }) else {
+            return
+        }
+
+        let alert = NSAlert()
+        alert.messageText = "Rename Workspace Preset"
+        alert.informativeText = "Enter a new name for '\(preset.name)'."
+        alert.addButton(withTitle: "Save")
+        alert.addButton(withTitle: "Cancel")
+
+        let nameField = NSTextField(string: preset.name)
+        nameField.frame = NSRect(x: 0, y: 0, width: 260, height: 24)
+        alert.accessoryView = nameField
+
+        guard alert.runModal() == .alertFirstButtonReturn else {
+            return
+        }
+
+        renameWorkspacePreset(id: id, name: nameField.stringValue)
+    }
+
+    func workspacePresets() -> [WorkspacePreset] {
+        workspacePresetStore.load()
     }
 }

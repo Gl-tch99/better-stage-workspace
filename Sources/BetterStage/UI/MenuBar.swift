@@ -89,12 +89,18 @@ final class PanelState {
     var isZoomed = false
     var tuckedCount = 0
     var zoomHotkey: String? = nil
+    var presets: [WorkspacePreset] = []
 }
 
 struct MenuBarActions {
     var select: (WorkspaceID) -> Void = { _ in }, setLayout: (LayoutMode) -> Void = { _ in }, setDim: (Bool) -> Void = { _ in }
     var setShelfPinned: (Bool) -> Void = { _ in }, moveFocusedWindow: (WorkspaceID) -> Void = { _ in }, openOverview: () -> Void = {}
     var fanDeck: () -> Void = {}, toggleZoom: () -> Void = {}, notice: (String) -> Void = { _ in }, openSettings: () -> Void = {}, toggleLaunchAtLogin: () -> Void = {}, warnings: () -> [String] = { [] }, quit: () -> Void = {}
+    var saveWorkspacePreset: () -> Void = {}
+    var restoreWorkspacePreset: () -> Void = {}
+    var deleteWorkspacePreset: () -> Void = {}
+    var restoreWorkspacePresetByID: (UUID) -> Void = { _ in }
+    var deleteWorkspacePresetByID: (UUID) -> Void = { _ in }
 }
 
 struct PanelView: View {
@@ -151,6 +157,81 @@ struct PanelView: View {
             }
 
             workspaceGrid
+
+            // Workspace Presets
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text(tr("Workspace Presets", "工作区预设"))
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.secondary)
+
+                    Spacer()
+
+                    Button {
+                        actions.saveWorkspacePreset()
+                    } label: {
+                        Label(
+                            tr("Save Preset", "保存预设"),
+                            systemImage: "plus"
+                        )
+                        .font(.system(size: 11, weight: .medium))
+                    }
+                    .buttonStyle(.borderless)
+                }
+
+                if panel.presets.isEmpty {
+                    Text(tr(
+                        "No saved presets yet. Save your current layout to get started.",
+                        "尚无保存的预设。保存当前布局以开始使用。"
+                    ))
+                    .font(.system(size: 11))
+                    .foregroundStyle(.tertiary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.vertical, 8)
+                } else {
+                    ForEach(panel.presets) { preset in
+                        HStack(spacing: 8) {
+                            Image(systemName: "square.grid.2x2")
+                                .font(.system(size: 12))
+                                .foregroundStyle(.secondary)
+
+                            Text(preset.name)
+                                .font(.system(size: 12, weight: .medium))
+                                .lineLimit(1)
+
+                            Spacer(minLength: 4)
+
+                            Button {
+                                dismiss()
+                                actions.restoreWorkspacePresetByID(preset.id)
+                            } label: {
+                                Text(tr("Restore", "恢复"))
+                                    .font(.system(size: 11, weight: .medium))
+                            }
+                            .buttonStyle(.borderless)
+
+                            Button {
+                                actions.deleteWorkspacePresetByID(preset.id)
+                            } label: {
+                                Image(systemName: "trash")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(.red)
+                            }
+                            .buttonStyle(.borderless)
+                            .help(tr("Delete preset", "删除预设"))
+                        }
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 7)
+                        .background(
+                            .primary.opacity(isDark ? 0.07 : 0.045),
+                            in: RoundedRectangle(cornerRadius: 8)
+                        )
+                    }
+                }
+            }
+            .padding(.top, 2)
+
+            Divider().opacity(0.6)
 
             if !panel.notices.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
@@ -512,6 +593,21 @@ final class MenuBarController: NSObject {
 
     private func makeMenu() -> NSMenu {
         let menu = NSMenu(); menu.addItem(ClosureMenuItem(title: tr("Settings…", "设置…"), key: ",") { [weak self] in self?.actions.openSettings() })
+        menu.addItem(ClosureMenuItem(
+            title: tr("Save Workspace Preset…", "保存工作区预设…")
+        ) { [weak self] in
+            self?.actions.saveWorkspacePreset()
+        })
+        menu.addItem(ClosureMenuItem(
+            title: tr("Restore Workspace Preset…", "恢复工作区预设…")
+        ) { [weak self] in
+            self?.actions.restoreWorkspacePreset()
+        })
+        menu.addItem(ClosureMenuItem(
+            title: tr("Delete Workspace Preset…", "删除工作区预设…")
+        ) { [weak self] in
+            self?.actions.deleteWorkspacePreset()
+        })
         let warnings = actions.warnings()
         if !warnings.isEmpty {
             let entry = NSMenuItem(title: tr("Warnings (\(warnings.count))", "警告（\(warnings.count)）"), action: nil, keyEquivalent: "")

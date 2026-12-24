@@ -10,6 +10,11 @@ final class SettingsModel {
     struct WorkspaceRow: Equatable, Identifiable {
         var id: Int { index }; var index: Int, name: String, layout: LayoutMode?, color: StageColor, apps: [AppRuleRow]
     }
+    struct PresetRow: Identifiable {
+        var id: UUID
+        var name: String
+        var createdAt: Date
+    }
     struct FloatRow: Equatable, Identifiable { var id: String { bundleID + "|" + (title ?? "") }; var bundleID: String, title: String? }
     struct HotkeyRow: Equatable, Identifiable { var id: Command { command }; var command: Command, action: String, combos: [KeyCombo] }
     struct HotkeySection: Equatable, Identifiable { var id: String { title }; var title: String, rows: [HotkeyRow] }
@@ -27,8 +32,10 @@ final class SettingsModel {
     var dimAmount = 0.18
     var outerGap = 12.0
     var innerGap = 8.0
+    var windowPadding = 12.0
     var defaultLayout = LayoutMode.bsp
     var workspaces: [WorkspaceRow] = []
+    var presets: [PresetRow] = []
     var floatRules: [FloatRow] = []
     var hotkeySections: [HotkeySection] = []
     var warnings: [String] = []
@@ -40,7 +47,7 @@ final class SettingsModel {
         containerStyle = config.container.style; containerOpacity = config.container.opacity; containerBlur = config.container.blur
         overviewOn = config.stage.overviewKey == .option; fanOnHold = config.stage.fanDeckOnHold; holdDelay = config.stage.holdDelay
         shelfPinned = config.stage.shelfPinned
-        dimEnabled = config.dim.enabled; dimAmount = config.dim.amount; outerGap = config.stage.gap; innerGap = config.layout.innerGap; defaultLayout = config.layout.defaultMode
+        dimEnabled = config.dim.enabled; dimAmount = config.dim.amount; outerGap = config.stage.gap; innerGap = config.layout.innerGap; windowPadding = config.stage.padding; defaultLayout = config.layout.defaultMode
         let combos = Dictionary(grouping: config.hotkeys, by: \.command).mapValues { $0.map(\.combo) }
         workspaces = config.workspaces.map { ws in
             let apps = config.appRules.filter { $0.value.workspace == ws.id }.map { AppRuleRow(bundleID: $0.key, follow: $0.value.follow) }.sorted { $0.bundleID < $1.bundleID }
@@ -70,12 +77,16 @@ struct SettingsActions {
     var writeFloatRules: ([SettingsModel.FloatRow]) -> Void = { _ in }
     var setShortcuts: ([KeyCombo], Command) -> Void = { _, _ in }
     var removeAllShortcuts: () -> Void = {}, pauseShortcuts: (Bool) -> Void = { _ in }, toggleLaunchAtLogin: () -> Void = {}
+    var saveWorkspacePreset: () -> Void = {}
+    var restoreWorkspacePreset: (UUID) -> Void = { _ in }
+    var renameWorkspacePreset: (UUID) -> Void = { _ in }
+    var deleteWorkspacePreset: (UUID) -> Void = { _ in }
 }
 
 enum SettingsPane: Int, CaseIterable, Identifiable {
-    case general, shelf, workspaces, windows, shortcuts, about
+    case general, shelf, workspaces, presets, windows, shortcuts, about
     var id: Int { rawValue }
-    var title: String { switch self { case .general: tr("General", "通用"); case .shelf: tr("Shelf", "预览架"); case .workspaces: tr("Workspaces", "工作区"); case .windows: tr("Windows", "窗口"); case .shortcuts: tr("Shortcuts", "快捷键"); case .about: tr("About", "关于") } }
+    var title: String { switch self { case .general: tr("General", "通用"); case .shelf: tr("Shelf", "预览架"); case .workspaces: tr("Workspaces", "工作区"); case .windows: tr("Windows", "窗口"); case .shortcuts: tr("Shortcuts", "快捷键"); case .about: tr("About", "关于"); case .presets: tr("Presets", "预设") } }
     var subtitle: String {
         switch self {
         case .general: tr("Appearance, workspace container glass, and language", "外观风格、工作区容器质感与语言设置")
@@ -84,9 +95,10 @@ enum SettingsPane: Int, CaseIterable, Identifiable {
         case .windows: tr("Default layout, gaps, focus dimming, and floating rules", "默认布局、边距间距、专注调暗与浮动规则")
         case .shortcuts: tr("Hold gestures and global keyboard commands", "长按手势与全局键盘快捷键")
         case .about: tr("Version information, source code, and feedback", "版本信息、源代码与问题反馈")
+        case .presets: tr("Save, restore, rename, and manage workspace layouts", "保存、恢复、重命名和管理工作区布局")
         }
     }
-    var symbol: String { switch self { case .general: "gearshape"; case .shelf: "rectangle.on.rectangle"; case .workspaces: "square.grid.2x2"; case .windows: "macwindow"; case .shortcuts: "command"; case .about: "info.circle" } }
+    var symbol: String { switch self { case .general: "gearshape"; case .shelf: "rectangle.on.rectangle"; case .workspaces: "square.grid.2x2"; case .windows: "macwindow"; case .shortcuts: "command"; case .about: "info.circle"; case .presets: "square.stack.3d.up" } }
     var badgeColor: Color {
         switch self {
         case .general: Color(red: 0.34, green: 0.52, blue: 0.94)
@@ -95,6 +107,7 @@ enum SettingsPane: Int, CaseIterable, Identifiable {
         case .windows: Color(red: 0.16, green: 0.68, blue: 0.78)
         case .shortcuts: Color(red: 0.92, green: 0.56, blue: 0.18)
         case .about: Color(white: 0.48)
+        case .presets: Color(red: 0.25, green: 0.65, blue: 0.55)
         }
     }
 }
@@ -185,6 +198,7 @@ struct SettingsRootView: View {
                     case .windows: WindowsPane(model: model, actions: actions)
                     case .shortcuts: ShortcutsPane(model: model, actions: actions, recorder: recorder)
                     case .about: AboutPane()
+                    case .presets: PresetsPane(model: model, actions: actions)
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -744,16 +758,84 @@ private func bundleIDs(_ urls: [URL]) -> [String] { urls.compactMap { Bundle(url
     }
 }
 
+private struct PresetsPane: View {
+    let model: SettingsModel
+    let actions: SettingsActions
+
+    var body: some View {
+        Form {
+            Section {
+                Button {
+                    actions.saveWorkspacePreset()
+                } label: {
+                    Label(tr("Save Current Layout", "保存当前布局"), systemImage: "plus")
+                }
+            }
+
+            Section {
+                if model.presets.isEmpty {
+                    Text(tr("No saved presets yet.", "尚无保存的预设。"))
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(model.presets) { preset in
+                        HStack(spacing: 10) {
+                            Image(systemName: "square.grid.2x2")
+                                .foregroundStyle(.secondary)
+
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(preset.name)
+                                    .fontWeight(.medium)
+
+                                Text(preset.createdAt.formatted(date: .abbreviated, time: .shortened))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+
+                            Spacer()
+
+                            Button(tr("Restore", "恢复")) {
+                                actions.restoreWorkspacePreset(preset.id)
+                            }
+
+                            Menu {
+                                Button(tr("Rename", "重命名")) {
+                                    actions.renameWorkspacePreset(preset.id)
+                                }
+
+                                Button(role: .destructive) {
+                                    actions.deleteWorkspacePreset(preset.id)
+                                } label: {
+                                    Label(tr("Delete", "删除"), systemImage: "trash")
+                                }
+                            } label: {
+                                Image(systemName: "ellipsis")
+                            }
+                            .menuStyle(.borderlessButton)
+                            .menuIndicator(.hidden)
+                        }
+                        .padding(.vertical, 4)
+                    }
+                }
+            } header: {
+                Text(tr("Saved Presets (\(model.presets.count))", "已保存预设 (\(model.presets.count))"))
+            }
+        }
+        .formStyle(.grouped)
+    }
+}
+
 private struct WindowsPane: View {
     let model: SettingsModel, actions: SettingsActions
     @State private var previewOuter: Double?
     @State private var previewInner: Double?
+    @State private var previewPadding: Double?
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         let isDark = colorScheme == .dark
         let outer = previewOuter ?? model.outerGap
         let inner = previewInner ?? model.innerGap
+        let padding = previewPadding ?? model.windowPadding
 
         Form {
             Section(tr("Default Layout", "默认布局")) {
@@ -767,12 +849,16 @@ private struct WindowsPane: View {
 
             Section(tr("Spacing", "窗口边距与间距")) {
                 HStack(spacing: 16) {
-                    gapSchematic(outer: outer, inner: inner, isDark: isDark)
+                    gapSchematic(outer: outer + padding, inner: inner, isDark: isDark)
                     VStack(spacing: 12) {
                         SliderRow(
                             tr("Outer margin", "窗口外边距"), value: model.outerGap, range: ConfigLoader.gapRange, step: 1,
                             format: { "\(Int($0)) pt" }, onPreview: { previewOuter = $0 }
                         ) { g in previewOuter = nil; actions.update { $0.gaps[orNew: .init()].outer = g } }
+                        SliderRow(
+                            tr("Window inset", "窗口内缩"), value: model.windowPadding, range: ConfigLoader.gapRange, step: 1,
+                            format: { "\(Int($0)) pt" }, onPreview: { previewPadding = $0 }
+                        ) { g in previewPadding = nil; actions.update { $0.gaps[orNew: .init()].padding = g } }
                         SliderRow(
                             tr("Tile gap", "平铺窗口间距"), value: model.innerGap, range: ConfigLoader.gapRange, step: 1,
                             format: { "\(Int($0)) pt" }, onPreview: { previewInner = $0 }
@@ -808,6 +894,7 @@ private struct WindowsPane: View {
         .formStyle(.grouped)
         .onChange(of: model.outerGap) { _, _ in previewOuter = nil }
         .onChange(of: model.innerGap) { _, _ in previewInner = nil }
+        .onChange(of: model.windowPadding) { _, _ in previewPadding = nil }
     }
 
     private func layoutCard(_ mode: LayoutMode, isDark: Bool) -> some View {

@@ -47,6 +47,7 @@ extension Coordinator {
         ui.menuBar.onPanelVisibilityChange = { [weak self] in
             guard let self, self.stage.menuBar.isPanelShown else { return }
             self.ensureStageCardsFresh(); self.stage.shelf.hide(); self.refreshNotices()
+            self.stage.menuBar.panel.presets = self.workspacePresets()
             if self.stage.menuBar.panel.notices != self.cachedNotices { self.stage.menuBar.panel.notices = self.cachedNotices }
         }
         ui.menuBar.actions = MenuBarActions(
@@ -58,7 +59,27 @@ extension Coordinator {
             fanDeck: { [weak self] in self?.openFan() },
             toggleZoom: { [weak self] in self?.toggleZoom(allowFallback: true) },
             notice: { if $0 == "accessibility" { Permissions.askForAccessibility() } }, openSettings: { [weak self] in self?.openSettings() },
-            toggleLaunchAtLogin: { [weak self] in self?.toggleLaunchAtLogin() }, warnings: { [weak self] in self?.warnings ?? [] }, quit: { NSApp.terminate(nil) })
+            toggleLaunchAtLogin: { [weak self] in self?.toggleLaunchAtLogin() }, warnings: { [weak self] in self?.warnings ?? [] }, quit: { NSApp.terminate(nil) },
+            saveWorkspacePreset: { [weak self] in
+                guard let self else { return }
+                self.promptToSaveWorkspacePreset()
+                self.stage.menuBar.panel.presets = self.workspacePresets()
+            },
+            restoreWorkspacePreset: { [weak self] in
+                self?.promptToRestoreWorkspacePreset()
+            },
+            deleteWorkspacePreset: { [weak self] in
+                self?.promptToDeleteWorkspacePreset()
+            },
+            restoreWorkspacePresetByID: { [weak self] id in
+                guard let self else { return }
+                self.restoreWorkspacePreset(id: id)
+            },
+            deleteWorkspacePresetByID: { [weak self] id in
+                guard let self else { return }
+                self.promptToDeleteWorkspacePreset(id: id)
+                self.stage.menuBar.panel.presets = self.workspacePresets()
+            })
         ui.overview.overview.onSelect = { [weak self] in self?.stage.overview.select($0) }
         ui.overview.overview.onCommit = { [weak self] id in self?.stage.overview.select(id); self?.commitOverview() }
         ui.overview.overview.onCancel = { [weak self] in self?.closeOverview() }
@@ -71,11 +92,35 @@ extension Coordinator {
         ui.splitHandle.onDoubleClick = { [weak self] in self?.balanceSplit($0) }
         ui.settings.actions = SettingsActions(
             update: { [weak self] in self?.updateSettings($0) },
-            previewContainer: { [weak self] in self?.previewContainer($0) }, commitContainer: { [weak self] in self?.commitContainer($0) },
+            previewContainer: { [weak self] in self?.previewContainer($0) },
+            commitContainer: { [weak self] in self?.commitContainer($0) },
             writeWorkspaces: { [weak self] in self?.writeWorkspaces($0) },
-            writeFloatRules: { [weak self] in self?.writeFloatRules($0) }, setShortcuts: { [weak self] c, cmd in self?.setShortcuts(c, for: cmd) },
-            removeAllShortcuts: { [weak self] in self?.updateSettings { $0.hotkeys = nil } }, pauseShortcuts: { [weak self] in self?.pauseShortcuts($0) },
-            toggleLaunchAtLogin: { [weak self] in self?.toggleLaunchAtLogin(); self?.refreshSettings() })
+            writeFloatRules: { [weak self] in self?.writeFloatRules($0) },
+            setShortcuts: { [weak self] c, cmd in self?.setShortcuts(c, for: cmd) },
+            removeAllShortcuts: { [weak self] in self?.updateSettings { $0.hotkeys = nil } },
+            pauseShortcuts: { [weak self] in self?.pauseShortcuts($0) },
+            toggleLaunchAtLogin: { [weak self] in self?.toggleLaunchAtLogin(); self?.refreshSettings() },
+            saveWorkspacePreset: { [weak self] in
+                guard let self else { return }
+                self.promptToSaveWorkspacePreset()
+                self.refreshSettings()
+            },
+            restoreWorkspacePreset: { [weak self] id in
+                guard let self else { return }
+                self.restoreWorkspacePreset(id: id)
+                self.refreshSettings()
+            },
+            renameWorkspacePreset: { [weak self] id in
+                guard let self else { return }
+                self.promptToRenameWorkspacePreset(id: id)
+                self.refreshSettings()
+            },
+            deleteWorkspacePreset: { [weak self] id in
+                guard let self else { return }
+                self.promptToDeleteWorkspacePreset(id: id)
+                self.refreshSettings()
+            }
+        )
         ui.settings.model.isDemo = demo != nil
         if demo != nil { ui.settings.level = NSWindow.Level(rawValue: StageLevel.shelf.rawValue - 1); ui.splitHandle.level = NSWindow.Level(rawValue: StageLevel.demoDesktop.rawValue + 1) }
         ui.settings.onVisibilityChange = { [weak self] in
@@ -541,7 +586,19 @@ extension Coordinator {
     // MARK: Settings & Tour
 
     func openSettings() { refreshSettings(); stage.settings.show() }
-    func refreshSettings() { stage.settings.model.load(config, warnings: warnings) { [weak self] in self?.describe($0) ?? "" } }
+    func refreshSettings() {
+        stage.settings.model.load(config, warnings: warnings) { [weak self] in
+            self?.describe($0) ?? ""
+        }
+
+        stage.settings.model.presets = workspacePresets().map {
+            SettingsModel.PresetRow(
+                id: $0.id,
+                name: $0.name,
+                createdAt: $0.createdAt
+            )
+        }
+    }
     func updateSettings(_ change: (inout StoredSettings) -> Void) { SettingsStore.update(change); applySettings() }
     func previewContainer(_ container: ContainerSettings) { stage.appearance.applyContainer(container.clamped) }
     func commitContainer(_ container: ContainerSettings) {

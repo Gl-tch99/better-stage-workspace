@@ -21,9 +21,9 @@ public struct DisplayInfo: Equatable, Sendable {
 
 public enum OverviewKey: String, Codable, Sendable, CaseIterable { case option, off }
 public struct StageSettings: Equatable, Sendable {
-    public var gap: Double, shelfPinned: Bool, overviewKey: OverviewKey, fanDeckOnHold: Bool, holdDelay: Double
-    public init(gap: Double = 12, shelfPinned: Bool = false, overviewKey: OverviewKey = .option, fanDeckOnHold: Bool = false, holdDelay: Double = 1) {
-        self.gap = gap; self.shelfPinned = shelfPinned; self.overviewKey = overviewKey; self.fanDeckOnHold = fanDeckOnHold; self.holdDelay = holdDelay
+    public var gap: Double, shelfPinned: Bool, overviewKey: OverviewKey, fanDeckOnHold: Bool, holdDelay: Double, padding: Double
+    public init(gap: Double = 12, shelfPinned: Bool = false, overviewKey: OverviewKey = .option, fanDeckOnHold: Bool = false, holdDelay: Double = 1, padding: Double = 0) {
+        self.gap = gap; self.shelfPinned = shelfPinned; self.overviewKey = overviewKey; self.fanDeckOnHold = fanDeckOnHold; self.holdDelay = holdDelay; self.padding = padding
     }
 }
 
@@ -41,7 +41,7 @@ public enum StageGeometry {
         return insetKeepingOnePoint(CGRect(x: v.minX, y: top, width: max(1, v.width), height: max(1, bottom - top)), by: gap - exposed)
     }
     public static func availableFrame(visibleFrame v: CGRect, settings s: StageSettings) -> CGRect {
-        insetKeepingOnePoint(workspaceGlassFrame(visibleFrame: v, settings: s), by: 12)
+        insetKeepingOnePoint(workspaceGlassFrame(visibleFrame: v, settings: s), by: max(0, s.padding))
     }
     public static let focusedTilePadding: CGFloat = 6
     public static let focusedTileMinNeighborGap: CGFloat = 1

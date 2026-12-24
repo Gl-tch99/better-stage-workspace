@@ -318,6 +318,73 @@ public struct WorkspaceState: Sendable {
         moveWindow(id, to: target, now: now, focusSourceFallback: true)
     }
 
+
+
+    public mutating func restoreWindowPlacement(
+        _ id: WindowID,
+        to target: WorkspaceID,
+        floating: Bool,
+        frame: CGRect,
+        now: Date
+    ) -> Transition {
+        guard let original = windows[id],
+              workspace(target)?.display != nil else {
+            return .none
+        }
+
+        var transition = Transition.none
+
+        // Move the window to its saved workspace.
+        if original.workspace != target {
+            transition = moveWindow(id, to: target, now: now)
+        }
+
+        guard let window = windows[id],
+              let ws = workspace(window.workspace) else {
+            return transition
+        }
+
+        if window.isFloating != floating {
+            let previousRepresentative = representative(for: window.pid, in: ws)
+
+            if floating {
+                // Remove from both tiling structures.
+                _ = removeFromTree(id, in: ws.id)
+                modify(ws.id) {
+                    $0.stack.remove(id)
+                }
+
+                windows[id]?.isFloating = true
+                windows[id]?.hasFloatFrame = true
+                _ = sanitizeZoom(in: ws.id)
+            } else {
+                windows[id]?.isFloating = false
+
+                if ws.layout.isTiling {
+                    insertTiled(
+                        id,
+                        in: ws.id,
+                        nextTo: bspSplitTarget(in: ws.id, excluding: id)
+                    )
+                    _ = clearZoom(in: ws.id)
+                }
+            }
+
+            _ = updateAppPane(
+                for: window.pid,
+                in: ws.id,
+                replacing: previousRepresentative
+            )
+        }
+
+        // Restore the saved frame.
+        _ = updateFrame(id, to: frame)
+
+        return Transition(layoutChanged: true)
+    }
+
+
+
     private mutating func moveWindow(_ id: WindowID, to target: WorkspaceID, now: Date, focusSourceFallback: Bool) -> Transition {
         guard let win = windows[id], win.workspace != target, let td = workspace(target)?.display else { return .none }
         let src = win.workspace, sd = workspace(src)?.display; detach(win); windows[id]?.workspace = target
