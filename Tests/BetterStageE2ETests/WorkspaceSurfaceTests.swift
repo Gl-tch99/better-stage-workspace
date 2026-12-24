@@ -662,6 +662,101 @@ struct WorkspaceSurfaceTests {
     }
 
     @Test(arguments: [false, true])
+    func panelCardAppIconsDoNotOverlapLayoutIndicator(isDark: Bool) throws {
+        let model = StageModel()
+        let redIcon = Self.makeSolidIcon(color: .red, size: 32)
+        model.icon = { _ in redIcon }
+        let wsID = WorkspaceID(1)
+        let cardWidth: CGFloat = 118
+        let headerBottomY = Int(5 + PanelCard.layoutHeaderHeight)
+
+        func renderCard(appCount: Int, isZoomed: Bool = false) throws -> NSBitmapImageRep {
+            let slots = (0..<appCount).map { i in
+                SlotModel(
+                    id: WindowID(UInt32(i + 1)),
+                    rect: CGRect(x: 0, y: 0, width: 1, height: 1),
+                    pid: pid_t(200 + i)
+                )
+            }
+            let card = WorkspaceCard(
+                id: wsID, index: 1, label: "Code", isNamed: true,
+                color: .default(forIndex: 1), layout: .bsp,
+                slots: slots, windowCount: appCount,
+                isZoomed: isZoomed, zoomedPID: isZoomed && appCount > 0 ? pid_t(200) : nil
+            )
+            let view = PanelCard(card: card, model: model, select: {}, moveHere: {})
+                .frame(width: cardWidth, height: PanelCard.height)
+                .background(isDark ? Color.black : Color.white)
+                .environment(\.colorScheme, isDark ? .dark : .light)
+            let renderer = ImageRenderer(content: view)
+            renderer.scale = 1
+            return NSBitmapImageRep(cgImage: try #require(renderer.cgImage))
+        }
+
+        func isRedIconPixel(_ c: NSColor) -> Bool {
+            c.redComponent > 0.7 && c.greenComponent < 0.25 && c.blueComponent < 0.25
+        }
+
+        let baseline = try renderCard(appCount: 0)
+        // Confirm top-right layout indicator region has pixels distinct from plain top-left fill.
+        let fillRef = try #require(baseline.colorAt(x: 12, y: 10)?.usingColorSpace(.sRGB))
+        var indicatorPixels = 0
+        for y in 5..<headerBottomY {
+            for x in 88..<112 {
+                let px = try #require(baseline.colorAt(x: x, y: y)?.usingColorSpace(.sRGB))
+                let diff = max(
+                    abs(px.redComponent - fillRef.redComponent),
+                    abs(px.greenComponent - fillRef.greenComponent),
+                    abs(px.blueComponent - fillRef.blueComponent)
+                )
+                if diff > 0.05 { indicatorPixels += 1 }
+            }
+        }
+        #expect(indicatorPixels > 0, "Expected layout indicator symbol in top-right header region")
+
+        for count in [1, 2, 3, 4, 6] {
+            let bmp = try renderCard(appCount: count)
+            var redPixelCount = 0
+            var minRedY = Int.max
+            for y in 0..<bmp.pixelsHigh {
+                for x in 0..<bmp.pixelsWide {
+                    if let px = bmp.colorAt(x: x, y: y)?.usingColorSpace(.sRGB), isRedIconPixel(px) {
+                        redPixelCount += 1
+                        minRedY = min(minRedY, y)
+                    }
+                }
+            }
+            #expect(redPixelCount > 0, "Expected red app-icon pixels for \(count) apps")
+            #expect(minRedY >= headerBottomY, "Red app-icon pixel at y=\(minRedY) overlaps header band (y < \(headerBottomY)) for \(count) apps")
+
+            for y in 5..<headerBottomY {
+                for x in 88..<112 {
+                    let px = try #require(bmp.colorAt(x: x, y: y)?.usingColorSpace(.sRGB))
+                    let base = try #require(baseline.colorAt(x: x, y: y)?.usingColorSpace(.sRGB))
+                    #expect(abs(px.redComponent - base.redComponent) < 0.02, "Header pixel (\(x),\(y)) R drifted for \(count) apps")
+                    #expect(abs(px.greenComponent - base.greenComponent) < 0.02, "Header pixel (\(x),\(y)) G drifted for \(count) apps")
+                    #expect(abs(px.blueComponent - base.blueComponent) < 0.02, "Header pixel (\(x),\(y)) B drifted for \(count) apps")
+                }
+            }
+        }
+
+        // Also check zoomed state with 4 apps.
+        let zoomedBmp = try renderCard(appCount: 4, isZoomed: true)
+        var zoomedRedCount = 0
+        var zoomedMinRedY = Int.max
+        for y in 0..<zoomedBmp.pixelsHigh {
+            for x in 0..<zoomedBmp.pixelsWide {
+                if let px = zoomedBmp.colorAt(x: x, y: y)?.usingColorSpace(.sRGB), isRedIconPixel(px) {
+                    zoomedRedCount += 1
+                    zoomedMinRedY = min(zoomedMinRedY, y)
+                }
+            }
+        }
+        #expect(zoomedRedCount > 0, "Expected red app-icon pixels for zoomed 4-app card")
+        #expect(zoomedMinRedY >= headerBottomY, "Red app-icon pixel at y=\(zoomedMinRedY) overlaps header band (y < \(headerBottomY)) for zoomed 4-app card")
+    }
+
+    @Test(arguments: [false, true])
     func keyCapUsesTranslucentGlassAndRespectsReduceTransparency(isDark: Bool) throws {
         let backdrop = Color(red: 0.08, green: 0.35, blue: 0.82)
 

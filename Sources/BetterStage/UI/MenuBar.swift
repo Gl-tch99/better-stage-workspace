@@ -366,9 +366,10 @@ struct PanelView: View {
     }
 }
 
-private struct PanelCard: View {
+struct PanelCard: View {
     let card: WorkspaceCard, model: StageModel, select: () -> Void, moveHere: () -> Void
-    static let height: CGFloat = 78
+    static let height: CGFloat = 82
+    static let layoutHeaderHeight: CGFloat = 12
     @State private var hovering = false
     @Environment(\.colorScheme) private var colorScheme
 
@@ -378,14 +379,19 @@ private struct PanelCard: View {
         let shape = RoundedRectangle(cornerRadius: 11, style: .continuous)
 
         Button(action: select) {
-            VStack(spacing: 5) {
-                WorkspaceIcons(card: card, model: model, width: 102, height: 46)
-                    .overlay(alignment: .topTrailing) {
-                        Image(systemName: card.isZoomed ? "arrow.up.left.and.arrow.down.right" : card.layout.symbolName)
-                            .font(.system(size: 8.5, weight: .semibold))
-                            .foregroundStyle(card.isZoomed ? AnyShapeStyle(card.color.color) : AnyShapeStyle(.secondary))
-                            .padding(3)
-                    }
+            VStack(spacing: 0) {
+                HStack(spacing: 0) {
+                    Spacer(minLength: 0)
+                    Image(systemName: card.isZoomed ? "arrow.up.left.and.arrow.down.right" : card.layout.symbolName)
+                        .font(.system(size: 8.5, weight: .semibold))
+                        .foregroundStyle(card.isZoomed ? AnyShapeStyle(card.color.color) : AnyShapeStyle(.secondary))
+                }
+                .frame(height: Self.layoutHeaderHeight)
+                .padding(.horizontal, 2)
+
+                WorkspaceIcons(card: card, model: model, width: 102, height: 38)
+                    .padding(.top, 2)
+                    .padding(.bottom, 4)
 
                 HStack(spacing: 4.5) {
                     if isActive {
