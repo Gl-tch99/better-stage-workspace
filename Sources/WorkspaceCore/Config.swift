@@ -38,8 +38,14 @@ public struct StoredSettings: Codable, Sendable {
     }
     public struct Shelf: Codable, Sendable {
         public var pinned: Bool?
+        public var menuBarHoverEnabled: Bool?
         public init() {}
-        public init(from decoder: Decoder) throws { self.init(); let c = try decoder.container(keyedBy: SettingKey.self); pinned = c.lenient("pinned") }
+        public init(from decoder: Decoder) throws {
+            self.init()
+            let c = try decoder.container(keyedBy: SettingKey.self)
+            pinned = c.lenient("pinned")
+            menuBarHoverEnabled = c.lenient("menuBarHoverEnabled")
+        }
     }
     public struct Container: Codable, Sendable {
         public var style: String?, opacity: Double?, blur: Double?
@@ -185,7 +191,9 @@ public enum ConfigLoader {
             .map { FloatRule(bundleID: $0.bundleId, titleContains: $0.title.flatMap { $0.isEmpty ? nil : $0 }) }
         let hotkeys = resolveHotkeys(file.hotkeys, lookup: lookup, language: language, warnings: &warnings)
         let clamp = { (v: Double?, r: ClosedRange<Double>, d: Double) in (v.flatMap { $0.isFinite ? $0.clamped(to: r) : nil }) ?? d }
-        var stage = StageSettings(); if let p = file.shelf?.pinned { stage.shelfPinned = p }
+        var stage = StageSettings()
+        if let p = file.shelf?.pinned { stage.shelfPinned = p }
+        if let h = file.shelf?.menuBarHoverEnabled { stage.menuBarHoverEnabled = h }
         if let k = parse(file.overviewKey, OverviewKey.init(rawValue:), { t("Overview key \"\($0)\" is invalid; expected option or off", "总览键“\($0)”无效，可选 option、off") }) { stage.overviewKey = k }
         if let f = file.fanDeckOnHold { stage.fanDeckOnHold = f }
         stage.holdDelay = clamp(file.holdDelay, holdDelayRange, stage.holdDelay); stage.gap = clamp(file.gaps?.outer, gapRange, stage.gap)

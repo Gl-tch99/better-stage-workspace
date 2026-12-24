@@ -28,6 +28,7 @@ final class SettingsModel {
     var fanOnHold = false
     var holdDelay = 1.0
     var shelfPinned = false
+    var menuBarHoverEnabled = true
     var dimEnabled = false
     var dimAmount = 0.18
     var outerGap = 12.0
@@ -66,6 +67,7 @@ final class SettingsModel {
             sec(tr("Layout", "布局"), [.toggleLayout] + LayoutMode.allCases.map(Command.setLayout) + [.toggleZoom, .resize(.grow), .resize(.shrink), .balance, .rotate]),
         ]
         self.warnings = warnings; launchAtLogin = LoginItem.isEnabled
+        menuBarHoverEnabled = config.stage.menuBarHoverEnabled
     }
 }
 
@@ -388,6 +390,12 @@ private struct GeneralPane: View {
                 }
                 if !model.isDemo {
                     Toggle(tr("Launch at login", "登录时启动"), isOn: binding(model.launchAtLogin) { _ in actions.toggleLaunchAtLogin() }).disabled(!LoginItem.isAvailable)
+                }
+                Toggle(isOn: binding(model.menuBarHoverEnabled) { on in
+                    actions.update { $0.shelf[orNew: .init()].menuBarHoverEnabled = on }
+                }) {
+                    Text(tr("Reveal menu bar panel on hover", "悬停时显示菜单栏面板"))
+                    Text(tr("Automatically reveal the workspace shelf when hovering over the menu bar", "悬停在菜单栏时自动显示工作区预览架"))
                 }
             }
         }
@@ -968,6 +976,7 @@ private struct ShortcutsPane: View {
     @State private var confirmingRemoval = false
     @State private var query = ""
     @State private var boundOnly = false
+    var menuBarHoverEnabled = true
     @Environment(\.colorScheme) private var colorScheme
 
     private var boundCount: Int {

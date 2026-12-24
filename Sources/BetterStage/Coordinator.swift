@@ -236,12 +236,26 @@ final class Coordinator: WindowTrackerDelegate {
 
     private func startLiveMode() {
         recoverySnapshot = recovery.load()
-        if Permissions.hasAccessibility { startTracking() } else {
+        NSLog("BetterStage: Accessibility trusted = %@", Permissions.hasAccessibility ? "YES" : "NO")
+
+        if Permissions.hasAccessibility {
+            NSLog("BetterStage: Starting tracking immediately")
+            startTracking()
+        } else {
             permissionTimer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in
-                MainActor.assumeIsolated { guard let self, Permissions.hasAccessibility else { return }; self.permissionTimer?.invalidate(); self.refreshNotices(); self.startTracking() }
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    guard Permissions.hasAccessibility else { return }
+                    NSLog("BetterStage: Accessibility granted, starting tracking")
+                    self.permissionTimer?.invalidate()
+                    self.refreshNotices()
+                    self.startTracking()
+                }
             }
         }
+
         if stage.onboarding.isNeeded { stage.onboarding.show() }
+
         mouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .leftMouseUp]) { [weak self] event in
             MainActor.assumeIsolated { self?.monitoredMouseEvent(event) }
         }

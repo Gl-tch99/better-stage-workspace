@@ -685,6 +685,10 @@ final class WorkspaceSurfaceController {
     private let backdrop = OverlayPanel(level: .init(rawValue: Int(CGWindowLevelForKey(.desktopWindow)) + 1), interactive: false)
     private let backdropView: WorkspaceBackdropView, taskbar = OverlayPanel(level: .normal); let taskbarView: WorkspaceTaskbarView
     private var lastContent: WorkspaceSurfaceModel.Content?, lastFocusFrameAX: CGRect?, isDemo = false, isShown = false, lastPanelRectAX = CGRect.zero, cover: UInt32?
+    private var hideTaskbarWork: DispatchWorkItem?
+    private var lastVisibleFrameAX = CGRect.zero
+    private var isTaskbarRevealed = false
+    private var pointerPollingTimer: Timer?
     var windowsOnScreen: () -> [ScreenWindow] = { ScreenWindows.onScreen() }
     var taskbarFrame: CGRect { taskbar.frame }
     var taskbarLevel: NSWindow.Level { taskbar.level }
@@ -728,11 +732,117 @@ final class WorkspaceSurfaceController {
             backdropView.focusContainer.update(frame: nil, color: content.color, animated: false)
             if backdrop.isVisible { backdrop.orderOut(nil) }
         }
-        let band = StageGeometry.taskbarFrame(visibleFrame: visibleFrame), m = WorkspaceTaskbarView.panelMargin
-        let pw = taskbarView.fittingCapsuleWidth(maxWidth: max(210, band.width - 2 * m)) + 2 * m, ph = WorkspaceTaskbarView.capsuleHeight + 2 * m
-        let rect = CGRect(x: band.midX - pw / 2, y: band.minY + (band.height - WorkspaceTaskbarView.capsuleHeight) / 2 - m, width: pw, height: ph)
-        lastPanelRectAX = rect; taskbar.place(rect); if !taskbar.isVisible { taskbar.orderFrontRegardless() }
-        if demo { cover = nil } else { updateCover() }
+        let band = StageGeometry.taskbarFrame(visibleFrame: visibleFrame)
+        let m = WorkspaceTaskbarView.panelMargin
+        let pw = taskbarView.fittingCapsuleWidth(maxWidth: max(210, band.width - 2 * m)) + 2 * m
+        let ph = WorkspaceTaskbarView.capsuleHeight + 2 * m
+        let rect = CGRect(
+            x: band.midX - pw / 2,
+            y: band.minY + (band.height - WorkspaceTaskbarView.capsuleHeight) / 2 - m,
+            width: pw,
+            height: ph
+        )
+
+        lastVisibleFrameAX = visibleFrame
+        lastPanelRectAX = rect
+        taskbar.place(rect)
+
+        if demo {
+            revealTaskbar()
+        } else {
+            if !isTaskbarRevealed {
+                taskbar.ignoresMouseEvents = true
+                taskbar.orderOut(nil)
+            }
+            startTaskbarPointerMonitor()
+        }
+
+        if demo {
+            cover = nil
+        } else {
+            updateCover()
+        }
+    }
+
+    private func startTaskbarPointerMonitor() {
+        guard pointerPollingTimer == nil else { return }
+        print("Taskbar polling started")
+
+        pointerPollingTimer = Timer.scheduledTimer(
+            withTimeInterval: 0.05,
+            repeats: true
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.handleTaskbarPointerMove()
+            }
+        }
+
+        handleTaskbarPointerMove()
+    }
+
+    private func handleTaskbarPointerMove() {
+        guard isShown, !isDemo else { return }
+
+        let point = ScreenSpace.toAX(NSEvent.mouseLocation)
+        print("Pointer: \(point), visible: \(lastVisibleFrameAX), taskbar: \(lastPanelRectAX), shown: \(isShown), demo: \(isDemo)")
+        let triggerWidth = lastVisibleFrameAX.width * 0.4
+        let triggerMinX = lastVisibleFrameAX.midX - triggerWidth / 2
+        let triggerMaxX = lastVisibleFrameAX.midX + triggerWidth / 2
+
+        let atTopEdge = point.x >= triggerMinX
+            && point.x <= triggerMaxX
+            && point.y <= lastVisibleFrameAX.minY + 12
+        let overTaskbar = lastPanelRectAX.contains(point)
+
+        if atTopEdge || overTaskbar {
+            hideTaskbarWork?.cancel()
+            hideTaskbarWork = nil
+            revealTaskbar()
+        } else if isTaskbarRevealed {
+            scheduleTaskbarHide()
+        }
+    }
+
+    private func revealTaskbar() {
+        hideTaskbarWork?.cancel()
+        hideTaskbarWork = nil
+        isTaskbarRevealed = true
+        taskbar.ignoresMouseEvents = false
+
+        if !taskbar.isVisible {
+            taskbar.orderFrontRegardless()
+        }
+
+        updateCover()
+    }
+
+    private func scheduleTaskbarHide() {
+        guard hideTaskbarWork == nil else { return }
+
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+
+            let point = ScreenSpace.toAX(NSEvent.mouseLocation)
+
+            let overTaskbar = self.lastPanelRectAX.contains(point)
+            let atTopEdge = point.x >= self.lastVisibleFrameAX.minX
+                && point.x <= self.lastVisibleFrameAX.maxX
+                && point.y <= self.lastVisibleFrameAX.minY + 12
+
+            guard !overTaskbar, !atTopEdge else {
+                self.hideTaskbarWork = nil
+                return
+            }
+
+            self.isTaskbarRevealed = false
+            self.taskbar.ignoresMouseEvents = true
+            self.taskbar.orderOut(nil)
+            self.taskbar.level = .normal
+            self.hideTaskbarWork = nil
+        }
+
+        hideTaskbarWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: work)
     }
 
     func updateFocusHighlight(frame: CGRect?, color: StageColor, visibleFrame: CGRect, animated: Bool) {
@@ -755,9 +865,26 @@ final class WorkspaceSurfaceController {
 
     func updateCover() {
         guard !isDemo, lastPanelRectAX.width > 0, NSEvent.pressedMouseButtons & 1 == 0 else { return }
-        let found = StageGeometry.shelfCover(glass: lastPanelRectAX.insetBy(dx: WorkspaceTaskbarView.panelMargin, dy: WorkspaceTaskbarView.panelMargin),
-                                             windows: windowsOnScreen(), ignoring: [UInt32(taskbar.windowNumber)])
-        guard found != cover else { return }; cover = found
+
+        if isTaskbarRevealed {
+            taskbar.level = .floating
+            if !taskbar.isVisible {
+                taskbar.orderFrontRegardless()
+            }
+            return
+        }
+
+        let found = StageGeometry.shelfCover(
+            glass: lastPanelRectAX.insetBy(
+                dx: WorkspaceTaskbarView.panelMargin,
+                dy: WorkspaceTaskbarView.panelMargin
+            ),
+            windows: windowsOnScreen(),
+            ignoring: [UInt32(taskbar.windowNumber)]
+        )
+
+        guard found != cover else { return }
+        cover = found
         taskbar.orderBehindCover(found, defaultLevel: .normal, showWhenUncovered: taskbar.isVisible)
     }
 
@@ -775,8 +902,24 @@ final class WorkspaceSurfaceController {
     }
 
     func close() {
-        isShown = false; cover = nil; lastFocusFrameAX = nil
-        backdropView.focusContainer.update(frame: nil, color: lastContent?.color ?? StageColor.palette[0], animated: false)
-        taskbar.orderOut(nil); backdrop.orderOut(nil)
+        hideTaskbarWork?.cancel()
+        hideTaskbarWork = nil
+
+        pointerPollingTimer?.invalidate()
+        pointerPollingTimer = nil
+
+        isTaskbarRevealed = false
+        isShown = false
+        cover = nil
+        lastFocusFrameAX = nil
+
+        backdropView.focusContainer.update(
+            frame: nil,
+            color: lastContent?.color ?? StageColor.palette[0],
+            animated: false
+        )
+
+        taskbar.orderOut(nil)
+        backdrop.orderOut(nil)
     }
 }

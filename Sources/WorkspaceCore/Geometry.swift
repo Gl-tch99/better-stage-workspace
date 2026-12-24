@@ -22,8 +22,24 @@ public struct DisplayInfo: Equatable, Sendable {
 public enum OverviewKey: String, Codable, Sendable, CaseIterable { case option, off }
 public struct StageSettings: Equatable, Sendable {
     public var gap: Double, shelfPinned: Bool, overviewKey: OverviewKey, fanDeckOnHold: Bool, holdDelay: Double, padding: Double
-    public init(gap: Double = 12, shelfPinned: Bool = false, overviewKey: OverviewKey = .option, fanDeckOnHold: Bool = false, holdDelay: Double = 1, padding: Double = 0) {
-        self.gap = gap; self.shelfPinned = shelfPinned; self.overviewKey = overviewKey; self.fanDeckOnHold = fanDeckOnHold; self.holdDelay = holdDelay; self.padding = padding
+    public var menuBarHoverEnabled: Bool
+
+    public init(
+        gap: Double = 12,
+        shelfPinned: Bool = false,
+        overviewKey: OverviewKey = .option,
+        fanDeckOnHold: Bool = false,
+        holdDelay: Double = 1,
+        padding: Double = 0,
+        menuBarHoverEnabled: Bool = true
+    ) {
+        self.gap = gap
+        self.shelfPinned = shelfPinned
+        self.overviewKey = overviewKey
+        self.fanDeckOnHold = fanDeckOnHold
+        self.holdDelay = holdDelay
+        self.padding = padding
+        self.menuBarHoverEnabled = menuBarHoverEnabled
     }
 }
 
@@ -33,12 +49,25 @@ public enum StageGeometry {
         CGRect(x: v.minX + s.gap, y: v.minY + 4, width: v.width - 2 * s.gap, height: compactShelfHeight + 2)
     }
     public static func taskbarFrame(visibleFrame v: CGRect) -> CGRect {
-        let h = min(44, v.height); return CGRect(x: v.minX, y: v.maxY - h, width: v.width, height: h)
+        let h = min(44, v.height)
+        return CGRect(x: v.minX, y: v.minY, width: v.width, height: h)
     }
     public static func workspaceGlassFrame(visibleFrame v: CGRect, settings s: StageSettings) -> CGRect {
-        let gap = max(0, s.gap), exposed = min(16, (gap * 0.85).rounded(.down)), bottom = taskbarFrame(visibleFrame: v).minY
-        let top = max(v.minY, min(s.shelfPinned ? shelfFrame(visibleFrame: v, settings: s).maxY : v.minY, bottom - 1))
-        return insetKeepingOnePoint(CGRect(x: v.minX, y: top, width: max(1, v.width), height: max(1, bottom - top)), by: gap - exposed)
+        let gap = max(0, s.gap)
+        let exposed = min(16, (gap * 0.85).rounded(.down))
+        let top = s.shelfPinned
+            ? shelfFrame(visibleFrame: v, settings: s).maxY
+            : v.minY
+
+        return insetKeepingOnePoint(
+            CGRect(
+                x: v.minX,
+                y: top,
+                width: max(1, v.width),
+                height: max(1, v.maxY - top)
+            ),
+            by: gap - exposed
+        )
     }
     public static func availableFrame(visibleFrame v: CGRect, settings s: StageSettings) -> CGRect {
         insetKeepingOnePoint(workspaceGlassFrame(visibleFrame: v, settings: s), by: max(0, s.padding))

@@ -42,7 +42,12 @@ extension Coordinator {
         ui.shelf.onBeforeShow = { [weak self] in self?.ensureStageCardsFresh() }; ui.shelf.stepsBehindCovers = demo == nil
         ui.menuBar.onHover = { [weak self] inside in
             guard let self, !self.stage.overview.isOpen, !self.stage.menuBar.isPanelShown else { return }
-            if inside { self.ensureStageCardsFresh() }; self.stage.shelf.pointerOnMarks(inside)
+            guard self.config.stage.menuBarHoverEnabled else {
+                self.stage.shelf.pointerOnMarks(false)
+                return
+            }
+            if inside { self.ensureStageCardsFresh() }
+            self.stage.shelf.pointerOnMarks(inside)
         }
         ui.menuBar.onPanelVisibilityChange = { [weak self] in
             guard let self, self.stage.menuBar.isPanelShown else { return }
@@ -459,7 +464,7 @@ extension Coordinator {
 
     func dragMoved(_ id: WindowID, at point: CGPoint) {
         guard let main = state.mainDisplay, let vis = state.display(main)?.visibleFrame else { return }; let ui = stage
-        if point.y < vis.minY + 44 || (ui.shelfDrop && ui.shelf.contains(point)) {
+        if point.y > vis.maxY - 44 || (ui.shelfDrop && ui.shelf.contains(point)) {
             if !ui.shelfDrop { ensureStageCardsFresh(); ui.shelfDrop = true; ui.shelf.show(.drop) }
             let hot = ui.shelf.workspace(at: point, in: ui.model.cards); ui.shelf.setHot(hot == state.windows[id]?.workspace ? nil : hot); ui.dropZones.hide(); return
         }
